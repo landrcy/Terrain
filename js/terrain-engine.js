@@ -215,11 +215,10 @@
           const row = ly * CHUNK_CELLS;
           for (let lx = 0; lx < CHUNK_CELLS; lx++) {
             const wx = baseX + lx * CELL;
-            // Broad organic hill anomaly patches + medium rocky crag detail (normalized to ~[-1, 1])
-            const h1 = gen.sample(wx * 0.0105, wy * 0.0105);
-            const h2 = gen.sample(wx * 0.022 + 41.3, wy * 0.022 - 23.7) * 0.48;
-            const h3 = gen.sample(wx * 0.048 - 17.9, wy * 0.048 + 52.1) * 0.22;
-            arr[row + lx] = Math.max(-1, Math.min(1, (h1 + h2 + h3) * 1.45));
+            // Broad, silky-smooth rolling hill swells (low-frequency only for clean curved terraces)
+            const h1 = gen.sample(wx * 0.0062, wy * 0.0062);
+            const h2 = gen.sample(wx * 0.0125 + 41.3, wy * 0.0125 - 23.7) * 0.25;
+            arr[row + lx] = Math.max(-1, Math.min(1, (h1 + h2) * 1.75));
           }
         }
       } else {
@@ -1592,10 +1591,12 @@
 
               if (hArr) {
                 const hn = hArr[i];
-                // Tier 1 rising hill: strictly inset inside base terrain where hill noise spikes
-                h1Arr[i] = smax(effD + 6.5, (thresh1 - hn) * 38, 7);
-                // Tier 2 upper peak/butte: strictly inset inside Tier 1 where hill noise peaks
-                h2Arr[i] = smax(effD + 14.0, (thresh2 - hn) * 38, 6);
+                // Smooth base distance (use smooth pre-noise SDF `d` so hills flow smoothly even on rocky stone)
+                const baseD = d;
+                // Tier 1 rising hill: broad smooth terrace strictly inset inside base terrain
+                h1Arr[i] = smax(baseD + 8.5, (thresh1 - hn) * 44, 16);
+                // Tier 2 upper hill peak: smooth rounded crown inset inside Tier 1
+                h2Arr[i] = smax(baseD + 17.5, (thresh2 - hn) * 44, 14);
               }
             }
           }
@@ -1665,9 +1666,9 @@
             ht.bbox = null;
             continue;
           }
-          const rawHillLoops = this._stitchChunkSegs(ht.chunkSegs, Math.min(2, layer.smoothIterations + 1));
-          // Filter out tiny 1-cell stray specks so every anomaly reads as a clean hill/knoll
-          ht.loops = rawHillLoops.filter((pts) => pts.length >= 6);
+          const rawHillLoops = this._stitchChunkSegs(ht.chunkSegs, Math.min(6, Math.max(4, layer.smoothIterations + 3)));
+          // Filter out tiny stray loops so every anomaly reads as a smooth, broad hill
+          ht.loops = rawHillLoops.filter((pts) => pts.length >= 12);
           ht.cliffChains = this._extractCliffChains(ht.loops, key);
           if (ht.loops.length > 0) {
             const hp = new Path2D();
