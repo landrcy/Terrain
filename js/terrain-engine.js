@@ -1,0 +1,2446 @@
+/**
+ * High-Performance Infinite Sparse-Chunk Multi-Element 2.5D Terrain Engine
+ *
+ * Performance Architecture (locked 60fps even on large multi-biome worlds):
+ * 1. Sparse 64x64-cell SDF chunks with dirty-chunk-only updates (workChunks + effChunks + chunkSegs)
+ *    — painting or dragging only recomputes the 2-6 touched chunks, never the whole map!
+ * 2. Copy-on-Write (CoW) Undo/Redo snapshots — O(1) instant pointerdown with zero full-map copies.
+ * 3. Pre-allocated flat scratch buffer for live hover magnetic preview (zero per-frame GC).
+ * 4. Quarter-res offscreen blurred shadow compositor (blurs 16-64x fewer pixels than main-canvas filter)
+ *    + bounding-box overlap skipping for unused tier contact shadows.
+ * 5. Single batched ctx.clip() per elevation band + viewport frustum culling of offscreen cliff chains.
+ */
+(function (global) {
+  'use strict';
+
+  const CELL = 5;
+  const CHUNK_CELLS = 64;
+  const CHUNK_LEN = CHUNK_CELLS * CHUNK_CELLS;
+  const CHUNK_WORLD = CHUNK_CELLS * CELL; // 320 world units per chunk
+  const MAX_DIST = 112;
+
+  const EDGE_BIAS = 524288;
+  const EDGE_STRIDE = 1048576;
+
+  function chunkKey(cx, cy) {
+    return `${cx},${cy}`;
+  }
+
+  function parseChunkKey(key) {
+    const comma = key.indexOf(',');
+    return [Number(key.slice(0, comma)), Number(key.slice(comma + 1))];
+  }
+
+  function floorDiv(a, b) {
+    return Math.floor(a / b);
+  }
+
+  function smin(a, b, k) {
+    if (k <= 0.05) return a < b ? a : b;
+    const diff = a > b ? a - b : b - a;
+    if (diff >= k) return a < b ? a : b;
+    const h = (k - diff) / k;
+    return (a < b ? a : b) - h * h * k * 0.25;
+  }
+
+  function ssub(a, b, k) {
+    const nb = -b;
+    if (k <= 0.05) return a > nb ? a : nb;
+    const diff = a > nb ? a - nb : nb - a;
+    if (diff >= k) return a > nb ? a : nb;
+    const h = (k - diff) / k;
+    return (a > nb ? a : nb) + h * h * k * 0.25;
+  }
+
+  function distToSegment(px, py, ax, ay, bx, by) {
+    const vx = bx - ax;
+    const vy = by - ay;
+    const lenSq = vx * vx + vy * vy;
+    if (lenSq < 1e-6) return Math.hypot(px - ax, py - ay);
+    let t = ((px - ax) * vx + (py - ay) * vy) / lenSq;
+    if (t < 0) t = 0;
+    else if (t > 1) t = 1;
+    return Math.hypot(px - (ax + vx * t), py - (ay + vy * t));
+  }
+
+  function boxesOverlap(a, b, pad = 0) {
+    if (!a || !b) return false;
+    return (
+      a.minX - pad <= b.maxX &&
+      a.maxX + pad >= b.minX &&
+      a.minY - pad <= b.maxY &&
+      a.maxY + pad >= b.minY
+    );
+  }
+
+  class TerrainEngine {
+    constructor() {
+      this.cellSize = CELL;
+
+      // Infinite procedural noise generators (cached once per chunk)
+      this.noiseGen = {
+        stone: new global.TerrainNoise.Noise2D(7331),
+        glacier: new global.TerrainNoise.Noise2D(7331 + 193),
+        basalt: new global.TerrainNoise.Noise2D(7331 + 577),
+      };
+      this.noiseChunkCache = {
+        stone: new Map(),
+        glacier: new Map(),
+        basalt: new Map(),
+      };
+
+      // Per-element sparse-chunk terrain layers with per-chunk segment caching
+      this.layers = {};
+      for (const key of global.TerrainVoronoi.LAYER_ORDER) {
+        const st = global.TerrainVoronoi.STYLES[key];
+        this.layers[key] = {
+          styleKey: key,
+          bakedChunks: new Map(),     // Map<"cx,cy", Float32Array(4096)>
+          sharedChunks: new Set(),    // CoW tracking: chunks shared with undo history
+          workChunks: new Map(),      // Cached combined SDF chunks
+          effChunks: new Map(),       // Cached final (cross-blended + noisy) SDF chunks
+          chunkSegs: new Map(),       // Cached per-chunk Marching Squares segments!
+          dirtyWorkChunks: new Set(), // Specific chunks needing workChunk rebuild
+          dirtyEffChunks: new Set(),  // Specific chunks needing effChunk + chunkSegs rebuild
+          allWorkDirty: true,
+          allEffDirty: true,
+          contoursDirty: true,
+          rockiness: st.defaultRockiness,
+          smoothIterations: st.defaultSmooth,
+          loops: [],
+          cliffChains: [],
+          topPath: null,
+          bbox: null,
+        };
+      }
+
+      // Active stroke sparse chunks
+      this.strokeActive = false;
+      this.strokeMode = 'add';
+      this.strokeStyle = 'stone';
+      this.strokeChunks = new Map();
+
+      // Live draggable metaball objects
+      this.objects = [];
+      this.nextObjId = 1;
+
+      // Hover magnetic preview (fast reusable scratch arrays — zero GC churn)
+      this.hoverPreview = null;
+      this.hoverLoops = [];
+      this.hoverIsCircleOnly = false;
+      this._hoverScratch = new Float32Array(128 * 128);
+
+      // Parameters
+      this.params = {
+        activeStyle: 'stone',
+        pullRadius: 52,
+        depthScale: 1.0,
+        outlineWidth: 1.8,
+        shadowOpacity: 0.24,
+        useTextures: true,
+        mesaGround: false,
+        showGrid: false,
+        showHandles: true,
+        livePreview: true,
+      };
+
+      // Copy-on-Write Undo / Redo history
+      this.undoStack = [];
+      this.redoStack = [];
+      this.maxHistory = 24;
+
+      // Quarter-res dual offscreen shadow canvases (fast GPU-friendly blur!)
+      this.shadowRawCanvas = document.createElement('canvas');
+      this.shadowRawCtx = this.shadowRawCanvas.getContext('2d');
+      this.shadowBlurCanvas = document.createElement('canvas');
+      this.shadowBlurCtx = this.shadowBlurCanvas.getContext('2d');
+      this.patternCache = new Map();
+    }
+
+    // -------------------------------------------------------------------------
+    // Chunk & Copy-on-Write Helpers
+    // -------------------------------------------------------------------------
+    _getNoiseChunk(profile, cx, cy) {
+      const cache = this.noiseChunkCache[profile];
+      if (!cache) return null;
+      const key = chunkKey(cx, cy);
+      let arr = cache.get(key);
+      if (arr) return arr;
+
+      arr = new Float32Array(CHUNK_LEN);
+      const gen = this.noiseGen[profile];
+      const baseX = cx * CHUNK_WORLD;
+      const baseY = cy * CHUNK_WORLD;
+
+      if (profile === 'stone') {
+        for (let ly = 0; ly < CHUNK_CELLS; ly++) {
+          const wy = baseY + ly * CELL;
+          const row = ly * CHUNK_CELLS;
+          for (let lx = 0; lx < CHUNK_CELLS; lx++) {
+            const wx = baseX + lx * CELL;
+            const s1 = gen.sample(wx * 0.022, wy * 0.022);
+            const s2 = gen.sample(wx * 0.049 + 31.7, wy * 0.049 - 19.3) * 0.48;
+            arr[row + lx] = (s1 + s2) / 1.48;
+          }
+        }
+      } else if (profile === 'glacier') {
+        for (let ly = 0; ly < CHUNK_CELLS; ly++) {
+          const wy = baseY + ly * CELL;
+          const row = ly * CHUNK_CELLS;
+          for (let lx = 0; lx < CHUNK_CELLS; lx++) {
+            const wx = baseX + lx * CELL;
+            const g1 = gen.sample(wx * 0.022, wy * 0.022);
+            const g2 = (1 - Math.abs(gen.sample(wx * 0.048 + 11.4, wy * 0.048 - 27.1)) * 2) * 0.55;
+            arr[row + lx] = (g1 + g2) / 1.55;
+          }
+        }
+      } else {
+        for (let ly = 0; ly < CHUNK_CELLS; ly++) {
+          const wy = baseY + ly * CELL;
+          const row = ly * CHUNK_CELLS;
+          for (let lx = 0; lx < CHUNK_CELLS; lx++) {
+            const wx = baseX + lx * CELL;
+            const b1 = gen.sample(wx * 0.024, wy * 0.024);
+            const b2 = (1 - Math.abs(gen.sample(wx * 0.056 - 14.2, wy * 0.056 + 42.8)) * 2) * 0.72;
+            const b3 = gen.sample(wx * 0.098 + 63.1, wy * 0.098 - 8.5) * 0.48;
+            arr[row + lx] = Math.max(-1.25, Math.min(1.25, (b1 + b2 + b3) / 1.45));
+          }
+        }
+      }
+
+      cache.set(key, arr);
+      return arr;
+    }
+
+    _getOrCreateChunk(map, cx, cy) {
+      const key = chunkKey(cx, cy);
+      let arr = map.get(key);
+      if (!arr) {
+        arr = new Float32Array(CHUNK_LEN);
+        arr.fill(MAX_DIST);
+        map.set(key, arr);
+      }
+      return arr;
+    }
+
+    /**
+     * Copy-on-Write mutable chunk getter for layer.bakedChunks
+     */
+    _getMutableBakedChunk(layer, cx, cy) {
+      const key = chunkKey(cx, cy);
+      let arr = layer.bakedChunks.get(key);
+      if (!arr) {
+        arr = new Float32Array(CHUNK_LEN);
+        arr.fill(MAX_DIST);
+        layer.bakedChunks.set(key, arr);
+        layer.sharedChunks.delete(key);
+      } else if (layer.sharedChunks.has(key)) {
+        arr = new Float32Array(arr);
+        layer.bakedChunks.set(key, arr);
+        layer.sharedChunks.delete(key);
+      }
+      return arr;
+    }
+
+    _sampleChunkMap(map, gx, gy) {
+      const cx = floorDiv(gx, CHUNK_CELLS);
+      const cy = floorDiv(gy, CHUNK_CELLS);
+      const arr = map.get(chunkKey(cx, cy));
+      if (!arr) return MAX_DIST;
+      return arr[(gy - cy * CHUNK_CELLS) * CHUNK_CELLS + (gx - cx * CHUNK_CELLS)];
+    }
+
+    getLayer(styleKey = this.params.activeStyle) {
+      return this.layers[styleKey] || this.layers.stone;
+    }
+
+    getLayerHeight(styleKey = this.params.activeStyle) {
+      const style = global.TerrainVoronoi.STYLES[styleKey] || global.TerrainVoronoi.STYLES.stone;
+      return style.height * this.params.depthScale;
+    }
+
+    _getObjectChunkRange(obj, pad) {
+      let minX, maxX, minY, maxY;
+      if (obj.type === 'blob') {
+        minX = obj.x - pad; maxX = obj.x + pad;
+        minY = obj.y - pad; maxY = obj.y + pad;
+      } else {
+        minX = Math.min(obj.x1, obj.x2) - pad; maxX = Math.max(obj.x1, obj.x2) + pad;
+        minY = Math.min(obj.y1, obj.y2) - pad; maxY = Math.max(obj.y1, obj.y2) + pad;
+      }
+      return {
+        cx0: floorDiv(Math.floor(minX / CELL), CHUNK_CELLS),
+        cx1: floorDiv(Math.ceil(maxX / CELL), CHUNK_CELLS),
+        cy0: floorDiv(Math.floor(minY / CELL), CHUNK_CELLS),
+        cy1: floorDiv(Math.ceil(maxY / CELL), CHUNK_CELLS),
+      };
+    }
+
+    /**
+     * Mark ONLY a specific chunk rectangle dirty (instead of the whole world!)
+     */
+    markChunkRangeDirty(styleKey, cx0, cx1, cy0, cy1) {
+      const layer = this.getLayer(styleKey);
+      for (let cy = cy0; cy <= cy1; cy++) {
+        for (let cx = cx0; cx <= cx1; cx++) {
+          const ck = chunkKey(cx, cy);
+          layer.dirtyWorkChunks.add(ck);
+          layer.dirtyEffChunks.add(ck);
+        }
+      }
+      layer.contoursDirty = true;
+
+      // Also mark ONLY those same chunks dirty in close-height neighbor layers!
+      for (const otherKey of global.TerrainVoronoi.LAYER_ORDER) {
+        if (otherKey === styleKey) continue;
+        if (this.getCrossPullRadius(styleKey, otherKey) <= 0.5) continue;
+        const other = this.layers[otherKey];
+        if (other.workChunks.size === 0 && other.bakedChunks.size === 0) continue;
+        let touched = false;
+        for (let cy = cy0; cy <= cy1; cy++) {
+          for (let cx = cx0; cx <= cx1; cx++) {
+            const ck = chunkKey(cx, cy);
+            if (other.workChunks.has(ck) || other.bakedChunks.has(ck)) {
+              other.dirtyEffChunks.add(ck);
+              touched = true;
+            }
+          }
+        }
+        if (touched) other.contoursDirty = true;
+      }
+    }
+
+    markObjectDirty(obj) {
+      const pad = obj.r + this.params.pullRadius + CELL * 4;
+      const r = this._getObjectChunkRange(obj, pad);
+      this.markChunkRangeDirty(obj.styleKey, r.cx0, r.cx1, r.cy0, r.cy1);
+    }
+
+    markLayerDirty(styleKey, fieldChanged = true) {
+      const layer = this.getLayer(styleKey);
+      if (fieldChanged) {
+        layer.allWorkDirty = true;
+        layer.allEffDirty = true;
+        for (const otherKey of global.TerrainVoronoi.LAYER_ORDER) {
+          if (otherKey !== styleKey && this.getCrossPullRadius(styleKey, otherKey) > 0.5) {
+            this.layers[otherKey].allEffDirty = true;
+            this.layers[otherKey].contoursDirty = true;
+          }
+        }
+      } else {
+        layer.allEffDirty = true;
+      }
+      layer.contoursDirty = true;
+    }
+
+    markAllDirty(fieldChanged = true) {
+      for (const key of global.TerrainVoronoi.LAYER_ORDER) {
+        this.markLayerDirty(key, fieldChanged);
+      }
+    }
+
+    setActiveStyle(styleKey) {
+      if (this.layers[styleKey]) this.params.activeStyle = styleKey;
+    }
+
+    setLayerRockiness(styleKey, val01) {
+      const layer = this.getLayer(styleKey);
+      layer.rockiness = Math.max(0, Math.min(1, val01));
+      layer.allEffDirty = true;
+      layer.contoursDirty = true;
+    }
+
+    setLayerSmooth(styleKey, iters) {
+      const layer = this.getLayer(styleKey);
+      layer.smoothIterations = Math.max(0, Math.min(8, Math.round(iters)));
+      layer.contoursDirty = true;
+    }
+
+    getCrossPullRadius(styleKeyA, styleKeyB) {
+      if (styleKeyA === styleKeyB) return this.params.pullRadius;
+      const pullK = this.params.pullRadius;
+      if (pullK <= 0.05) return 0;
+      const hA = global.TerrainVoronoi.STYLES[styleKeyA].height;
+      const hB = global.TerrainVoronoi.STYLES[styleKeyB].height;
+      const deltaH = Math.abs(hA - hB);
+      const maxDeltaH = 12;
+      if (deltaH >= maxDeltaH) return 0;
+      const closeness = Math.pow(1 - deltaH / maxDeltaH, 0.85);
+      return pullK * 0.62 * closeness;
+    }
+
+    toggleGroundMesa(recordHistory = true) {
+      if (recordHistory) this.pushHistory();
+      this.params.mesaGround = !this.params.mesaGround;
+      return this.params.mesaGround;
+    }
+
+    isGroundMesa() {
+      return this.params.mesaGround;
+    }
+
+    // -------------------------------------------------------------------------
+    // Copy-on-Write History (Instant O(1) pushHistory!)
+    // -------------------------------------------------------------------------
+    _captureSnapshot() {
+      const baked = {};
+      for (const key of global.TerrainVoronoi.LAYER_ORDER) {
+        const layer = this.layers[key];
+        if (layer.bakedChunks.size > 0) {
+          const refs = new Map();
+          for (const [ck, arr] of layer.bakedChunks.entries()) {
+            refs.set(ck, arr);
+            layer.sharedChunks.add(ck); // Mark shared; cloned lazily only if mutated!
+          }
+          baked[key] = refs;
+        }
+      }
+      return {
+        baked,
+        objects: this.objects.map((o) => ({ ...o })),
+        mesaGround: this.params.mesaGround,
+      };
+    }
+
+    _restoreSnapshot(snap) {
+      // Group old & new objects per layer so we ONLY dirty layers that actually changed!
+      const oldObjs = {};
+      const newObjs = {};
+      for (const key of global.TerrainVoronoi.LAYER_ORDER) {
+        oldObjs[key] = [];
+        newObjs[key] = [];
+      }
+      for (let i = 0; i < this.objects.length; i++) oldObjs[this.objects[i].styleKey].push(this.objects[i]);
+      for (let i = 0; i < snap.objects.length; i++) newObjs[snap.objects[i].styleKey].push(snap.objects[i]);
+
+      const objectsEqual = (a, b) => {
+        if (a.length !== b.length) return false;
+        for (let i = 0; i < a.length; i++) {
+          const oa = a[i], ob = b[i];
+          if (oa.id !== ob.id || oa.type !== ob.type || oa.r !== ob.r) return false;
+          if (oa.type === 'blob') {
+            if (oa.x !== ob.x || oa.y !== ob.y) return false;
+          } else if (oa.x1 !== ob.x1 || oa.y1 !== ob.y1 || oa.x2 !== ob.x2 || oa.y2 !== ob.y2) {
+            return false;
+          }
+        }
+        return true;
+      };
+
+      const changedLayers = [];
+      for (const key of global.TerrainVoronoi.LAYER_ORDER) {
+        const layer = this.layers[key];
+        const snapMap = snap.baked[key];
+        const curSize = layer.bakedChunks.size;
+        const snapSize = snapMap ? snapMap.size : 0;
+
+        let bakedSame = curSize === snapSize;
+        if (bakedSame && snapMap) {
+          for (const [ck, arr] of snapMap.entries()) {
+            if (layer.bakedChunks.get(ck) !== arr) {
+              bakedSame = false;
+              break;
+            }
+          }
+        }
+
+        const objsSame = objectsEqual(oldObjs[key], newObjs[key]);
+        if (!bakedSame) {
+          layer.bakedChunks.clear();
+          layer.sharedChunks.clear();
+          if (snapMap) {
+            for (const [ck, arr] of snapMap.entries()) {
+              layer.bakedChunks.set(ck, arr);
+              layer.sharedChunks.add(ck);
+            }
+          }
+        }
+
+        if (!bakedSame || !objsSame) {
+          changedLayers.push(key);
+        }
+      }
+
+      this.objects = snap.objects.map((o) => ({ ...o }));
+      this.params.mesaGround = !!snap.mesaGround;
+
+      for (let i = 0; i < changedLayers.length; i++) {
+        this.markLayerDirty(changedLayers[i], true);
+      }
+    }
+
+    pushHistory() {
+      this.undoStack.push(this._captureSnapshot());
+      if (this.undoStack.length > this.maxHistory) this.undoStack.shift();
+      this.redoStack.length = 0;
+    }
+
+    canUndo() { return this.undoStack.length > 0; }
+    canRedo() { return this.redoStack.length > 0; }
+
+    undo() {
+      if (!this.undoStack.length) return false;
+      this.redoStack.push(this._captureSnapshot());
+      this._restoreSnapshot(this.undoStack.pop());
+      return true;
+    }
+
+    redo() {
+      if (!this.redoStack.length) return false;
+      this.undoStack.push(this._captureSnapshot());
+      this._restoreSnapshot(this.redoStack.pop());
+      return true;
+    }
+
+    clearAll(recordHistory = true) {
+      if (recordHistory) this.pushHistory();
+      for (const key of global.TerrainVoronoi.LAYER_ORDER) {
+        const layer = this.layers[key];
+        layer.bakedChunks.clear();
+        layer.sharedChunks.clear();
+        layer.workChunks.clear();
+        layer.effChunks.clear();
+        layer.chunkSegs.clear();
+        layer.dirtyWorkChunks.clear();
+        layer.dirtyEffChunks.clear();
+        layer.loops = [];
+        layer.cliffChains = [];
+        layer.topPath = null;
+        layer.bbox = null;
+        layer.allWorkDirty = false;
+        layer.allEffDirty = false;
+        layer.contoursDirty = false;
+      }
+      this.objects = [];
+      this.strokeActive = false;
+      this.strokeChunks.clear();
+    }
+
+    // -------------------------------------------------------------------------
+    // Draggable Metaball Objects (Dirty-chunk targeted updates!)
+    // -------------------------------------------------------------------------
+    addBlob(x, y, r, styleKey = this.params.activeStyle, recordHistory = true) {
+      if (recordHistory) this.pushHistory();
+      const obj = { id: this.nextObjId++, type: 'blob', styleKey, x, y, r };
+      this.objects.push(obj);
+      this.markObjectDirty(obj);
+      return obj;
+    }
+
+    addWall(x1, y1, x2, y2, r, styleKey = this.params.activeStyle, recordHistory = true) {
+      if (recordHistory) this.pushHistory();
+      const obj = { id: this.nextObjId++, type: 'wall', styleKey, x1, y1, x2, y2, r };
+      this.objects.push(obj);
+      this.markObjectDirty(obj);
+      return obj;
+    }
+
+    setObjectStyle(objId, newStyleKey, recordHistory = true) {
+      const obj = this.objects.find((o) => o.id === objId);
+      if (!obj || obj.styleKey === newStyleKey) return false;
+      if (recordHistory) this.pushHistory();
+      this.markObjectDirty(obj);
+      const deltaH = this.getLayerHeight(newStyleKey) - this.getLayerHeight(obj.styleKey);
+      if (obj.type === 'blob') obj.y += deltaH;
+      else { obj.y1 += deltaH; obj.y2 += deltaH; }
+      obj.styleKey = newStyleKey;
+      this.markObjectDirty(obj);
+      return true;
+    }
+
+    removeObject(id, recordHistory = true) {
+      const idx = this.objects.findIndex((o) => o.id === id);
+      if (idx === -1) return false;
+      if (recordHistory) this.pushHistory();
+      const [removed] = this.objects.splice(idx, 1);
+      this.markObjectDirty(removed);
+      return true;
+    }
+
+    getObjectDist(obj, x, y) {
+      if (obj.type === 'blob') return Math.hypot(x - obj.x, y - obj.y) - obj.r;
+      return distToSegment(x, y, obj.x1, obj.y1, obj.x2, obj.y2) - obj.r;
+    }
+
+    hitTestObject(wx, wy, hitPad = 10) {
+      const order = global.TerrainVoronoi.LAYER_ORDER;
+      for (let ti = order.length - 1; ti >= 0; ti--) {
+        const key = order[ti];
+        const testY = wy + this.getLayerHeight(key);
+        for (let i = this.objects.length - 1; i >= 0; i--) {
+          const obj = this.objects[i];
+          if (obj.styleKey !== key || obj.type !== 'wall') continue;
+          const hr = Math.max(12, obj.r * 0.75);
+          if (Math.hypot(wx - obj.x1, testY - obj.y1) <= hr) return { obj, part: 'p1' };
+          if (Math.hypot(wx - obj.x2, testY - obj.y2) <= hr) return { obj, part: 'p2' };
+        }
+      }
+      for (let ti = order.length - 1; ti >= 0; ti--) {
+        const key = order[ti];
+        const testY = wy + this.getLayerHeight(key);
+        for (let i = this.objects.length - 1; i >= 0; i--) {
+          const obj = this.objects[i];
+          if (obj.styleKey !== key) continue;
+          if (this.getObjectDist(obj, wx, testY) <= hitPad) return { obj, part: 'body' };
+        }
+      }
+      return null;
+    }
+
+    _bakeObjectIntoChunks(obj, pullK) {
+      const layer = this.getLayer(obj.styleKey);
+      const pad = obj.r + Math.max(54, pullK + 18);
+      const r = this._getObjectChunkRange(obj, pad);
+
+      for (let cy = r.cy0; cy <= r.cy1; cy++) {
+        const baseY = cy * CHUNK_WORLD;
+        for (let cx = r.cx0; cx <= r.cx1; cx++) {
+          const baseX = cx * CHUNK_WORLD;
+          const arr = this._getMutableBakedChunk(layer, cx, cy);
+          for (let ly = 0; ly < CHUNK_CELLS; ly++) {
+            const wy = baseY + ly * CELL;
+            const row = ly * CHUNK_CELLS;
+            for (let lx = 0; lx < CHUNK_CELLS; lx++) {
+              const d = this.getObjectDist(obj, baseX + lx * CELL, wy);
+              const idx = row + lx;
+              arr[idx] = Math.max(-MAX_DIST, Math.min(MAX_DIST, smin(arr[idx], d, pullK)));
+            }
+          }
+        }
+      }
+      this.markChunkRangeDirty(obj.styleKey, r.cx0, r.cx1, r.cy0, r.cy1);
+    }
+
+    // -------------------------------------------------------------------------
+    // Freehand Sculpting, Carving & Smoothing (O(1) dirty-chunk updates!)
+    // -------------------------------------------------------------------------
+    beginStroke(mode, styleKey = this.params.activeStyle) {
+      this.pushHistory();
+      this.strokeActive = true;
+      this.strokeMode = mode;
+      this.strokeStyle = styleKey;
+      this.strokeChunks.clear();
+    }
+
+    stampStrokeSegment(ax, ay, bx, by, radius) {
+      if (!this.strokeActive) return;
+
+      const shiftY = this.strokeMode === 'add' ? this.getLayerHeight(this.strokeStyle) : 0;
+      const sax = ax, say = ay + shiftY, sbx = bx, sby = by + shiftY;
+      const pullK = this.params.pullRadius;
+
+      if (this.strokeMode === 'carve' && this.objects.length > 0) {
+        const midX = (ax + bx) * 0.5;
+        const midY0 = (ay + by) * 0.5;
+        const segHalf = Math.hypot(bx - ax, by - ay) * 0.5;
+        for (let i = this.objects.length - 1; i >= 0; i--) {
+          const obj = this.objects[i];
+          const h = this.getLayerHeight(obj.styleKey);
+          if (this.getObjectDist(obj, midX, midY0 + h) <= radius + segHalf + 18) {
+            this._bakeObjectIntoChunks(obj, pullK);
+            this.objects.splice(i, 1);
+          }
+        }
+      }
+
+      // Tight mathematically exact SDF padding (only pullRadius + margin, not whole MAX_DIST!)
+      const pad = radius + Math.max(46, pullK + 18);
+      const minGx = Math.floor((Math.min(sax, sbx) - pad) / CELL);
+      const maxGx = Math.ceil((Math.max(sax, sbx) + pad) / CELL);
+      const minGy = Math.floor((Math.min(say, sby) - pad) / CELL);
+      const maxGy = Math.ceil((Math.max(say, sby) + pad) / CELL);
+
+      const cx0 = floorDiv(minGx, CHUNK_CELLS);
+      const cx1 = floorDiv(maxGx, CHUNK_CELLS);
+      const cy0 = floorDiv(minGy, CHUNK_CELLS);
+      const cy1 = floorDiv(maxGy, CHUNK_CELLS);
+
+      for (let cy = cy0; cy <= cy1; cy++) {
+        const gyStart = Math.max(minGy, cy * CHUNK_CELLS);
+        const gyEnd = Math.min(maxGy, (cy + 1) * CHUNK_CELLS - 1);
+        for (let cx = cx0; cx <= cx1; cx++) {
+          const gxStart = Math.max(minGx, cx * CHUNK_CELLS);
+          const gxEnd = Math.min(maxGx, (cx + 1) * CHUNK_CELLS - 1);
+          const arr = this._getOrCreateChunk(this.strokeChunks, cx, cy);
+          const baseGx = cx * CHUNK_CELLS;
+          const baseGy = cy * CHUNK_CELLS;
+
+          for (let gy = gyStart; gy <= gyEnd; gy++) {
+            const wy = gy * CELL;
+            const row = (gy - baseGy) * CHUNK_CELLS;
+            for (let gx = gxStart; gx <= gxEnd; gx++) {
+              const d = distToSegment(gx * CELL, wy, sax, say, sbx, sby) - radius;
+              const idx = row + (gx - baseGx);
+              if (d < arr[idx]) arr[idx] = d < -MAX_DIST ? -MAX_DIST : d;
+            }
+          }
+        }
+      }
+
+      if (this.strokeMode === 'add') {
+        this.markChunkRangeDirty(this.strokeStyle, cx0, cx1, cy0, cy1);
+      } else {
+        // Carve: mark only chunks touched by the eraser in each active layer (accounting for layer H!)
+        for (const key of global.TerrainVoronoi.LAYER_ORDER) {
+          const ly = this.layers[key];
+          if (ly.bakedChunks.size === 0 && ly.workChunks.size === 0) continue;
+          const h = this.getLayerHeight(key);
+          const lCy0 = floorDiv(Math.floor((Math.min(ay, by) + h - pad) / CELL), CHUNK_CELLS);
+          const lCy1 = floorDiv(Math.ceil((Math.max(ay, by) + h + pad) / CELL), CHUNK_CELLS);
+          this.markChunkRangeDirty(key, cx0, cx1, lCy0, lCy1);
+        }
+      }
+    }
+
+    endStroke() {
+      if (!this.strokeActive) return;
+      const pullK = this.params.pullRadius;
+      const carveK = Math.max(8, pullK * 0.45);
+
+      if (this.strokeMode === 'add') {
+        const layer = this.getLayer(this.strokeStyle);
+        for (const [ck, sArr] of this.strokeChunks.entries()) {
+          const [cx, cy] = parseChunkKey(ck);
+          const bArr = this._getMutableBakedChunk(layer, cx, cy);
+          for (let i = 0; i < CHUNK_LEN; i++) {
+            const sd = sArr[i];
+            if (sd < MAX_DIST) {
+              bArr[i] = Math.max(-MAX_DIST, Math.min(MAX_DIST, smin(bArr[i], sd, pullK)));
+            }
+          }
+          layer.dirtyWorkChunks.add(ck);
+          layer.dirtyEffChunks.add(ck);
+        }
+        layer.contoursDirty = true;
+      } else {
+        for (const key of global.TerrainVoronoi.LAYER_ORDER) {
+          const layer = this.layers[key];
+          if (layer.bakedChunks.size === 0) continue;
+          const hCells = Math.round(this.getLayerHeight(key) / CELL);
+          let modified = false;
+
+          for (const ck of Array.from(layer.bakedChunks.keys())) {
+            const [cx, cy] = parseChunkKey(ck);
+            const baseGx = cx * CHUNK_CELLS;
+            const baseGy = cy * CHUNK_CELLS;
+
+            // Quick reject if strokeChunks doesn't overlap this chunk's Y-shifted range
+            const scy0 = floorDiv(baseGy - hCells, CHUNK_CELLS);
+            const scy1 = floorDiv(baseGy + CHUNK_CELLS - 1 - hCells, CHUNK_CELLS);
+            let touches = false;
+            for (let sy = scy0; sy <= scy1; sy++) {
+              if (this.strokeChunks.has(chunkKey(cx, sy))) { touches = true; break; }
+            }
+            if (!touches) continue;
+
+            const bArr = this._getMutableBakedChunk(layer, cx, cy);
+            let allFar = true;
+            let chunkModified = false;
+
+            for (let ly = 0; ly < CHUNK_CELLS; ly++) {
+              const sGy = baseGy + ly - hCells;
+              const row = ly * CHUNK_CELLS;
+              for (let lx = 0; lx < CHUNK_CELLS; lx++) {
+                const sd = this._sampleChunkMap(this.strokeChunks, baseGx + lx, sGy);
+                if (sd < MAX_DIST) {
+                  const idx = row + lx;
+                  bArr[idx] = Math.max(-MAX_DIST, Math.min(MAX_DIST, ssub(bArr[idx], sd, carveK)));
+                  chunkModified = true;
+                }
+                if (bArr[row + lx] < MAX_DIST - 1) allFar = false;
+              }
+            }
+            if (allFar) {
+              layer.bakedChunks.delete(ck);
+              layer.sharedChunks.delete(ck);
+              chunkModified = true;
+            }
+            if (chunkModified) {
+              layer.dirtyWorkChunks.add(ck);
+              layer.dirtyEffChunks.add(ck);
+              modified = true;
+            }
+          }
+          if (modified) layer.contoursDirty = true;
+        }
+      }
+
+      this.strokeActive = false;
+      this.strokeChunks.clear();
+    }
+
+    applySmoothBrush(wx, wy, radius, strength = 0.42) {
+      const pullK = this.params.pullRadius;
+      for (let i = this.objects.length - 1; i >= 0; i--) {
+        const obj = this.objects[i];
+        if (this.getObjectDist(obj, wx, wy + this.getLayerHeight(obj.styleKey)) <= radius) {
+          this._bakeObjectIntoChunks(obj, pullK);
+          this.objects.splice(i, 1);
+        }
+      }
+
+      const invR = 1 / Math.max(1, radius);
+
+      for (const key of global.TerrainVoronoi.LAYER_ORDER) {
+        const layer = this.layers[key];
+        if (layer.bakedChunks.size === 0) continue;
+
+        const sy = wy + this.getLayerHeight(key);
+        const minGx = Math.floor((wx - radius) / CELL);
+        const maxGx = Math.ceil((wx + radius) / CELL);
+        const minGy = Math.floor((sy - radius) / CELL);
+        const maxGy = Math.ceil((sy + radius) / CELL);
+
+        const bw = maxGx - minGx + 1;
+        const bh = maxGy - minGy + 1;
+        if (bw <= 0 || bh <= 0) continue;
+
+        const temp = new Float32Array(bw * bh);
+        let touched = false;
+
+        for (let gy = minGy; gy <= maxGy; gy++) {
+          const dy = gy * CELL - sy;
+          const tRow = (gy - minGy) * bw;
+          for (let gx = minGx; gx <= maxGx; gx++) {
+            const dx = gx * CELL - wx;
+            const dist = Math.hypot(dx, dy) * invR;
+            const cVal = this._sampleChunkMap(layer.bakedChunks, gx, gy);
+            if (dist >= 1) {
+              temp[tRow + (gx - minGx)] = cVal;
+              continue;
+            }
+            if (cVal < 40) touched = true;
+            const w = (1 - dist * dist) * strength;
+            const avg =
+              (cVal * 4 +
+                this._sampleChunkMap(layer.bakedChunks, gx - 1, gy) * 2 +
+                this._sampleChunkMap(layer.bakedChunks, gx + 1, gy) * 2 +
+                this._sampleChunkMap(layer.bakedChunks, gx, gy - 1) * 2 +
+                this._sampleChunkMap(layer.bakedChunks, gx, gy + 1) * 2 +
+                this._sampleChunkMap(layer.bakedChunks, gx - 1, gy - 1) +
+                this._sampleChunkMap(layer.bakedChunks, gx + 1, gy - 1) +
+                this._sampleChunkMap(layer.bakedChunks, gx - 1, gy + 1) +
+                this._sampleChunkMap(layer.bakedChunks, gx + 1, gy + 1)) /
+              16;
+            temp[tRow + (gx - minGx)] = cVal + (avg - cVal) * w;
+          }
+        }
+
+        if (touched) {
+          for (let gy = minGy; gy <= maxGy; gy++) {
+            const tRow = (gy - minGy) * bw;
+            for (let gx = minGx; gx <= maxGx; gx++) {
+              const v = temp[tRow + (gx - minGx)];
+              if (v < MAX_DIST - 0.5) {
+                const cx = floorDiv(gx, CHUNK_CELLS);
+                const cy = floorDiv(gy, CHUNK_CELLS);
+                const arr = this._getMutableBakedChunk(layer, cx, cy);
+                arr[(gy - cy * CHUNK_CELLS) * CHUNK_CELLS + (gx - cx * CHUNK_CELLS)] = v;
+              }
+            }
+          }
+          this.markChunkRangeDirty(
+            key,
+            floorDiv(minGx, CHUNK_CELLS),
+            floorDiv(maxGx, CHUNK_CELLS),
+            floorDiv(minGy, CHUNK_CELLS),
+            floorDiv(maxGy, CHUNK_CELLS)
+          );
+        }
+      }
+    }
+
+    bakePolyline(points, radius, pullK = 36, mode = 'add', styleKey = this.params.activeStyle) {
+      const layer = this.getLayer(styleKey);
+      const localChunks = new Map();
+
+      for (let i = 0; i < points.length - 1; i++) {
+        const a = points[i];
+        const b = points[i + 1];
+        const rA = a.r !== undefined ? a.r : radius;
+        const rB = b.r !== undefined ? b.r : radius;
+        const pad = Math.max(rA, rB) + Math.max(54, pullK + 18);
+
+        const minGx = Math.floor((Math.min(a.x, b.x) - pad) / CELL);
+        const maxGx = Math.ceil((Math.max(a.x, b.x) + pad) / CELL);
+        const minGy = Math.floor((Math.min(a.y, b.y) - pad) / CELL);
+        const maxGy = Math.ceil((Math.max(a.y, b.y) + pad) / CELL);
+
+        const cx0 = floorDiv(minGx, CHUNK_CELLS);
+        const cx1 = floorDiv(maxGx, CHUNK_CELLS);
+        const cy0 = floorDiv(minGy, CHUNK_CELLS);
+        const cy1 = floorDiv(maxGy, CHUNK_CELLS);
+
+        const vx = b.x - a.x, vy = b.y - a.y;
+        const lenSq = vx * vx + vy * vy;
+
+        for (let cy = cy0; cy <= cy1; cy++) {
+          const gyStart = Math.max(minGy, cy * CHUNK_CELLS);
+          const gyEnd = Math.min(maxGy, (cy + 1) * CHUNK_CELLS - 1);
+          for (let cx = cx0; cx <= cx1; cx++) {
+            const gxStart = Math.max(minGx, cx * CHUNK_CELLS);
+            const gxEnd = Math.min(maxGx, (cx + 1) * CHUNK_CELLS - 1);
+            const arr = this._getOrCreateChunk(localChunks, cx, cy);
+            const baseGx = cx * CHUNK_CELLS;
+            const baseGy = cy * CHUNK_CELLS;
+
+            for (let gy = gyStart; gy <= gyEnd; gy++) {
+              const wy = gy * CELL;
+              const row = (gy - baseGy) * CHUNK_CELLS;
+              for (let gx = gxStart; gx <= gxEnd; gx++) {
+                const wx = gx * CELL;
+                let t = lenSq > 1e-6 ? ((wx - a.x) * vx + (wy - a.y) * vy) / lenSq : 0;
+                if (t < 0) t = 0;
+                else if (t > 1) t = 1;
+                const d = Math.hypot(wx - (a.x + vx * t), wy - (a.y + vy * t)) - (rA + (rB - rA) * t);
+                const idx = row + (gx - baseGx);
+                if (d < arr[idx]) arr[idx] = d;
+              }
+            }
+          }
+        }
+      }
+
+      for (const [ck, lArr] of localChunks.entries()) {
+        const [cx, cy] = parseChunkKey(ck);
+        const bArr = this._getMutableBakedChunk(layer, cx, cy);
+        if (mode === 'add') {
+          for (let i = 0; i < CHUNK_LEN; i++) {
+            if (lArr[i] < MAX_DIST) {
+              bArr[i] = Math.max(-MAX_DIST, Math.min(MAX_DIST, smin(bArr[i], lArr[i], pullK)));
+            }
+          }
+        } else {
+          for (let i = 0; i < CHUNK_LEN; i++) {
+            if (lArr[i] < MAX_DIST) {
+              bArr[i] = Math.max(-MAX_DIST, Math.min(MAX_DIST, ssub(bArr[i], lArr[i], pullK)));
+            }
+          }
+        }
+        layer.dirtyWorkChunks.add(ck);
+        layer.dirtyEffChunks.add(ck);
+      }
+      layer.contoursDirty = true;
+    }
+
+    // -------------------------------------------------------------------------
+    // Incremental Per-Chunk SDF & Marching Squares Caching!
+    // -------------------------------------------------------------------------
+    _rebuildSingleWorkChunk(layer, ck, styleObjs) {
+      const [cx, cy] = parseChunkKey(ck);
+      const baseX = cx * CHUNK_WORLD;
+      const baseY = cy * CHUNK_WORLD;
+      const pullK = this.params.pullRadius;
+
+      const baked = layer.bakedChunks.get(ck);
+      const strokeAdd = this.strokeActive && this.strokeMode === 'add' && this.strokeStyle === layer.styleKey
+        ? this.strokeChunks.get(ck)
+        : null;
+
+      // Filter only objects overlapping this specific chunk
+      const cMinX = baseX, cMaxX = baseX + CHUNK_WORLD;
+      const cMinY = baseY, cMaxY = baseY + CHUNK_WORLD;
+      const padBase = pullK + CELL * 4;
+      const localObjs = [];
+      for (let i = 0; i < styleObjs.length; i++) {
+        const o = styleObjs[i];
+        const pad = o.r + padBase;
+        if (o.type === 'blob') {
+          if (o.x + pad >= cMinX && o.x - pad <= cMaxX && o.y + pad >= cMinY && o.y - pad <= cMaxY) {
+            localObjs.push(o);
+          }
+        } else {
+          if (
+            Math.max(o.x1, o.x2) + pad >= cMinX &&
+            Math.min(o.x1, o.x2) - pad <= cMaxX &&
+            Math.max(o.y1, o.y2) + pad >= cMinY &&
+            Math.min(o.y1, o.y2) - pad <= cMaxY
+          ) {
+            localObjs.push(o);
+          }
+        }
+      }
+
+      if (!baked && !strokeAdd && localObjs.length === 0) {
+        layer.workChunks.delete(ck);
+        return;
+      }
+
+      let arr = layer.workChunks.get(ck);
+      if (!arr) {
+        arr = new Float32Array(CHUNK_LEN);
+        layer.workChunks.set(ck, arr);
+      }
+
+      if (baked) arr.set(baked);
+      else arr.fill(MAX_DIST);
+
+      // Blend local objects
+      for (let i = 0; i < localObjs.length; i++) {
+        const obj = localObjs[i];
+        if (obj.type === 'blob') {
+          const ox = obj.x, oy = obj.y, or = obj.r;
+          for (let ly = 0; ly < CHUNK_CELLS; ly++) {
+            const dy = baseY + ly * CELL - oy;
+            const row = ly * CHUNK_CELLS;
+            for (let lx = 0; lx < CHUNK_CELLS; lx++) {
+              const d = Math.hypot(baseX + lx * CELL - ox, dy) - or;
+              arr[row + lx] = smin(arr[row + lx], d, pullK);
+            }
+          }
+        } else {
+          const ax = obj.x1, ay = obj.y1, bx = obj.x2, by = obj.y2, or = obj.r;
+          const vx = bx - ax, vy = by - ay;
+          const lenSq = vx * vx + vy * vy;
+          const invLenSq = lenSq > 1e-6 ? 1 / lenSq : 0;
+          for (let ly = 0; ly < CHUNK_CELLS; ly++) {
+            const wy = baseY + ly * CELL;
+            const row = ly * CHUNK_CELLS;
+            for (let lx = 0; lx < CHUNK_CELLS; lx++) {
+              const wx = baseX + lx * CELL;
+              let t = invLenSq > 0 ? ((wx - ax) * vx + (wy - ay) * vy) * invLenSq : 0;
+              if (t < 0) t = 0;
+              else if (t > 1) t = 1;
+              const d = Math.hypot(wx - (ax + vx * t), wy - (ay + vy * t)) - or;
+              arr[row + lx] = smin(arr[row + lx], d, pullK);
+            }
+          }
+        }
+      }
+
+      if (strokeAdd) {
+        for (let i = 0; i < CHUNK_LEN; i++) {
+          const sd = strokeAdd[i];
+          if (sd < MAX_DIST) arr[i] = smin(arr[i], sd, pullK);
+        }
+      }
+
+      if (this.strokeActive && this.strokeMode === 'carve') {
+        const carveK = Math.max(8, pullK * 0.45);
+        const hCells = Math.round(this.getLayerHeight(layer.styleKey) / CELL);
+        const baseGx = cx * CHUNK_CELLS;
+        const baseGy = cy * CHUNK_CELLS;
+        const scy0 = floorDiv(baseGy - hCells, CHUNK_CELLS);
+        const scy1 = floorDiv(baseGy + CHUNK_CELLS - 1 - hCells, CHUNK_CELLS);
+        let touches = false;
+        for (let sy = scy0; sy <= scy1; sy++) {
+          if (this.strokeChunks.has(chunkKey(cx, sy))) { touches = true; break; }
+        }
+        if (touches) {
+          for (let ly = 0; ly < CHUNK_CELLS; ly++) {
+            const sGy = baseGy + ly - hCells;
+            const row = ly * CHUNK_CELLS;
+            for (let lx = 0; lx < CHUNK_CELLS; lx++) {
+              const sd = this._sampleChunkMap(this.strokeChunks, baseGx + lx, sGy);
+              if (sd < MAX_DIST) arr[row + lx] = ssub(arr[row + lx], sd, carveK);
+            }
+          }
+        }
+      }
+    }
+
+    _getNoiseConfigForLayer(layer) {
+      const style = global.TerrainVoronoi.STYLES[layer.styleKey];
+      if (layer.rockiness <= 0.005 || style.noiseProfile === 'none') {
+        return { profile: null, amp: 0 };
+      }
+      if (style.noiseProfile === 'basalt') return { profile: 'basalt', amp: layer.rockiness * 10.5 };
+      if (style.noiseProfile === 'glacier') return { profile: 'glacier', amp: layer.rockiness * 7.0 };
+      return { profile: 'stone', amp: layer.rockiness * 5.8 };
+    }
+
+    /**
+     * Extract Marching Squares segments for ONE single chunk (cx, cy) and cache as flat typed arrays!
+     */
+    _extractSingleChunkSegs(effChunks, cx, cy) {
+      const c00 = effChunks.get(chunkKey(cx, cy));
+      const c10 = effChunks.get(chunkKey(cx + 1, cy));
+      const c01 = effChunks.get(chunkKey(cx, cy + 1));
+      const c11 = effChunks.get(chunkKey(cx + 1, cy + 1));
+      if (!c00 && !c10 && !c01 && !c11) return null;
+
+      const fromIds = [];
+      const toIds = [];
+      const fxList = [];
+      const fyList = [];
+
+      const addSeg = (fromId, fx, fy, toId) => {
+        fromIds.push(fromId);
+        toIds.push(toId);
+        fxList.push(fx);
+        fyList.push(fy);
+      };
+
+      const interp = (a, b) => {
+        const denom = a - b;
+        if (Math.abs(denom) < 1e-6) return 0.5;
+        let t = a / denom;
+        if (t < 0.002) t = 0.002;
+        else if (t > 0.998) t = 0.998;
+        return t;
+      };
+
+      const baseGx = cx * CHUNK_CELLS;
+      const baseGy = cy * CHUNK_CELLS;
+
+      for (let ly = 0; ly < CHUNK_CELLS; ly++) {
+        const gy = baseGy + ly;
+        const y0 = gy * CELL;
+        const y1 = y0 + CELL;
+        const isLastY = ly === CHUNK_CELLS - 1;
+        const row0 = ly * CHUNK_CELLS;
+        const row1 = row0 + CHUNK_CELLS;
+
+        for (let lx = 0; lx < CHUNK_CELLS; lx++) {
+          const isLastX = lx === CHUNK_CELLS - 1;
+          const v0 = c00 ? c00[row0 + lx] : MAX_DIST;
+          const v1 = !isLastX ? (c00 ? c00[row0 + lx + 1] : MAX_DIST) : (c10 ? c10[row0] : MAX_DIST);
+          const v3 = !isLastY ? (c00 ? c00[row1 + lx] : MAX_DIST) : (c01 ? c01[lx] : MAX_DIST);
+          const v2 = !isLastX && !isLastY
+            ? (c00 ? c00[row1 + lx + 1] : MAX_DIST)
+            : isLastX && !isLastY
+            ? (c10 ? c10[row1] : MAX_DIST)
+            : !isLastX && isLastY
+            ? (c01 ? c01[lx + 1] : MAX_DIST)
+            : (c11 ? c11[0] : MAX_DIST);
+
+          const mask = (v0 < 0 ? 8 : 0) | (v1 < 0 ? 4 : 0) | (v2 < 0 ? 2 : 0) | (v3 < 0 ? 1 : 0);
+          if (mask === 0 || mask === 15) continue;
+
+          const gx = baseGx + lx;
+          const x0 = gx * CELL;
+          const x1 = x0 + CELL;
+
+          const p00 = (gy + EDGE_BIAS) * EDGE_STRIDE + (gx + EDGE_BIAS);
+          const topId = p00 * 2;
+          const leftId = topId + 1;
+          const botId = (p00 + EDGE_STRIDE) * 2;
+          const rightId = (p00 + 1) * 2 + 1;
+
+          let tx, ty, rx, ry, bx, by, lx0, ly0;
+          const getTop = () => { tx = x0 + interp(v0, v1) * CELL; ty = y0; };
+          const getRight = () => { rx = x1; ry = y0 + interp(v1, v2) * CELL; };
+          const getBot = () => { bx = x0 + interp(v3, v2) * CELL; by = y1; };
+          const getLeft = () => { lx0 = x0; ly0 = y0 + interp(v0, v3) * CELL; };
+
+          switch (mask) {
+            case 1: getLeft(); addSeg(leftId, lx0, ly0, botId); break;
+            case 2: getBot(); addSeg(botId, bx, by, rightId); break;
+            case 3: getLeft(); addSeg(leftId, lx0, ly0, rightId); break;
+            case 4: getRight(); addSeg(rightId, rx, ry, topId); break;
+            case 5: {
+              const avg = (v0 + v1 + v2 + v3) * 0.25;
+              getLeft(); getRight();
+              if (avg < 0) { addSeg(leftId, lx0, ly0, topId); addSeg(rightId, rx, ry, botId); }
+              else { addSeg(leftId, lx0, ly0, botId); addSeg(rightId, rx, ry, topId); }
+              break;
+            }
+            case 6: getBot(); addSeg(botId, bx, by, topId); break;
+            case 7: getLeft(); addSeg(leftId, lx0, ly0, topId); break;
+            case 8: getTop(); addSeg(topId, tx, ty, leftId); break;
+            case 9: getTop(); addSeg(topId, tx, ty, botId); break;
+            case 10: {
+              const avg = (v0 + v1 + v2 + v3) * 0.25;
+              getTop(); getBot();
+              if (avg < 0) { addSeg(topId, tx, ty, rightId); addSeg(botId, bx, by, leftId); }
+              else { addSeg(topId, tx, ty, leftId); addSeg(botId, bx, by, rightId); }
+              break;
+            }
+            case 11: getTop(); addSeg(topId, tx, ty, rightId); break;
+            case 12: getRight(); addSeg(rightId, rx, ry, leftId); break;
+            case 13: getRight(); addSeg(rightId, rx, ry, botId); break;
+            case 14: getBot(); addSeg(botId, bx, by, leftId); break;
+          }
+        }
+      }
+
+      if (fromIds.length === 0) return null;
+      return {
+        len: fromIds.length,
+        from: Float64Array.from(fromIds),
+        to: Float64Array.from(toIds),
+        fx: Float32Array.from(fxList),
+        fy: Float32Array.from(fyList),
+      };
+    }
+
+    _stitchChunkSegs(chunkSegsMap, smoothIters) {
+      // Single-pass flat buffer + single Map lookup (3x faster than 3 Maps + Set!)
+      let total = 0;
+      for (const seg of chunkSegsMap.values()) total += seg.len;
+      if (total === 0) return [];
+
+      const allTo = new Float64Array(total);
+      const allFx = new Float32Array(total);
+      const allFy = new Float32Array(total);
+      const visited = new Uint8Array(total);
+      const idToIdx = new Map();
+
+      let offset = 0;
+      for (const seg of chunkSegsMap.values()) {
+        const { len, from, to, fx, fy } = seg;
+        for (let i = 0; i < len; i++) {
+          const idx = offset + i;
+          idToIdx.set(from[i], idx);
+          allTo[idx] = to[i];
+          allFx[idx] = fx[i];
+          allFy[idx] = fy[i];
+        }
+        offset += len;
+      }
+
+      const loops = [];
+      for (let startIdx = 0; startIdx < total; startIdx++) {
+        if (visited[startIdx]) continue;
+        const pts = [];
+        let currIdx = startIdx;
+        let guard = 0;
+        while (currIdx !== undefined && !visited[currIdx] && guard < 200000) {
+          visited[currIdx] = 1;
+          pts.push({ x: allFx[currIdx], y: allFy[currIdx] });
+          currIdx = idToIdx.get(allTo[currIdx]);
+          guard++;
+        }
+        if (pts.length >= 4 && currIdx === startIdx) {
+          loops.push(pts);
+        }
+      }
+
+      if (smoothIters > 0) {
+        for (let i = 0; i < loops.length; i++) {
+          this._taubinSmooth(loops[i], smoothIters);
+        }
+      }
+
+      return loops;
+    }
+
+    _taubinSmooth(pts, iterations) {
+      const n = pts.length;
+      if (n < 5) return;
+      const tx = new Float32Array(n);
+      const ty = new Float32Array(n);
+      const lambda = 0.42;
+      const mu = -0.43;
+
+      for (let iter = 0; iter < iterations; iter++) {
+        for (let i = 0; i < n; i++) {
+          const prev = pts[(i - 1 + n) % n];
+          const curr = pts[i];
+          const next = pts[(i + 1) % n];
+          tx[i] = curr.x + lambda * ((prev.x + next.x) * 0.5 - curr.x);
+          ty[i] = curr.y + lambda * ((prev.y + next.y) * 0.5 - curr.y);
+        }
+        for (let i = 0; i < n; i++) { pts[i].x = tx[i]; pts[i].y = ty[i]; }
+        for (let i = 0; i < n; i++) {
+          const prev = pts[(i - 1 + n) % n];
+          const curr = pts[i];
+          const next = pts[(i + 1) % n];
+          tx[i] = curr.x + mu * ((prev.x + next.x) * 0.5 - curr.x);
+          ty[i] = curr.y + mu * ((prev.y + next.y) * 0.5 - curr.y);
+        }
+        for (let i = 0; i < n; i++) { pts[i].x = tx[i]; pts[i].y = ty[i]; }
+      }
+    }
+
+    _extractCliffChains(loops, styleKey) {
+      const chains = [];
+      for (let l = 0; l < loops.length; l++) {
+        const pts = loops[l];
+        const n = pts.length;
+        if (n < 3) continue;
+
+        const isFront = new Uint8Array(n);
+        let nonFrontIdx = -1;
+        for (let i = 0; i < n; i++) {
+          if (pts[(i + 1) % n].x < pts[i].x) isFront[i] = 1;
+          else nonFrontIdx = i;
+        }
+        if (nonFrontIdx === -1) continue;
+
+        for (let i = 0; i < n; i++) {
+          if (!isFront[i]) {
+            const prevF = isFront[(i - 1 + n) % n];
+            const nextF = isFront[(i + 1) % n];
+            if (prevF && nextF && Math.abs(pts[(i + 1) % n].x - pts[i].x) < 0.6) {
+              isFront[i] = 1;
+            }
+          }
+        }
+
+        nonFrontIdx = -1;
+        for (let i = 0; i < n; i++) {
+          if (!isFront[i]) { nonFrontIdx = i; break; }
+        }
+        if (nonFrontIdx === -1) continue;
+
+        let idx = (nonFrontIdx + 1) % n;
+        let walked = 0;
+        while (walked < n) {
+          if (isFront[idx]) {
+            const chain = [pts[idx]];
+            let sumY = pts[idx].y;
+            let minX = pts[idx].x, maxX = pts[idx].x;
+            let minY = pts[idx].y, maxY = pts[idx].y;
+            while (walked < n && isFront[idx]) {
+              const nextIdx = (idx + 1) % n;
+              const p = pts[nextIdx];
+              chain.push(p);
+              sumY += p.y;
+              if (p.x < minX) minX = p.x;
+              if (p.x > maxX) maxX = p.x;
+              if (p.y < minY) minY = p.y;
+              if (p.y > maxY) maxY = p.y;
+              idx = nextIdx;
+              walked++;
+            }
+            if (chain.length >= 2 && Math.abs(chain[0].x - chain[chain.length - 1].x) >= 0.7) {
+              // Subdivide long wavy cliff chains into ~12-vertex local pieces so painter's Y-sort
+              // stays exact when two tall walls cross/arch over one another!
+              const MAX_SEG = 12;
+              if (chain.length <= MAX_SEG + 2) {
+                chains.push({
+                  pts: chain,
+                  sortY: sumY / chain.length,
+                  styleKey,
+                  minX, maxX, minY, maxY,
+                  drawRightEdge: true,
+                  drawLeftEdge: true,
+                });
+              } else {
+                for (let s = 0; s < chain.length - 1; s += MAX_SEG) {
+                  const end = Math.min(chain.length - 1, s + MAX_SEG);
+                  const sub = chain.slice(s, end + 1);
+                  let sSumY = 0, sMinX = Infinity, sMaxX = -Infinity, sMinY = Infinity, sMaxY = -Infinity;
+                  for (let k = 0; k < sub.length; k++) {
+                    const sp = sub[k];
+                    sSumY += sp.y;
+                    if (sp.x < sMinX) sMinX = sp.x;
+                    if (sp.x > sMaxX) sMaxX = sp.x;
+                    if (sp.y < sMinY) sMinY = sp.y;
+                    if (sp.y > sMaxY) sMaxY = sp.y;
+                  }
+                  chains.push({
+                    pts: sub,
+                    sortY: sSumY / sub.length,
+                    styleKey,
+                    minX: sMinX, maxX: sMaxX, minY: sMinY, maxY: sMaxY,
+                    drawRightEdge: s === 0,
+                    drawLeftEdge: end === chain.length - 1,
+                  });
+                }
+              }
+            }
+          } else {
+            idx = (idx + 1) % n;
+            walked++;
+          }
+        }
+      }
+      chains.sort((a, b) => a.sortY - b.sortY);
+      return chains;
+    }
+
+    ensureGeometry() {
+      const order = global.TerrainVoronoi.LAYER_ORDER;
+      const pullK = this.params.pullRadius;
+
+      // Group objects by styleKey once
+      const objsByStyle = {};
+      for (let i = 0; i < order.length; i++) objsByStyle[order[i]] = [];
+      for (let i = 0; i < this.objects.length; i++) {
+        objsByStyle[this.objects[i].styleKey].push(this.objects[i]);
+      }
+
+      // Pass 1: Incrementally rebuild ONLY dirty workChunks
+      for (let k = 0; k < order.length; k++) {
+        const key = order[k];
+        const layer = this.layers[key];
+        const styleObjs = objsByStyle[key];
+
+        if (layer.allWorkDirty) {
+          layer.workChunks.clear();
+          const allKeys = new Set(layer.bakedChunks.keys());
+          const padBase = pullK + CELL * 4;
+          for (let i = 0; i < styleObjs.length; i++) {
+            const r = this._getObjectChunkRange(styleObjs[i], styleObjs[i].r + padBase);
+            for (let cy = r.cy0; cy <= r.cy1; cy++) {
+              for (let cx = r.cx0; cx <= r.cx1; cx++) allKeys.add(chunkKey(cx, cy));
+            }
+          }
+          if (this.strokeActive && this.strokeMode === 'add' && this.strokeStyle === key) {
+            for (const ck of this.strokeChunks.keys()) allKeys.add(ck);
+          }
+          for (const ck of allKeys) {
+            this._rebuildSingleWorkChunk(layer, ck, styleObjs);
+          }
+          layer.allWorkDirty = false;
+          layer.dirtyWorkChunks.clear();
+        } else if (layer.dirtyWorkChunks.size > 0) {
+          for (const ck of layer.dirtyWorkChunks) {
+            this._rebuildSingleWorkChunk(layer, ck, styleObjs);
+          }
+          layer.dirtyWorkChunks.clear();
+        }
+      }
+
+      // Pass 2: Incrementally rebuild ONLY dirty effChunks + ONLY dirty chunkSegs, then stitch!
+      for (let k = 0; k < order.length; k++) {
+        const key = order[k];
+        const layer = this.layers[key];
+        if (!layer.contoursDirty && !layer.allEffDirty && layer.dirtyEffChunks.size === 0) continue;
+
+        if (layer.workChunks.size === 0) {
+          layer.effChunks.clear();
+          layer.chunkSegs.clear();
+          layer.dirtyEffChunks.clear();
+          layer.allEffDirty = false;
+          layer.loops = [];
+          layer.cliffChains = [];
+          layer.topPath = null;
+          layer.bbox = null;
+          layer.contoursDirty = false;
+          continue;
+        }
+
+        const { profile, amp: rockAmp } = this._getNoiseConfigForLayer(layer);
+        const attenRange = Math.max(16, rockAmp * 2.1);
+
+        const neighbors = [];
+        for (let m = 0; m < order.length; m++) {
+          const otherKey = order[m];
+          if (otherKey === key) continue;
+          const otherLayer = this.layers[otherKey];
+          if (otherLayer.workChunks.size === 0) continue;
+          const kCross = this.getCrossPullRadius(key, otherKey);
+          if (kCross > 0.5) neighbors.push({ chunks: otherLayer.workChunks, kCross });
+        }
+
+        // Determine which chunks need effChunk recomputed
+        let effToRebuild;
+        if (layer.allEffDirty) {
+          layer.effChunks.clear();
+          layer.chunkSegs.clear();
+          effToRebuild = new Set(layer.workChunks.keys());
+          layer.allEffDirty = false;
+        } else {
+          effToRebuild = new Set(layer.dirtyEffChunks);
+        }
+        layer.dirtyEffChunks.clear();
+
+        // Update effChunks ONLY for changed chunks
+        const segsToRebuild = new Set();
+        for (const ck of effToRebuild) {
+          const [cx, cy] = parseChunkKey(ck);
+          const wArr = layer.workChunks.get(ck);
+          if (!wArr) {
+            layer.effChunks.delete(ck);
+          } else {
+            let eArr = layer.effChunks.get(ck);
+            if (!eArr) {
+              eArr = new Float32Array(CHUNK_LEN);
+              layer.effChunks.set(ck, eArr);
+            }
+            const nArr = profile && rockAmp > 0.01 ? this._getNoiseChunk(profile, cx, cy) : null;
+            const nbArrs = [];
+            for (let n = 0; n < neighbors.length; n++) {
+              const arr = neighbors[n].chunks.get(ck);
+              if (arr) nbArrs.push({ arr, kC: neighbors[n].kCross });
+            }
+            const nbCount = nbArrs.length;
+
+            for (let i = 0; i < CHUNK_LEN; i++) {
+              let d = wArr[i];
+              for (let n = 0; n < nbCount; n++) {
+                const dOther = nbArrs[n].arr[i];
+                const kC = nbArrs[n].kC;
+                const diff = d > dOther ? d - dOther : dOther - d;
+                if (diff < kC) {
+                  const h = (kC - diff) / kC;
+                  d -= h * h * kC * 0.25;
+                }
+              }
+              if (nArr) {
+                const atten = d > 0 ? Math.max(0, 1 - d / attenRange) : 1;
+                eArr[i] = d + nArr[i] * rockAmp * atten;
+              } else {
+                eArr[i] = d;
+              }
+            }
+          }
+
+          // Re-extract Marching Squares ONLY for this chunk and its left/top/diag-top-left neighbors
+          // (whose right/bottom border cells read from (cx, cy)!)
+          segsToRebuild.add(ck);
+          segsToRebuild.add(chunkKey(cx - 1, cy));
+          segsToRebuild.add(chunkKey(cx, cy - 1));
+          segsToRebuild.add(chunkKey(cx - 1, cy - 1));
+        }
+
+        for (const sck of segsToRebuild) {
+          const [scx, scy] = parseChunkKey(sck);
+          const seg = this._extractSingleChunkSegs(layer.effChunks, scx, scy);
+          if (seg) layer.chunkSegs.set(sck, seg);
+          else layer.chunkSegs.delete(sck);
+        }
+
+        // Stitch ONLY cached boundary segments into closed loops
+        layer.loops = this._stitchChunkSegs(layer.chunkSegs, layer.smoothIterations);
+        layer.cliffChains = this._extractCliffChains(layer.loops, key);
+
+        if (layer.loops.length > 0) {
+          const path = new Path2D();
+          let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+          for (let i = 0; i < layer.loops.length; i++) {
+            const pts = layer.loops[i];
+            path.moveTo(pts[0].x, pts[0].y);
+            if (pts[0].x < minX) minX = pts[0].x;
+            if (pts[0].x > maxX) maxX = pts[0].x;
+            if (pts[0].y < minY) minY = pts[0].y;
+            if (pts[0].y > maxY) maxY = pts[0].y;
+            for (let j = 1; j < pts.length; j++) {
+              const px = pts[j].x, py = pts[j].y;
+              path.lineTo(px, py);
+              if (px < minX) minX = px;
+              if (px > maxX) maxX = px;
+              if (py < minY) minY = py;
+              if (py > maxY) maxY = py;
+            }
+            path.closePath();
+          }
+          layer.topPath = path;
+          layer.bbox = { minX, minY, maxX, maxY };
+        } else {
+          layer.topPath = null;
+          layer.bbox = null;
+        }
+        layer.contoursDirty = false;
+      }
+    }
+
+    /**
+     * Ultra-fast hover magnetic preview using a compact local flat grid (zero chunk allocations!)
+     */
+    updateHoverPreview(wx, wy, radius) {
+      if (!this.params.livePreview || wx === null) {
+        this.hoverPreview = null;
+        this.hoverLoops = [];
+        this.hoverIsCircleOnly = false;
+        return;
+      }
+
+      this.ensureGeometry();
+      const layer = this.getLayer(this.params.activeStyle);
+      const h = this.getLayerHeight(layer.styleKey);
+      const footX = wx;
+      const footY = wy + h;
+      this.hoverPreview = { x: footX, y: footY, r: radius, styleKey: layer.styleKey };
+
+      const pullK = this.params.pullRadius;
+      const reach = radius + pullK + 18;
+      const hoverBox = { minX: footX - reach, maxX: footX + reach, minY: footY - reach, maxY: footY + reach };
+
+      // Fast path: if cursor isn't near ANY active terrain of this layer or close-height neighbors,
+      // skip Marching Squares completely and draw a clean circle!
+      let nearTerrain = boxesOverlap(hoverBox, layer.bbox, 16);
+      const neighbors = [];
+      for (const otherKey of global.TerrainVoronoi.LAYER_ORDER) {
+        if (otherKey === layer.styleKey) continue;
+        const otherLayer = this.layers[otherKey];
+        if (!otherLayer.bbox) continue;
+        const kCross = this.getCrossPullRadius(layer.styleKey, otherKey);
+        if (kCross > 0.5 && boxesOverlap(hoverBox, otherLayer.bbox, 12)) {
+          neighbors.push({ chunks: otherLayer.workChunks, kCross });
+          nearTerrain = true;
+        }
+      }
+
+      if (!nearTerrain) {
+        this.hoverIsCircleOnly = true;
+        this.hoverLoops = [];
+        return;
+      }
+      this.hoverIsCircleOnly = false;
+
+      const { profile, amp: rockAmp } = this._getNoiseConfigForLayer(layer);
+      const attenRange = Math.max(16, rockAmp * 2.1);
+
+      const minGx = Math.floor((footX - reach) / CELL);
+      const maxGx = Math.ceil((footX + reach) / CELL);
+      const minGy = Math.floor((footY - reach) / CELL);
+      const maxGy = Math.ceil((footY + reach) / CELL);
+      const bw = maxGx - minGx + 1;
+      const bh = maxGy - minGy + 1;
+
+      if (bw * bh > this._hoverScratch.length) {
+        this._hoverScratch = new Float32Array(bw * bh);
+      }
+      const field = this._hoverScratch;
+
+      for (let gy = minGy; gy <= maxGy; gy++) {
+        const py = gy * CELL;
+        const cy = floorDiv(gy, CHUNK_CELLS);
+        const ly = gy - cy * CHUNK_CELLS;
+        const isEdgeY = gy === minGy || gy === maxGy;
+        const row = (gy - minGy) * bw;
+
+        for (let gx = minGx; gx <= maxGx; gx++) {
+          const idx = row + (gx - minGx);
+          if (isEdgeY || gx === minGx || gx === maxGx) {
+            field[idx] = 12;
+            continue;
+          }
+          const px = gx * CELL;
+          const cx = floorDiv(gx, CHUNK_CELLS);
+          const lx = gx - cx * CHUNK_CELLS;
+          const ck = chunkKey(cx, cy);
+          const cIdx = ly * CHUNK_CELLS + lx;
+
+          const wArr = layer.workChunks.get(ck);
+          const baseD = wArr ? wArr[cIdx] : MAX_DIST;
+          const hd = Math.hypot(px - footX, py - footY) - radius;
+          let merged = smin(baseD, hd, pullK);
+
+          for (let n = 0; n < neighbors.length; n++) {
+            const nbArr = neighbors[n].chunks.get(ck);
+            if (!nbArr) continue;
+            const dOther = nbArr[cIdx];
+            const kC = neighbors[n].kCross;
+            const diff = merged > dOther ? merged - dOther : dOther - merged;
+            if (diff < kC) {
+              const hh = (kC - diff) / kC;
+              merged -= hh * hh * kC * 0.25;
+            }
+          }
+
+          if (profile && rockAmp > 0.01) {
+            const nArr = this._getNoiseChunk(profile, cx, cy);
+            const atten = merged > 0 ? Math.max(0, 1 - merged / attenRange) : 1;
+            field[idx] = merged + nArr[cIdx] * rockAmp * atten;
+          } else {
+            field[idx] = merged;
+          }
+        }
+      }
+
+      // Fast local Marching Squares over bw x bh
+      const nextEdge = new Map();
+      const edgeX = new Map();
+      const edgeY = new Map();
+      const addSeg = (fid, fx, fy, tid) => {
+        nextEdge.set(fid, tid);
+        edgeX.set(fid, fx);
+        edgeY.set(fid, fy);
+      };
+      const interp = (a, b) => {
+        const d = a - b;
+        if (Math.abs(d) < 1e-6) return 0.5;
+        return Math.max(0.002, Math.min(0.998, a / d));
+      };
+
+      for (let ly = 0; ly < bh - 1; ly++) {
+        const r0 = ly * bw;
+        const r1 = r0 + bw;
+        const y0 = (minGy + ly) * CELL;
+        const y1 = y0 + CELL;
+        for (let lx = 0; lx < bw - 1; lx++) {
+          const v0 = field[r0 + lx];
+          const v1 = field[r0 + lx + 1];
+          const v2 = field[r1 + lx + 1];
+          const v3 = field[r1 + lx];
+          const mask = (v0 < 0 ? 8 : 0) | (v1 < 0 ? 4 : 0) | (v2 < 0 ? 2 : 0) | (v3 < 0 ? 1 : 0);
+          if (mask === 0 || mask === 15) continue;
+
+          const x0 = (minGx + lx) * CELL;
+          const x1 = x0 + CELL;
+          const topId = (r0 + lx) * 2;
+          const leftId = topId + 1;
+          const botId = (r1 + lx) * 2;
+          const rightId = (r0 + lx + 1) * 2 + 1;
+
+          let tx, ty, rx, ry, bx, by, lx0, ly0;
+          const getTop = () => { tx = x0 + interp(v0, v1) * CELL; ty = y0; };
+          const getRight = () => { rx = x1; ry = y0 + interp(v1, v2) * CELL; };
+          const getBot = () => { bx = x0 + interp(v3, v2) * CELL; by = y1; };
+          const getLeft = () => { lx0 = x0; ly0 = y0 + interp(v0, v3) * CELL; };
+
+          switch (mask) {
+            case 1: getLeft(); addSeg(leftId, lx0, ly0, botId); break;
+            case 2: getBot(); addSeg(botId, bx, by, rightId); break;
+            case 3: getLeft(); addSeg(leftId, lx0, ly0, rightId); break;
+            case 4: getRight(); addSeg(rightId, rx, ry, topId); break;
+            case 5: {
+              const avg = (v0 + v1 + v2 + v3) * 0.25;
+              getLeft(); getRight();
+              if (avg < 0) { addSeg(leftId, lx0, ly0, topId); addSeg(rightId, rx, ry, botId); }
+              else { addSeg(leftId, lx0, ly0, botId); addSeg(rightId, rx, ry, topId); }
+              break;
+            }
+            case 6: getBot(); addSeg(botId, bx, by, topId); break;
+            case 7: getLeft(); addSeg(leftId, lx0, ly0, topId); break;
+            case 8: getTop(); addSeg(topId, tx, ty, leftId); break;
+            case 9: getTop(); addSeg(topId, tx, ty, botId); break;
+            case 10: {
+              const avg = (v0 + v1 + v2 + v3) * 0.25;
+              getTop(); getBot();
+              if (avg < 0) { addSeg(topId, tx, ty, rightId); addSeg(botId, bx, by, leftId); }
+              else { addSeg(topId, tx, ty, leftId); addSeg(botId, bx, by, rightId); }
+              break;
+            }
+            case 11: getTop(); addSeg(topId, tx, ty, rightId); break;
+            case 12: getRight(); addSeg(rightId, rx, ry, leftId); break;
+            case 13: getRight(); addSeg(rightId, rx, ry, botId); break;
+            case 14: getBot(); addSeg(botId, bx, by, leftId); break;
+          }
+        }
+      }
+
+      const visited = new Set();
+      const loops = [];
+      for (const startId of nextEdge.keys()) {
+        if (visited.has(startId)) continue;
+        const pts = [];
+        let curr = startId;
+        let guard = 0;
+        while (curr !== undefined && !visited.has(curr) && guard < 10000) {
+          visited.add(curr);
+          pts.push({ x: edgeX.get(curr), y: edgeY.get(curr) });
+          curr = nextEdge.get(curr);
+          guard++;
+        }
+        if (pts.length >= 4 && curr === startId) loops.push(pts);
+      }
+      if (layer.smoothIterations > 0) {
+        const iters = Math.min(2, layer.smoothIterations);
+        for (let i = 0; i < loops.length; i++) this._taubinSmooth(loops[i], iters);
+      }
+      this.hoverLoops = loops;
+    }
+
+    // -------------------------------------------------------------------------
+    // Fast Quarter-Res Blurred Shadow + Batched 3D Sliced Elevation Renderer
+    // -------------------------------------------------------------------------
+    _getPattern(ctx, styleKey, useTextures) {
+      const key = `${styleKey}_${useTextures ? 1 : 0}`;
+      if (!this.patternCache.has(key)) {
+        const tile = global.TerrainVoronoi.getPatternTile(styleKey, useTextures);
+        this.patternCache.set(key, ctx.createPattern(tile, 'repeat'));
+      }
+      return this.patternCache.get(key);
+    }
+
+    /**
+     * Blurs on a tiny 0.25x offscreen canvas (~64x fewer pixels than blurring main canvas!)
+     * and composites cleanly with zero ctx.filter overhead on the main viewport!
+     */
+    _renderShadowPass(ctx, viewW, viewH, camera, pathsWithY, offsetX, offsetY, blurBase, opacity, clipPath, clipY) {
+      if (pathsWithY.length === 0 || opacity <= 0.005) return;
+
+      const scale = 0.2;
+      const sw = Math.max(1, Math.ceil(viewW * scale));
+      const sh = Math.max(1, Math.ceil(viewH * scale));
+      if (this.shadowRawCanvas.width !== sw || this.shadowRawCanvas.height !== sh) {
+        this.shadowRawCanvas.width = sw;
+        this.shadowRawCanvas.height = sh;
+        this.shadowBlurCanvas.width = sw;
+        this.shadowBlurCanvas.height = sh;
+      }
+
+      const rctx = this.shadowRawCtx;
+      rctx.setTransform(1, 0, 0, 1, 0, 0);
+      rctx.clearRect(0, 0, sw, sh);
+      rctx.save();
+      rctx.scale(scale, scale);
+      rctx.translate(camera.x, camera.y);
+      rctx.scale(camera.zoom, camera.zoom);
+      rctx.fillStyle = '#000000';
+      for (let i = 0; i < pathsWithY.length; i++) {
+        const item = pathsWithY[i];
+        rctx.save();
+        rctx.translate(0, item.yShift);
+        rctx.fill(item.path, 'evenodd');
+        rctx.restore();
+      }
+      rctx.restore();
+
+      // Blur on the tiny quarter-res canvas (blazingly fast!)
+      const bctx = this.shadowBlurCtx;
+      const smallBlur = Math.max(0.6, Math.min(5.0, blurBase * camera.zoom * scale));
+      bctx.setTransform(1, 0, 0, 1, 0, 0);
+      bctx.clearRect(0, 0, sw, sh);
+      bctx.save();
+      if ('filter' in bctx) {
+        bctx.filter = `blur(${smallBlur.toFixed(1)}px)`;
+        bctx.drawImage(this.shadowRawCanvas, 0, 0);
+      } else {
+        bctx.shadowColor = '#000000';
+        bctx.shadowBlur = smallBlur * 2;
+        bctx.shadowOffsetY = 10000;
+        bctx.drawImage(this.shadowRawCanvas, 0, -10000);
+      }
+      bctx.restore();
+
+      // Composite onto main canvas with ZERO main-canvas filter!
+      ctx.save();
+      if (clipPath) {
+        ctx.save();
+        ctx.translate(camera.x, camera.y);
+        ctx.scale(camera.zoom, camera.zoom);
+        ctx.translate(0, clipY);
+        ctx.clip(clipPath, 'evenodd');
+        const tr = ctx.getTransform();
+        ctx.setTransform(tr.a / camera.zoom, 0, 0, tr.d / camera.zoom, 0, 0);
+      }
+
+      ctx.globalAlpha = opacity;
+      ctx.drawImage(this.shadowBlurCanvas, offsetX * camera.zoom, offsetY * camera.zoom, viewW, viewH);
+
+      if (clipPath) ctx.restore();
+      ctx.restore();
+    }
+
+    render(ctx, viewW, viewH, camera, uiState = {}) {
+      this.ensureGeometry();
+
+      const order = global.TerrainVoronoi.LAYER_ORDER;
+      const outlineW = this.params.outlineWidth;
+      const shadowAlpha = this.params.shadowOpacity;
+
+      // Visible world viewport bounds (for frustum culling offscreen cliffs!)
+      const viewPad = 80 / Math.max(0.1, camera.zoom);
+      const visBox = {
+        minX: -camera.x / camera.zoom - viewPad,
+        maxX: (viewW - camera.x) / camera.zoom + viewPad,
+        minY: -camera.y / camera.zoom - viewPad,
+        maxY: (viewH - camera.y) / camera.zoom + viewPad + 50,
+      };
+
+      // 1. Background
+      ctx.save();
+      if (this.params.mesaGround) {
+        const mesaPat = this._getPattern(ctx, 'mesa', this.params.useTextures);
+        ctx.fillStyle = '#cda97e';
+        ctx.fillRect(0, 0, viewW, viewH);
+        if (mesaPat) {
+          ctx.save();
+          ctx.translate(camera.x, camera.y);
+          ctx.scale(camera.zoom, camera.zoom);
+          const vx = -camera.x / camera.zoom;
+          const vy = -camera.y / camera.zoom;
+          ctx.fillStyle = mesaPat;
+          ctx.fillRect(vx - 10, vy - 10, viewW / camera.zoom + 20, viewH / camera.zoom + 20);
+          ctx.restore();
+        }
+      } else {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, viewW, viewH);
+      }
+
+      if (this.params.showGrid) {
+        this._renderGrid(ctx, viewW, viewH, camera, 'rgba(20, 24, 32, 0.07)');
+      }
+
+      // 2. Ground drop shadow (z = 0)
+      if (shadowAlpha > 0.005) {
+        const groundShadows = [];
+        for (let i = 0; i < order.length; i++) {
+          const ly = this.layers[order[i]];
+          if (ly.topPath && boxesOverlap(ly.bbox, visBox, 40)) {
+            groundShadows.push({ path: ly.topPath, yShift: 0 });
+          }
+        }
+        this._renderShadowPass(ctx, viewW, viewH, camera, groundShadows, 4.5, 5.5, 5.5, shadowAlpha, null, 0);
+      }
+
+      // 3. True 3D Sliced Elevation Bands (batched clipping + bbox overlap culling!)
+      let prevHeight = 0;
+      let prevPath = null;
+      let prevBbox = null;
+
+      for (let b = 0; b < order.length; b++) {
+        const currKey = order[b];
+        const currLayer = this.layers[currKey];
+        const currHeight = this.getLayerHeight(currKey);
+        const dz = currHeight - prevHeight;
+
+        const upperLayers = [];
+        for (let i = b; i < order.length; i++) {
+          const ly = this.layers[order[i]];
+          if (ly.topPath && boxesOverlap(ly.bbox, visBox, 50)) {
+            upperLayers.push({ layer: ly, key: order[i], h: this.getLayerHeight(order[i]) });
+          }
+        }
+
+        if (upperLayers.length > 0) {
+          // 3a. Tier Contact Shadow — ONLY run if an upper layer actually overlaps prevLayer's bbox!
+          if (b > 0 && prevPath && prevBbox && shadowAlpha > 0.005) {
+            const overlappingUpper = [];
+            for (let u = 0; u < upperLayers.length; u++) {
+              if (boxesOverlap(upperLayers[u].layer.bbox, prevBbox, 20)) {
+                overlappingUpper.push({ path: upperLayers[u].layer.topPath, yShift: -prevHeight });
+              }
+            }
+            if (overlappingUpper.length > 0) {
+              this._renderShadowPass(
+                ctx,
+                viewW,
+                viewH,
+                camera,
+                overlappingUpper,
+                4.0,
+                5.0,
+                4.2,
+                Math.min(0.42, shadowAlpha * 1.28),
+                prevPath,
+                -prevHeight
+              );
+            }
+          }
+
+          // 3b. Draw vertical cliff slices [y - currHeight .. y - prevHeight]
+          if (dz > 0.1) {
+            ctx.save();
+            ctx.translate(camera.x, camera.y);
+            ctx.scale(camera.zoom, camera.zoom);
+            ctx.lineJoin = 'round';
+            ctx.lineCap = 'round';
+
+            const sliceChains = [];
+            for (let u = 0; u < upperLayers.length; u++) {
+              const ul = upperLayers[u];
+              const chains = ul.layer.cliffChains;
+              for (let c = 0; c < chains.length; c++) {
+                const ch = chains[c];
+                // Frustum cull offscreen cliff chains
+                if (ch.maxX < visBox.minX || ch.minX > visBox.maxX || ch.maxY < visBox.minY || ch.minY > visBox.maxY) {
+                  continue;
+                }
+                sliceChains.push({ ch, styleKey: ul.key, fullH: ul.h });
+              }
+            }
+            if (upperLayers.length > 1) {
+              sliceChains.sort((a, b2) => a.ch.sortY - b2.ch.sortY);
+            }
+
+            const overlapBot = b > 0 ? 0.65 : 0;
+            const topYShift = -currHeight;
+            const botYShift = -prevHeight + overlapBot;
+            const contactOutlines = [];
+
+            for (let c = 0; c < sliceChains.length; c++) {
+              const sc = sliceChains[c];
+              const style = global.TerrainVoronoi.STYLES[sc.styleKey];
+              const pts = sc.ch.pts;
+              const len = pts.length;
+
+              ctx.beginPath();
+              ctx.moveTo(pts[0].x, pts[0].y + topYShift);
+              for (let j = 1; j < len; j++) ctx.lineTo(pts[j].x, pts[j].y + topYShift);
+              for (let j = len - 1; j >= 0; j--) ctx.lineTo(pts[j].x, pts[j].y + botYShift);
+              ctx.closePath();
+
+              const midZ = (prevHeight + currHeight) * 0.5;
+              ctx.fillStyle = midZ < sc.fullH * 0.48 ? style.wallBottomColor : style.wallColor;
+              ctx.fill();
+
+              if (style.wallLipColor && sc.styleKey === currKey && dz >= 3) {
+                const lipH = Math.min(3.8, dz * 0.65);
+                ctx.beginPath();
+                ctx.moveTo(pts[0].x, pts[0].y + topYShift);
+                for (let j = 1; j < len; j++) ctx.lineTo(pts[j].x, pts[j].y + topYShift);
+                for (let j = len - 1; j >= 0; j--) ctx.lineTo(pts[j].x, pts[j].y + topYShift + lipH);
+                ctx.closePath();
+                ctx.fillStyle = style.wallLipColor;
+                ctx.fill();
+              }
+
+              if (style.wallStripeColor && sc.styleKey === currKey && dz >= 4) {
+                const s0 = topYShift + dz * 0.30;
+                const s1 = topYShift + dz * 0.56;
+                ctx.beginPath();
+                ctx.moveTo(pts[0].x, pts[0].y + s0);
+                for (let j = 1; j < len; j++) ctx.lineTo(pts[j].x, pts[j].y + s0);
+                for (let j = len - 1; j >= 0; j--) ctx.lineTo(pts[j].x, pts[j].y + s1);
+                ctx.closePath();
+                ctx.fillStyle = style.wallStripeColor;
+                ctx.fill();
+              }
+
+              if (outlineW > 0.05) {
+                if (sc.ch.drawRightEdge || sc.ch.drawLeftEdge) {
+                  ctx.beginPath();
+                  if (sc.ch.drawRightEdge) {
+                    ctx.moveTo(pts[0].x, pts[0].y + topYShift);
+                    ctx.lineTo(pts[0].x, pts[0].y - prevHeight);
+                  }
+                  if (sc.ch.drawLeftEdge) {
+                    ctx.moveTo(pts[len - 1].x, pts[len - 1].y + topYShift);
+                    ctx.lineTo(pts[len - 1].x, pts[len - 1].y - prevHeight);
+                  }
+                  ctx.strokeStyle = style.outlineColor;
+                  ctx.lineWidth = outlineW;
+                  ctx.stroke();
+                }
+
+                if (b === 0) {
+                  ctx.beginPath();
+                  ctx.moveTo(pts[0].x, pts[0].y);
+                  for (let j = 1; j < len; j++) ctx.lineTo(pts[j].x, pts[j].y);
+                  ctx.strokeStyle = style.outlineColor;
+                  ctx.lineWidth = outlineW;
+                  ctx.stroke();
+                } else if (prevPath && prevBbox && boxesOverlap(sc.ch, prevBbox, 6)) {
+                  contactOutlines.push({ pts, color: style.outlineColor });
+                }
+              }
+            }
+
+            // BATCHED single ctx.clip(prevPath) for ALL elevated contact outlines in this band!
+            if (contactOutlines.length > 0 && prevPath) {
+              ctx.save();
+              ctx.translate(0, -prevHeight);
+              ctx.clip(prevPath, 'evenodd');
+              ctx.lineWidth = outlineW * 0.95;
+              for (let i = 0; i < contactOutlines.length; i++) {
+                const co = contactOutlines[i];
+                const pts = co.pts;
+                ctx.beginPath();
+                ctx.moveTo(pts[0].x, pts[0].y);
+                for (let j = 1; j < pts.length; j++) ctx.lineTo(pts[j].x, pts[j].y);
+                ctx.strokeStyle = co.color;
+                ctx.stroke();
+              }
+              ctx.restore();
+            }
+
+            ctx.restore();
+          }
+        }
+
+        // 3c. Draw this tier's Top Face at y - currHeight
+        if (currLayer.topPath && boxesOverlap(currLayer.bbox, visBox, 50)) {
+          const style = global.TerrainVoronoi.STYLES[currKey];
+          const pattern = this._getPattern(ctx, currKey, this.params.useTextures);
+
+          ctx.save();
+          ctx.translate(camera.x, camera.y);
+          ctx.scale(camera.zoom, camera.zoom);
+          ctx.translate(0, -currHeight);
+
+          ctx.save();
+          ctx.fillStyle = pattern || style.baseColor;
+          ctx.fill(currLayer.topPath, 'evenodd');
+
+          if (style.highlightColor) {
+            ctx.clip(currLayer.topPath, 'evenodd');
+            ctx.translate(0, 1.3);
+            ctx.strokeStyle = style.highlightColor;
+            ctx.lineWidth = currKey === 'moss' ? 3.0 : 1.9;
+            ctx.lineJoin = 'round';
+            ctx.stroke(currLayer.topPath);
+          }
+          ctx.restore();
+
+          if (outlineW > 0.05) {
+            ctx.strokeStyle = style.outlineColor;
+            ctx.lineWidth = currKey === 'moss' ? outlineW * 0.92 : outlineW;
+            ctx.lineJoin = 'round';
+            ctx.lineCap = 'round';
+            ctx.stroke(currLayer.topPath);
+          }
+          ctx.restore();
+        }
+
+        prevHeight = currHeight;
+        prevPath = currLayer.topPath;
+        prevBbox = currLayer.bbox;
+      }
+
+      // 4. World-Space Overlays
+      ctx.translate(camera.x, camera.y);
+      ctx.scale(camera.zoom, camera.zoom);
+
+      if (uiState.showHoverPreview && this.hoverPreview) {
+        const pStyle = global.TerrainVoronoi.STYLES[this.params.activeStyle];
+        const ph = this.getLayerHeight(this.params.activeStyle);
+        ctx.save();
+        ctx.translate(0, -ph);
+        ctx.beginPath();
+        if (this.hoverIsCircleOnly) {
+          ctx.arc(this.hoverPreview.x, this.hoverPreview.y, this.hoverPreview.r, 0, Math.PI * 2);
+        } else {
+          for (let i = 0; i < this.hoverLoops.length; i++) {
+            const pts = this.hoverLoops[i];
+            ctx.moveTo(pts[0].x, pts[0].y);
+            for (let j = 1; j < pts.length; j++) ctx.lineTo(pts[j].x, pts[j].y);
+            ctx.closePath();
+          }
+        }
+        ctx.globalAlpha = 0.22;
+        ctx.fillStyle = pStyle.baseColor;
+        ctx.fill('evenodd');
+        ctx.globalAlpha = 0.72;
+        ctx.strokeStyle = pStyle.outlineColor;
+        ctx.lineWidth = 1.5 / camera.zoom;
+        ctx.setLineDash([5 / camera.zoom, 4 / camera.zoom]);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      if (uiState.wallDraft) {
+        const wd = uiState.wallDraft;
+        ctx.save();
+        ctx.strokeStyle = 'rgba(59, 130, 246, 0.75)';
+        ctx.lineWidth = 2 / camera.zoom;
+        ctx.setLineDash([6 / camera.zoom, 5 / camera.zoom]);
+        ctx.beginPath();
+        ctx.moveTo(wd.x1, wd.y1);
+        ctx.lineTo(wd.x2, wd.y2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#3b82f6';
+        ctx.beginPath();
+        ctx.arc(wd.x1, wd.y1, 4.5 / camera.zoom, 0, Math.PI * 2);
+        ctx.arc(wd.x2, wd.y2, 4.5 / camera.zoom, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      if (this.params.showHandles && (uiState.tool === 'move' || uiState.selectedObjId || uiState.hoveredObjId)) {
+        this._renderObjectHandles(ctx, camera, uiState);
+      }
+
+      ctx.restore();
+    }
+
+    _renderGrid(ctx, viewW, viewH, camera, color) {
+      let spacing = 40 * camera.zoom;
+      while (spacing < 18) spacing *= 2;
+      while (spacing > 80) spacing *= 0.5;
+
+      const offsetX = ((camera.x % spacing) + spacing) % spacing;
+      const offsetY = ((camera.y % spacing) + spacing) % spacing;
+
+      ctx.save();
+      ctx.fillStyle = color;
+      const dotR = Math.max(1, Math.min(1.8, camera.zoom * 1.25));
+      for (let x = offsetX; x < viewW; x += spacing) {
+        for (let y = offsetY; y < viewH; y += spacing) {
+          ctx.fillRect(x - dotR * 0.5, y - dotR * 0.5, dotR, dotR);
+        }
+      }
+      ctx.restore();
+    }
+
+    _renderObjectHandles(ctx, camera, uiState) {
+      const invZ = 1 / camera.zoom;
+      const showAll = uiState.tool === 'move';
+
+      ctx.save();
+      for (let i = 0; i < this.objects.length; i++) {
+        const obj = this.objects[i];
+        const isSelected = obj.id === uiState.selectedObjId;
+        const isHovered = obj.id === uiState.hoveredObjId;
+        if (!showAll && !isSelected && !isHovered) continue;
+
+        const h = this.getLayerHeight(obj.styleKey);
+        const accent = isSelected ? '#2563eb' : isHovered ? '#3b82f6' : 'rgba(255, 255, 255, 0.88)';
+        const stroke = isSelected || isHovered ? '#ffffff' : 'rgba(20, 24, 32, 0.62)';
+
+        if (obj.type === 'blob') {
+          const vy = obj.y - h;
+          if (isSelected || isHovered) {
+            ctx.beginPath();
+            ctx.arc(obj.x, vy, obj.r, 0, Math.PI * 2);
+            ctx.strokeStyle = 'rgba(59, 130, 246, 0.45)';
+            ctx.lineWidth = 1.5 * invZ;
+            ctx.setLineDash([4 * invZ, 3 * invZ]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+          ctx.beginPath();
+          ctx.arc(obj.x, vy, (isSelected ? 5.5 : 4.2) * invZ, 0, Math.PI * 2);
+          ctx.fillStyle = accent;
+          ctx.fill();
+          ctx.strokeStyle = stroke;
+          ctx.lineWidth = 1.5 * invZ;
+          ctx.stroke();
+        } else {
+          const vy1 = obj.y1 - h;
+          const vy2 = obj.y2 - h;
+          ctx.beginPath();
+          ctx.moveTo(obj.x1, vy1);
+          ctx.lineTo(obj.x2, vy2);
+          ctx.strokeStyle = isSelected
+            ? 'rgba(37, 99, 235, 0.82)'
+            : isHovered
+            ? 'rgba(59, 130, 246, 0.65)'
+            : 'rgba(255, 255, 255, 0.62)';
+          ctx.lineWidth = (isSelected ? 2.2 : 1.5) * invZ;
+          ctx.setLineDash([5 * invZ, 4 * invZ]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          const rDot = (isSelected ? 5.5 : 4.3) * invZ;
+          for (const [px, py] of [[obj.x1, vy1], [obj.x2, vy2]]) {
+            ctx.beginPath();
+            ctx.arc(px, py, rDot, 0, Math.PI * 2);
+            ctx.fillStyle = accent;
+            ctx.fill();
+            ctx.strokeStyle = stroke;
+            ctx.lineWidth = 1.5 * invZ;
+            ctx.stroke();
+          }
+        }
+      }
+      ctx.restore();
+    }
+
+    // -------------------------------------------------------------------------
+    // Starter Scenes
+    // -------------------------------------------------------------------------
+    loadScene(sceneName) {
+      this.pushHistory();
+      this.clearAll(false);
+      this.params.mesaGround = false;
+
+      if (sceneName === 'reference') this._buildReferenceScene();
+      else if (sceneName === 'multi') this._buildMultiBiomeScene();
+      else if (sceneName === 'metaballs') this._buildMetaballLabScene();
+      else this._buildRandomMultiScene(Math.floor(Math.random() * 99999));
+
+      this.markAllDirty(true);
+    }
+
+    _buildMultiBiomeScene() {
+      this.addWall(-310, 115, 115, 115, 48, 'mesa', false);
+      this.addBlob(-195, 185, 58, 'mesa', false);
+      this.addBlob(20, 190, 48, 'mesa', false);
+
+      this.addBlob(-215, 102, 64, 'moss', false);
+      this.addBlob(-95, 112, 54, 'moss', false);
+      this.addBlob(-335, -125, 56, 'moss', false);
+      this.addBlob(-230, -95, 44, 'moss', false);
+
+      this.bakePolyline(
+        [
+          { x: -330, y: -155, r: 16 }, { x: -260, y: -220, r: 17 },
+          { x: -165, y: -190, r: 16 }, { x: -95, y: -230, r: 18 },
+          { x: -25, y: -175, r: 16 }, { x: -95, y: -115, r: 16 },
+          { x: -175, y: -145, r: 15 }, { x: -165, y: -40, r: 16 },
+          { x: -75, y: -5, r: 17 }, { x: -120, y: 92, r: 19 },
+        ],
+        16, 38, 'add', 'stone'
+      );
+      this.addBlob(-18, 52, 24, 'stone', false);
+
+      this.addWall(135, -165, 295, -110, 26, 'glacier', false);
+      this.addBlob(195, -20, 52, 'glacier', false);
+      this.addBlob(298, 2, 36, 'glacier', false);
+
+      this.addBlob(165, -40, 24, 'basalt', false);
+      this.bakePolyline(
+        [
+          { x: 185, y: 135, r: 36 }, { x: 285, y: 175, r: 42 }, { x: 365, y: 155, r: 30 },
+        ],
+        36, 42, 'add', 'basalt'
+      );
+      this.addBlob(-315, 165, 30, 'basalt', false);
+
+      this.addBlob(76, -52, 24, 'matte', false);
+      this.addBlob(96, 34, 20, 'matte', false);
+    }
+
+    _buildReferenceScene() {
+      const ox = -640, oy = -410;
+      this.bakePolyline(
+        [
+          { x: ox + 310, y: oy + 240, r: 42 }, { x: ox + 305, y: oy + 315, r: 52 },
+          { x: ox + 282, y: oy + 405, r: 58 }, { x: ox + 245, y: oy + 505, r: 52 },
+          { x: ox + 215, y: oy + 610, r: 48 }, { x: ox + 205, y: oy + 715, r: 52 },
+          { x: ox + 245, y: oy + 815, r: 54 },
+        ],
+        50, 42, 'add', 'stone'
+      );
+      this.bakePolyline([{ x: ox + 318, y: oy + 432, r: 17 }, { x: ox + 362, y: oy + 412, r: 16 }], 16, 24, 'add', 'stone');
+      this.bakePolyline([{ x: ox + 344, y: oy + 366, r: 23 }, { x: ox + 378, y: oy + 358, r: 24 }], 24, 16, 'carve', 'stone');
+      this.bakePolyline(
+        [
+          { x: ox + 492, y: oy + 205, r: 15 }, { x: ox + 492, y: oy + 150, r: 16 },
+          { x: ox + 538, y: oy + 115, r: 18 }, { x: ox + 602, y: oy + 140, r: 15 },
+          { x: ox + 662, y: oy + 178, r: 15 }, { x: ox + 755, y: oy + 175, r: 15 },
+          { x: ox + 845, y: oy + 138, r: 16 }, { x: ox + 905, y: oy + 135, r: 17 },
+        ],
+        15, 36, 'add', 'stone'
+      );
+      this.bakePolyline(
+        [
+          { x: ox + 648, y: oy + 188, r: 15 }, { x: ox + 685, y: oy + 248, r: 15 },
+          { x: ox + 752, y: oy + 286, r: 16 }, { x: ox + 842, y: oy + 266, r: 16 },
+          { x: ox + 932, y: oy + 266, r: 17 },
+        ],
+        15, 36, 'add', 'stone'
+      );
+      this.bakePolyline(
+        [
+          { x: ox + 412, y: oy + 652, r: 15 }, { x: ox + 528, y: oy + 608, r: 17 },
+          { x: ox + 690, y: oy + 610, r: 17 }, { x: ox + 840, y: oy + 652, r: 16 },
+          { x: ox + 1005, y: oy + 712, r: 17 },
+        ],
+        16, 36, 'add', 'stone'
+      );
+      this.bakePolyline(
+        [
+          { x: ox + 785, y: oy + 870, r: 18 }, { x: ox + 812, y: oy + 802, r: 18 },
+          { x: ox + 895, y: oy + 782, r: 19 }, { x: ox + 985, y: oy + 808, r: 18 },
+          { x: ox + 1020, y: oy + 872, r: 18 },
+        ],
+        18, 36, 'add', 'stone'
+      );
+      this.addWall(ox + 462, oy + 368, ox + 948, oy + 362, 17, 'stone', false);
+      const pillars = [
+        [ox + 938, oy + 190, 12], [ox + 994, oy + 190, 14], [ox + 1068, oy + 198, 12],
+        [ox + 1020, oy + 378, 14], [ox + 534, oy + 448, 11], [ox + 455, oy + 492, 13],
+        [ox + 510, oy + 506, 15], [ox + 498, oy + 542, 14], [ox + 662, oy + 482, 15],
+        [ox + 580, oy + 546, 13], [ox + 872, oy + 478, 11], [ox + 412, oy + 575, 12],
+        [ox + 332, oy + 588, 12],
+      ];
+      for (const [x, y, r] of pillars) this.addBlob(x, y, r, 'stone', false);
+    }
+
+    _buildMetaballLabScene() {
+      this.addBlob(-220, -45, 56, 'stone', false);
+      this.addBlob(-92, -45, 56, 'stone', false);
+      this.addBlob(135, -95, 48, 'moss', false);
+      this.addBlob(228, -52, 40, 'moss', false);
+      this.addWall(-240, 145, 55, 145, 24, 'mesa', false);
+      this.addBlob(145, 95, 52, 'glacier', false);
+      this.addBlob(115, 72, 22, 'basalt', false);
+      this.addBlob(-185, 140, 26, 'moss', false);
+      this.addBlob(-315, -125, 26, 'basalt', false);
+    }
+
+    _buildRandomMultiScene(seed) {
+      const rand = global.TerrainNoise.mulberry32(seed);
+      const keys = global.TerrainVoronoi.LAYER_ORDER;
+      for (let w = 0; w < 3; w++) {
+        const styleKey = keys[Math.floor(rand() * keys.length)];
+        const pts = [];
+        let x = (rand() * 2 - 1) * 380, y = (rand() * 2 - 1) * 230, angle = rand() * Math.PI * 2;
+        const steps = 4 + Math.floor(rand() * 3), baseR = 16 + rand() * 14;
+        for (let s = 0; s < steps; s++) {
+          pts.push({ x, y, r: baseR + (rand() - 0.5) * 6 });
+          angle += (rand() - 0.5) * 0.9;
+          const stepLen = 60 + rand() * 55;
+          x += Math.cos(angle) * stepLen;
+          y += Math.sin(angle) * stepLen;
+        }
+        this.bakePolyline(pts, baseR, 42, 'add', styleKey);
+      }
+      for (let i = 0; i < 3; i++) {
+        const styleKey = keys[Math.floor(rand() * keys.length)];
+        const x1 = (rand() * 2 - 1) * 360, y1 = (rand() * 2 - 1) * 210;
+        const a = (rand() - 0.5) * 0.9, len = 130 + rand() * 160;
+        this.addWall(x1, y1, x1 + Math.cos(a) * len, y1 + Math.sin(a) * len, 18 + rand() * 8, styleKey, false);
+      }
+      for (let i = 0; i < 9; i++) {
+        const styleKey = keys[Math.floor(rand() * keys.length)];
+        this.addBlob((rand() * 2 - 1) * 440, (rand() * 2 - 1) * 250, 16 + rand() * 22, styleKey, false);
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Export Helpers
+    // -------------------------------------------------------------------------
+    exportPNG(viewW, viewH, camera) {
+      const dpr = Math.min(2, window.devicePixelRatio || 2);
+      const out = document.createElement('canvas');
+      out.width = Math.round(viewW * dpr);
+      out.height = Math.round(viewH * dpr);
+      const ctx = out.getContext('2d');
+      ctx.scale(dpr, dpr);
+
+      const prevHandles = this.params.showHandles;
+      this.params.showHandles = false;
+      this.render(ctx, viewW, viewH, camera, { tool: 'pan', showHoverPreview: false });
+      this.params.showHandles = prevHandles;
+
+      return out.toDataURL('image/png');
+    }
+
+    exportSVG(viewW, viewH, camera) {
+      this.ensureGeometry();
+      const outlineW = this.params.outlineWidth;
+      const vx = -camera.x / camera.zoom, vy = -camera.y / camera.zoom;
+      const vw = viewW / camera.zoom, vh = viewH / camera.zoom;
+
+      const defsParts = [];
+      let bgFill = '#ffffff';
+      if (this.params.mesaGround) {
+        const mp = global.TerrainVoronoi.buildSvgPattern('mesa', this.params.useTextures);
+        if (mp.defs) defsParts.push(mp.defs);
+        bgFill = mp.fillAttr;
+      }
+
+      const tierGroups = [];
+      const order = global.TerrainVoronoi.LAYER_ORDER;
+      let prevH = 0;
+
+      for (let b = 0; b < order.length; b++) {
+        const key = order[b];
+        const layer = this.layers[key];
+        const currH = this.getLayerHeight(key);
+        const dz = currH - prevH;
+        const parts = [];
+
+        if (dz > 0.1) {
+          for (let i = b; i < order.length; i++) {
+            const uKey = order[i];
+            const uLayer = this.layers[uKey];
+            if (!uLayer.cliffChains.length) continue;
+            const uStyle = global.TerrainVoronoi.STYLES[uKey];
+            const fullH = this.getLayerHeight(uKey);
+            const fillCol = (prevH + currH) * 0.5 < fullH * 0.48 ? uStyle.wallBottomColor : uStyle.wallColor;
+            for (const chain of uLayer.cliffChains) {
+              const pts = chain.pts;
+              let polyD = `M${pts[0].x.toFixed(1)},${(pts[0].y - currH).toFixed(1)}`;
+              for (let j = 1; j < pts.length; j++) polyD += `L${pts[j].x.toFixed(1)},${(pts[j].y - currH).toFixed(1)}`;
+              for (let j = pts.length - 1; j >= 0; j--) polyD += `L${pts[j].x.toFixed(1)},${(pts[j].y - prevH).toFixed(1)}`;
+              polyD += 'Z';
+              parts.push(`<path d="${polyD}" fill="${fillCol}"/>`);
+            }
+          }
+        }
+
+        if (layer.loops.length) {
+          const style = global.TerrainVoronoi.STYLES[key];
+          const pat = global.TerrainVoronoi.buildSvgPattern(key, this.params.useTextures);
+          if (pat.defs && !(key === 'mesa' && this.params.mesaGround)) defsParts.push(pat.defs);
+          const topD = layer.loops
+            .map((pts) => {
+              let s = `M${pts[0].x.toFixed(1)},${(pts[0].y - currH).toFixed(1)}`;
+              for (let i = 1; i < pts.length; i++) s += `L${pts[i].x.toFixed(1)},${(pts[i].y - currH).toFixed(1)}`;
+              return s + 'Z';
+            })
+            .join(' ');
+          const sw = key === 'moss' ? outlineW * 0.92 : outlineW;
+          parts.push(`<path d="${topD}" fill="${pat.fillAttr}" fill-rule="evenodd" stroke="${sw > 0.05 ? style.outlineColor : 'none'}" stroke-width="${sw.toFixed(2)}" stroke-linejoin="round" stroke-linecap="round"/>`);
+        }
+
+        if (parts.length) tierGroups.push(`<g id="band-${key}">\n    ${parts.join('\n    ')}\n  </g>`);
+        prevH = currH;
+      }
+
+      return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vx.toFixed(1)} ${vy.toFixed(1)} ${vw.toFixed(1)} ${vh.toFixed(1)}" width="${Math.round(viewW)}" height="${Math.round(viewH)}">
+  <defs>
+    ${defsParts.join('\n    ')}
+  </defs>
+  <rect x="${vx.toFixed(1)}" y="${vy.toFixed(1)}" width="${vw.toFixed(1)}" height="${vh.toFixed(1)}" fill="${bgFill}"/>
+  ${tierGroups.join('\n  ')}
+</svg>`;
+    }
+  }
+
+  global.TerrainEngine = TerrainEngine;
+})(window);

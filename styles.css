@@ -1,0 +1,643 @@
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+:root {
+  --surface: rgba(255, 255, 255, 0.88);
+  --surface-strong: rgba(255, 255, 255, 0.96);
+  --border: rgba(20, 22, 26, 0.09);
+  --border-strong: rgba(20, 22, 26, 0.16);
+  --text: #1c1e22;
+  --text-muted: #656b76;
+  --accent: #3b82f6;
+  --accent-soft: rgba(59, 130, 246, 0.12);
+  --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.09), 0 2px 6px rgba(15, 23, 42, 0.05);
+  --radius-pill: 999px;
+  --radius-panel: 16px;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #ffffff;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+  color: var(--text);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#app {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+}
+
+#terrain-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+#terrain-canvas.pan-mode {
+  cursor: grab;
+}
+
+#terrain-canvas.pan-mode.panning {
+  cursor: grabbing;
+}
+
+/* Live Brush Preview Ring */
+#brush-cursor {
+  position: fixed;
+  pointer-events: none;
+  border-radius: 50%;
+  border: 1.5px solid rgba(30, 32, 38, 0.55);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.75);
+  transform: translate(-50%, -50%);
+  opacity: 0;
+  transition: opacity 0.12s ease, border-color 0.12s ease, background-color 0.12s ease;
+  z-index: 5;
+}
+
+#brush-cursor.visible {
+  opacity: 1;
+}
+
+#brush-cursor.carve {
+  border-color: rgba(220, 38, 38, 0.7);
+  background: rgba(239, 68, 68, 0.06);
+}
+
+#brush-cursor.smooth {
+  border-color: rgba(59, 130, 246, 0.75);
+  background: rgba(59, 130, 246, 0.07);
+}
+
+/* Shared Glassmorphic Pills */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--surface);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  box-shadow: var(--shadow-sm);
+  padding: 5px;
+}
+
+/* Unified Top HUD Bar — prevents pill collisions at any viewport width */
+.hud-top-bar {
+  position: fixed;
+  top: 14px;
+  left: 16px;
+  right: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  z-index: 20;
+  pointer-events: none;
+  flex-wrap: wrap;
+}
+
+.hud-slot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.hud-bottom-left {
+  position: fixed;
+  bottom: 16px;
+  left: 16px;
+  z-index: 20;
+}
+
+.hud-bottom-center {
+  position: fixed;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  pointer-events: none;
+}
+
+.hud-bottom-center.interactive {
+  pointer-events: auto;
+}
+
+/* Bottom Height-Ordered Element Dock */
+.element-dock {
+  padding: 5px 6px;
+  gap: 3px;
+}
+
+.dock-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 11px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.dock-btn:hover {
+  background: rgba(15, 23, 42, 0.055);
+  color: var(--text);
+}
+
+.dock-btn.active {
+  background: #1f2329;
+  color: #ffffff;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.22);
+}
+
+.dock-chip {
+  width: 18px;
+  height: 11px;
+  border-radius: 4px;
+  background: var(--top);
+  border: 1.3px solid #262524;
+  box-shadow: 0 var(--h, 4px) 0 0 var(--wall), 0 calc(var(--h, 4px) + 1.2px) 0 0 #262524;
+  transform: translateY(calc(var(--h, 4px) * -0.45));
+  flex-shrink: 0;
+}
+
+.dock-btn.active .dock-chip {
+  border-color: rgba(255, 255, 255, 0.85);
+  box-shadow: 0 var(--h, 4px) 0 0 var(--wall), 0 calc(var(--h, 4px) + 1.2px) 0 0 rgba(255, 255, 255, 0.72);
+}
+
+/* Brand & Stats Pills */
+.brand-pill {
+  padding: 7px 14px;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.brand-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.stats-pill {
+  padding: 7px 12px;
+  font-size: 12px;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+/* Toolbar Buttons */
+.toolbar-pill {
+  padding: 4px;
+  gap: 2px;
+}
+
+.tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, transform 0.08s ease;
+}
+
+.tool-btn svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.tool-btn.icon-only {
+  padding: 0;
+  width: 34px;
+  justify-content: center;
+}
+
+.tool-btn:hover {
+  background: rgba(15, 23, 42, 0.055);
+  color: var(--text);
+}
+
+.tool-btn.active {
+  background: #1f2329;
+  color: #ffffff;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.22);
+}
+
+.toolbar-divider {
+  width: 1px;
+  height: 20px;
+  background: var(--border-strong);
+  margin: 0 3px;
+}
+
+/* Action Icon Buttons */
+.action-pill {
+  padding: 4px;
+  gap: 2px;
+}
+
+.icon-btn {
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+}
+
+.icon-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--text);
+}
+
+.icon-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.icon-btn:disabled {
+  opacity: 0.34;
+  cursor: not-allowed;
+}
+
+.pill-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+  white-space: nowrap;
+}
+
+.pill-action-btn svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.pill-action-btn:hover {
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--text);
+}
+
+.pill-action-btn.active {
+  background: rgba(205, 169, 126, 0.25);
+  color: #5b3b1e;
+}
+
+.mini-mesa-dot {
+  width: 13px;
+  height: 9px;
+  border-radius: 3px;
+  background: #cda97e;
+  border: 1.2px solid #3a291b;
+  box-shadow: 0 2px 0 0 #986b47;
+  flex-shrink: 0;
+}
+
+/* Right Floating Inspector Panel */
+.inspector-panel {
+  position: fixed;
+  top: 64px;
+  right: 16px;
+  width: 248px;
+  max-height: calc(100vh - 86px);
+  overflow-y: auto;
+  background: var(--surface-strong);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow-md);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  z-index: 18;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+}
+
+.inspector-panel.collapsed {
+  transform: translateX(280px);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.panel-section {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.panel-section + .panel-section {
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+.kbd-hint {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--text-muted);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+/* Sliders */
+.control-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.control-row label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.control-row .val {
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 5px;
+  border-radius: 99px;
+  background: rgba(15, 23, 42, 0.1);
+  outline: none;
+  cursor: pointer;
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #1f2329;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  transition: transform 0.1s ease;
+}
+
+input[type="range"]::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #1f2329;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+}
+
+/* Style Swatches */
+.swatch-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.swatch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 4px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border);
+  background: rgba(255, 255, 255, 0.7);
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.swatch:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.swatch.active {
+  border-color: #1f2329;
+  background: rgba(15, 23, 42, 0.04);
+  color: var(--text);
+}
+
+.swatch-chip {
+  width: 28px;
+  height: 18px;
+  border-radius: 6px;
+  background: var(--top);
+  border: 1.5px solid #262524;
+  box-shadow: 0 4px 0 0 var(--wall), 0 5.5px 0 0 #262524;
+  margin-bottom: 4px;
+}
+
+.element-badge {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  background: rgba(15, 23, 42, 0.045);
+  border-radius: 8px;
+  padding: 5px 8px;
+  text-align: center;
+}
+
+.element-badge strong {
+  color: var(--text);
+  font-weight: 650;
+}
+
+/* Checkboxes */
+.toggle-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.toggle-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.toggle-label input[type="checkbox"] {
+  accent-color: #1f2329;
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+}
+
+/* Scene Preset Buttons */
+.scene-btns {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.scene-btn {
+  padding: 6px 4px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: #ffffff;
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--text);
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.scene-btn:hover {
+  background: rgba(15, 23, 42, 0.05);
+  border-color: rgba(15, 23, 42, 0.25);
+}
+
+/* Bottom Zoom Pill */
+.zoom-pill {
+  padding: 3px;
+  gap: 2px;
+}
+
+.zoom-btn, .zoom-readout {
+  height: 28px;
+  border: none;
+  background: transparent;
+  border-radius: var(--radius-pill);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.zoom-btn {
+  width: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.zoom-readout {
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.zoom-btn:hover, .zoom-readout:hover {
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--text);
+}
+
+/* Bottom Hint Pill */
+.hint-pill {
+  padding: 6px 14px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-weight: 500;
+  opacity: 0.92;
+  transition: opacity 0.2s ease;
+}
+
+/* Scrollbar in panel */
+.inspector-panel::-webkit-scrollbar {
+  width: 5px;
+}
+.inspector-panel::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.14);
+  border-radius: 99px;
+}
+
+@media (max-width: 900px) {
+  .brand-pill .brand-title,
+  .stats-pill,
+  .hint-pill {
+    display: none;
+  }
+  .tool-btn span {
+    display: none;
+  }
+  .tool-btn {
+    padding: 0;
+    width: 34px;
+    justify-content: center;
+  }
+}

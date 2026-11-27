@@ -1,0 +1,584 @@
+/**
+ * Per-Element Procedural Surface Tiles, Heights & Style Definitions
+ * Height order (lowest -> tallest):
+ *   1. Mesa    (6px)  — NOT random at all, clean smooth sandstone terrace
+ *   2. Grass   (10px) — Soft, zero randomness + grass tufts, clovers, tiny wildflowers & pebbles
+ *   3. Matte   (13px) — Kinda random like reference, smooth matte finish
+ *   4. Stone   (16px) — Bit random subtle faceted stone edges + soft Voronoi cobble (matches reference!)
+ *   5. Glacier (23px) — Tall icy cliffs, some crystalline randomness + sheen streaks
+ *   6. Basalt  (31px) — Tallest towering volcanic crags, way more jagged randomness
+ */
+(function (global) {
+  'use strict';
+
+  // Strict ascending height order (lowest rendered first, tallest rises cleanly above)
+  const LAYER_ORDER = ['mesa', 'moss', 'matte', 'stone', 'glacier', 'basalt'];
+
+  const STYLES = {
+    mesa: {
+      key: 'mesa',
+      name: 'Mesa',
+      height: 6,
+      bg: '#ffffff',
+      gridColor: 'rgba(20, 24, 32, 0.065)',
+      baseColor: '#cda97e',
+      palette: ['#c8a378', '#cda97e', '#d2af85'],
+      groutColor: 'rgba(138, 94, 52, 0.15)',
+      groutWidth: 1.0,
+      wallColor: '#986b47',
+      wallBottomColor: '#7a5132',
+      wallStripeColor: '#b3835a',
+      outlineColor: '#3a291b',
+      highlightColor: 'rgba(255, 248, 232, 0.22)',
+      textureType: 'mesa',
+      defaultRockiness: 0.0,
+      defaultSmooth: 4,
+      noiseProfile: 'none',
+      edgeDescription: 'Lowest · Not random',
+    },
+    moss: {
+      key: 'moss',
+      name: 'Grass',
+      height: 11,
+      bg: '#ffffff',
+      gridColor: 'rgba(20, 24, 32, 0.065)',
+      baseColor: '#78a363',
+      palette: ['#6d9759', '#75a061', '#7ea969', '#88b372', '#689154'],
+      groutColor: 'transparent',
+      groutWidth: 0,
+      wallColor: '#5c4f40',
+      wallBottomColor: '#473c30',
+      wallLipColor: '#527842',
+      outlineColor: '#36482f',
+      highlightColor: 'rgba(236, 255, 214, 0.24)',
+      textureType: 'moss',
+      defaultRockiness: 0.0,
+      defaultSmooth: 5,
+      noiseProfile: 'none',
+      edgeDescription: '2nd low · Soft + details',
+    },
+    matte: {
+      key: 'matte',
+      name: 'Matte',
+      height: 15,
+      bg: '#ffffff',
+      gridColor: 'rgba(20, 24, 32, 0.065)',
+      baseColor: '#888684',
+      palette: ['#888684'],
+      groutColor: 'transparent',
+      groutWidth: 0,
+      wallColor: '#565452',
+      wallBottomColor: '#454341',
+      outlineColor: '#2c2b2a',
+      highlightColor: 'rgba(255, 255, 255, 0.14)',
+      textureType: 'matte',
+      defaultRockiness: 0.30,
+      defaultSmooth: 2,
+      noiseProfile: 'stone',
+      edgeDescription: 'Mid · Kinda random',
+    },
+    stone: {
+      key: 'stone',
+      name: 'Stone',
+      height: 20,
+      bg: '#ffffff',
+      gridColor: 'rgba(20, 24, 32, 0.065)',
+      baseColor: '#7f7d7b',
+      palette: ['#767472', '#7a7876', '#7e7c7a', '#83817f', '#878583', '#8a8886', '#7c7a78'],
+      groutColor: 'rgba(56, 54, 52, 0.24)',
+      groutWidth: 1.0,
+      wallColor: '#4f4e4d',
+      wallBottomColor: '#424140',
+      outlineColor: '#2c2b2a',
+      highlightColor: 'rgba(255, 255, 255, 0.11)',
+      textureType: 'voronoi',
+      defaultRockiness: 0.36,
+      defaultSmooth: 1,
+      noiseProfile: 'stone',
+      edgeDescription: '3rd · Bit random rock',
+    },
+    glacier: {
+      key: 'glacier',
+      name: 'Glacier',
+      height: 28,
+      bg: '#ffffff',
+      gridColor: 'rgba(20, 24, 32, 0.065)',
+      baseColor: '#9ecbe0',
+      palette: ['#91c0d6', '#9bc9de', '#a6d3e7', '#b2ddf0', '#bee6f6', '#97c5db'],
+      groutColor: 'rgba(255, 255, 255, 0.44)',
+      groutWidth: 1.15,
+      wallColor: '#5287a6',
+      wallBottomColor: '#3a6986',
+      outlineColor: '#1f3b4d',
+      highlightColor: 'rgba(255, 255, 255, 0.42)',
+      textureType: 'glacier',
+      defaultRockiness: 0.48,
+      defaultSmooth: 1,
+      noiseProfile: 'glacier',
+      edgeDescription: '4th tall · Some randomness',
+    },
+    basalt: {
+      key: 'basalt',
+      name: 'Basalt',
+      height: 38,
+      bg: '#ffffff',
+      gridColor: 'rgba(20, 24, 32, 0.065)',
+      baseColor: '#43464f',
+      palette: ['#353840', '#3b3e47', '#41444d', '#474a54', '#4e515c', '#383b43'],
+      groutColor: 'rgba(12, 13, 18, 0.56)',
+      groutWidth: 1.35,
+      wallColor: '#25272e',
+      wallBottomColor: '#16171c',
+      outlineColor: '#0f1014',
+      highlightColor: 'rgba(255, 255, 255, 0.08)',
+      textureType: 'basalt',
+      defaultRockiness: 0.92,
+      defaultSmooth: 0,
+      noiseProfile: 'basalt',
+      edgeDescription: 'Tallest · Way more random',
+    },
+  };
+
+  function clipHalfPlane(poly, mx, my, dx, dy) {
+    const out = [];
+    const n = poly.length;
+    if (n === 0) return out;
+
+    let prev = poly[n - 1];
+    let prevDot = (prev.x - mx) * dx + (prev.y - my) * dy;
+
+    for (let i = 0; i < n; i++) {
+      const curr = poly[i];
+      const currDot = (curr.x - mx) * dx + (curr.y - my) * dy;
+
+      if (currDot >= 0) {
+        if (prevDot < 0) {
+          const t = prevDot / (prevDot - currDot);
+          out.push({
+            x: prev.x + (curr.x - prev.x) * t,
+            y: prev.y + (curr.y - prev.y) * t,
+          });
+        }
+        out.push(curr);
+      } else if (prevDot >= 0) {
+        const t = prevDot / (prevDot - currDot);
+        out.push({
+          x: prev.x + (curr.x - prev.x) * t,
+          y: prev.y + (curr.y - prev.y) * t,
+        });
+      }
+
+      prev = curr;
+      prevDot = currDot;
+    }
+
+    return out;
+  }
+
+  function buildVoronoiCells(tileSize = 512, gridCount = 22, seed = 9021, relaxFactor = 0.55) {
+    const rand = global.TerrainNoise.mulberry32(seed);
+    const cellW = tileSize / gridCount;
+    const seeds = [];
+
+    for (let gy = 0; gy < gridCount; gy++) {
+      for (let gx = 0; gx < gridCount; gx++) {
+        seeds.push({
+          x: (gx + 0.16 + rand() * 0.68) * cellW,
+          y: (gy + 0.16 + rand() * 0.68) * cellW,
+          shade: Math.floor(rand() * 997),
+        });
+      }
+    }
+
+    function computePolygons(pts) {
+      const polys = [];
+      for (let gy = 0; gy < gridCount; gy++) {
+        for (let gx = 0; gx < gridCount; gx++) {
+          const idx = gy * gridCount + gx;
+          const s = pts[idx];
+          const pad = cellW * 1.85;
+          let poly = [
+            { x: s.x - pad, y: s.y - pad },
+            { x: s.x + pad, y: s.y - pad },
+            { x: s.x + pad, y: s.y + pad },
+            { x: s.x - pad, y: s.y + pad },
+          ];
+
+          for (let oy = -2; oy <= 2; oy++) {
+            for (let ox = -2; ox <= 2; ox++) {
+              if (ox === 0 && oy === 0) continue;
+              const ngx = ((gx + ox) % gridCount + gridCount) % gridCount;
+              const ngy = ((gy + oy) % gridCount + gridCount) % gridCount;
+              const ns = pts[ngy * gridCount + ngx];
+
+              let nx = ns.x;
+              let ny = ns.y;
+              if (gx + ox < 0) nx -= tileSize;
+              else if (gx + ox >= gridCount) nx += tileSize;
+              if (gy + oy < 0) ny -= tileSize;
+              else if (gy + oy >= gridCount) ny += tileSize;
+
+              const mx = (s.x + nx) * 0.5;
+              const my = (s.y + ny) * 0.5;
+              poly = clipHalfPlane(poly, mx, my, s.x - nx, s.y - ny);
+              if (poly.length < 3) break;
+            }
+            if (poly.length < 3) break;
+          }
+
+          polys.push({ poly, shade: s.shade });
+        }
+      }
+      return polys;
+    }
+
+    if (relaxFactor > 0) {
+      const firstPass = computePolygons(seeds);
+      for (let i = 0; i < seeds.length; i++) {
+        const p = firstPass[i].poly;
+        if (p.length >= 3) {
+          let cx = 0, cy = 0;
+          for (let j = 0; j < p.length; j++) {
+            cx += p[j].x;
+            cy += p[j].y;
+          }
+          cx /= p.length;
+          cy /= p.length;
+          seeds[i].x = ((seeds[i].x * (1 - relaxFactor) + cx * relaxFactor) % tileSize + tileSize) % tileSize;
+          seeds[i].y = ((seeds[i].y * (1 - relaxFactor) + cy * relaxFactor) % tileSize + tileSize) % tileSize;
+        }
+      }
+    }
+
+    return { tileSize, cells: computePolygons(seeds) };
+  }
+
+  const voronoiGeomCache = {};
+  const tileCache = new Map();
+
+  function getVoronoiGeometry(variant = 'stone') {
+    if (!voronoiGeomCache[variant]) {
+      if (variant === 'basalt') {
+        voronoiGeomCache[variant] = buildVoronoiCells(512, 20, 4417, 0.2);
+      } else if (variant === 'glacier') {
+        voronoiGeomCache[variant] = buildVoronoiCells(512, 16, 6193, 0.35);
+      } else {
+        // 22x22 on 512px (~23px polygonal stones) closely matches the stone reference image
+        voronoiGeomCache[variant] = buildVoronoiCells(512, 22, 9021, 0.52);
+      }
+    }
+    return voronoiGeomCache[variant];
+  }
+
+  function drawVoronoiLayer(ctx, style, variant) {
+    const geom = getVoronoiGeometry(variant);
+    const size = geom.tileSize;
+    const palette = style.palette;
+
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = style.groutWidth;
+    ctx.strokeStyle = style.groutColor;
+
+    const drawCell = (poly, ox, oy, fill) => {
+      ctx.beginPath();
+      ctx.moveTo(poly[0].x + ox, poly[0].y + oy);
+      for (let i = 1; i < poly.length; i++) {
+        ctx.lineTo(poly[i].x + ox, poly[i].y + oy);
+      }
+      ctx.closePath();
+      ctx.fillStyle = fill;
+      ctx.fill();
+      if (style.groutWidth > 0) ctx.stroke();
+    };
+
+    for (let i = 0; i < geom.cells.length; i++) {
+      const { poly, shade } = geom.cells[i];
+      if (poly.length < 3) continue;
+      const fill = palette[shade % palette.length];
+
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (let j = 0; j < poly.length; j++) {
+        if (poly[j].x < minX) minX = poly[j].x;
+        if (poly[j].y < minY) minY = poly[j].y;
+        if (poly[j].x > maxX) maxX = poly[j].x;
+        if (poly[j].y > maxY) maxY = poly[j].y;
+      }
+
+      const oxList = [0];
+      if (minX < 0) oxList.push(size);
+      if (maxX > size) oxList.push(-size);
+      const oyList = [0];
+      if (minY < 0) oyList.push(size);
+      if (maxY > size) oyList.push(-size);
+
+      for (let a = 0; a < oxList.length; a++) {
+        for (let b = 0; b < oyList.length; b++) {
+          drawCell(poly, oxList[a], oyList[b], fill);
+        }
+      }
+    }
+  }
+
+  function drawMossTile(ctx, size) {
+    const rand = global.TerrainNoise.mulberry32(8821);
+
+    const drawTiled = (drawFn, x, y, pad) => {
+      const oxs = [0];
+      const oys = [0];
+      if (x < pad) oxs.push(size);
+      if (x > size - pad) oxs.push(-size);
+      if (y < pad) oys.push(size);
+      if (y > size - pad) oys.push(-size);
+      for (const ox of oxs) {
+        for (const oy of oys) {
+          drawFn(x + ox, y + oy);
+        }
+      }
+    };
+
+    const patchColors = [
+      'rgba(142, 186, 114, 0.42)',
+      'rgba(101, 145, 81, 0.36)',
+      'rgba(154, 198, 122, 0.30)',
+      'rgba(86, 128, 69, 0.28)',
+    ];
+    for (let i = 0; i < 85; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const rx = 14 + rand() * 28;
+      const ry = 10 + rand() * 22;
+      const rot = rand() * Math.PI;
+      const col = patchColors[Math.floor(rand() * patchColors.length)];
+      drawTiled((px, py) => {
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(rot);
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }, x, y, Math.max(rx, ry) + 4);
+    }
+
+    for (let i = 0; i < 24; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const r = 2.0 + rand() * 2.4;
+      drawTiled((px, py) => {
+        ctx.fillStyle = 'rgba(72, 96, 62, 0.32)';
+        ctx.beginPath();
+        ctx.ellipse(px, py + 0.8, r * 1.15, r * 0.85, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(136, 148, 130, 0.58)';
+        ctx.beginPath();
+        ctx.ellipse(px, py, r, r * 0.78, 0.2, 0, Math.PI * 2);
+        ctx.fill();
+      }, x, y, 8);
+    }
+
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 72; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const h = 4.5 + rand() * 4.5;
+      const light = rand() > 0.55;
+      const stroke = light ? 'rgba(166, 212, 130, 0.78)' : 'rgba(66, 102, 52, 0.62)';
+      drawTiled((px, py) => {
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 1.35;
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.quadraticCurveTo(px - 2.5, py - h * 0.6, px - 4.2, py - h * 0.85);
+        ctx.moveTo(px, py);
+        ctx.quadraticCurveTo(px + 0.4, py - h * 0.7, px + 0.2, py - h);
+        ctx.moveTo(px, py);
+        ctx.quadraticCurveTo(px + 2.6, py - h * 0.6, px + 4.0, py - h * 0.82);
+        ctx.stroke();
+      }, x, y, 12);
+    }
+
+    for (let i = 0; i < 36; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const r = 1.8 + rand() * 1.1;
+      const angle = rand() * Math.PI * 2;
+      drawTiled((px, py) => {
+        ctx.fillStyle = 'rgba(78, 122, 60, 0.55)';
+        for (let k = 0; k < 3; k++) {
+          const a = angle + (k * Math.PI * 2) / 3;
+          ctx.beginPath();
+          ctx.arc(px + Math.cos(a) * r, py + Math.sin(a) * r, r * 0.88, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }, x, y, 8);
+    }
+
+    const flowerPalettes = [
+      { petal: '#fffdf2', center: '#f2c95b' },
+      { petal: '#fff9e6', center: '#eab348' },
+      { petal: '#fbe38c', center: '#d48d2a' },
+      { petal: '#f7d4e0', center: '#f5dc78' },
+    ];
+    for (let i = 0; i < 28; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const f = flowerPalettes[Math.floor(rand() * flowerPalettes.length)];
+      const pr = 1.55 + rand() * 0.75;
+      const petals = 4 + (i % 2);
+      const rot = rand() * Math.PI;
+      drawTiled((px, py) => {
+        ctx.fillStyle = f.petal;
+        for (let k = 0; k < petals; k++) {
+          const a = rot + (k * Math.PI * 2) / petals;
+          ctx.beginPath();
+          ctx.arc(px + Math.cos(a) * pr * 1.05, py + Math.sin(a) * pr * 1.05, pr * 0.78, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = f.center;
+        ctx.beginPath();
+        ctx.arc(px, py, pr * 0.58, 0, Math.PI * 2);
+        ctx.fill();
+      }, x, y, 8);
+    }
+  }
+
+  function drawMesaTile(ctx, size) {
+    const bandH = 32;
+    for (let y = 0; y < size; y += bandH) {
+      ctx.fillStyle = (y / bandH) % 2 === 0 ? 'rgba(255, 245, 226, 0.14)' : 'rgba(146, 98, 52, 0.08)';
+      ctx.fillRect(0, y, size, bandH * 0.5);
+      ctx.fillStyle = 'rgba(130, 86, 46, 0.12)';
+      ctx.fillRect(0, y, size, 1);
+    }
+  }
+
+  function drawGlacierTile(ctx, style, size) {
+    drawVoronoiLayer(ctx, style, 'glacier');
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+    ctx.lineWidth = 14;
+    for (let d = -size; d <= size * 2; d += 128) {
+      ctx.beginPath();
+      ctx.moveTo(d, 0);
+      ctx.lineTo(d + size, size);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.38)';
+    ctx.lineWidth = 3;
+    for (let d = -size + 14; d <= size * 2; d += 128) {
+      ctx.beginPath();
+      ctx.moveTo(d, 0);
+      ctx.lineTo(d + size, size);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawBasaltTile(ctx, style, size) {
+    drawVoronoiLayer(ctx, style, 'basalt');
+    const rand = global.TerrainNoise.mulberry32(3191);
+    for (let i = 0; i < 120; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const r = 0.8 + rand() * 1.4;
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(255, 255, 255, 0.07)' : 'rgba(0, 0, 0, 0.24)';
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function getPatternTile(styleKey, enableDetails = true) {
+    const cacheKey = `${styleKey}_${enableDetails ? 'd1' : 'd0'}`;
+    if (tileCache.has(cacheKey)) return tileCache.get(cacheKey);
+
+    const style = STYLES[styleKey] || STYLES.stone;
+    const size = 512;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+
+    ctx.fillStyle = style.baseColor;
+    ctx.fillRect(0, 0, size, size);
+
+    if (enableDetails) {
+      if (style.textureType === 'voronoi') drawVoronoiLayer(ctx, style, 'stone');
+      else if (style.textureType === 'moss') drawMossTile(ctx, size);
+      else if (style.textureType === 'mesa') drawMesaTile(ctx, size);
+      else if (style.textureType === 'glacier') drawGlacierTile(ctx, style, size);
+      else if (style.textureType === 'basalt') drawBasaltTile(ctx, style, size);
+    }
+
+    tileCache.set(cacheKey, canvas);
+    return canvas;
+  }
+
+  function buildSvgPattern(styleKey, enableDetails) {
+    const style = STYLES[styleKey] || STYLES.stone;
+    const patId = `terrain-pat-${styleKey}`;
+
+    if (!enableDetails || style.textureType === 'matte') {
+      return { defs: '', fillAttr: style.baseColor };
+    }
+
+    if (style.textureType === 'voronoi' || style.textureType === 'basalt' || style.textureType === 'glacier') {
+      const variant = style.textureType === 'basalt' ? 'basalt' : style.textureType === 'glacier' ? 'glacier' : 'stone';
+      const geom = getVoronoiGeometry(variant);
+      const size = geom.tileSize;
+      const palette = style.palette;
+      const parts = [
+        `<pattern id="${patId}" patternUnits="userSpaceOnUse" width="${size}" height="${size}">`,
+        `<rect width="${size}" height="${size}" fill="${style.baseColor}"/>`,
+      ];
+
+      for (let i = 0; i < geom.cells.length; i++) {
+        const { poly, shade } = geom.cells[i];
+        if (poly.length < 3) continue;
+        const fill = palette[shade % palette.length];
+
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (let j = 0; j < poly.length; j++) {
+          if (poly[j].x < minX) minX = poly[j].x;
+          if (poly[j].y < minY) minY = poly[j].y;
+          if (poly[j].x > maxX) maxX = poly[j].x;
+          if (poly[j].y > maxY) maxY = poly[j].y;
+        }
+
+        const oxList = [0];
+        if (minX < 0) oxList.push(size);
+        if (maxX > size) oxList.push(-size);
+        const oyList = [0];
+        if (minY < 0) oyList.push(size);
+        if (maxY > size) oyList.push(-size);
+
+        for (let a = 0; a < oxList.length; a++) {
+          for (let b = 0; b < oyList.length; b++) {
+            const ox = oxList[a], oy = oyList[b];
+            const ptsStr = poly.map((p) => `${(p.x + ox).toFixed(1)},${(p.y + oy).toFixed(1)}`).join(' ');
+            parts.push(
+              `<polygon points="${ptsStr}" fill="${fill}" stroke="${style.groutColor}" stroke-width="${style.groutWidth}" stroke-linejoin="round"/>`
+            );
+          }
+        }
+      }
+      parts.push('</pattern>');
+      return { defs: parts.join('\n'), fillAttr: `url(#${patId})` };
+    }
+
+    const tile = getPatternTile(styleKey, true);
+    const dataUrl = tile.toDataURL('image/png');
+    return {
+      defs: `<pattern id="${patId}" patternUnits="userSpaceOnUse" width="512" height="512"><image href="${dataUrl}" width="512" height="512"/></pattern>`,
+      fillAttr: `url(#${patId})`,
+    };
+  }
+
+  global.TerrainVoronoi = {
+    LAYER_ORDER,
+    STYLES,
+    getPatternTile,
+    buildSvgPattern,
+  };
+})(window);
