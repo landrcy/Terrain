@@ -80,6 +80,17 @@ html, body {
   background: rgba(59, 130, 246, 0.07);
 }
 
+#brush-cursor.water {
+  border-color: rgba(14, 145, 212, 0.82);
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.tool-btn.water-tool.active {
+  background: #0e84c2;
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(14, 132, 194, 0.32);
+}
+
 /* Shared Glassmorphic Pills */
 .pill {
   display: inline-flex;

@@ -250,6 +250,42 @@
       return arr[(gy - cy * CHUNK_CELLS) * CHUNK_CELLS + (gx - cx * CHUNK_CELLS)];
     }
 
+    /**
+     * Fast bilinear SDF query in world coordinates (used by WaterSim for silky curved wall collisions)
+     */
+    sampleLayerSDF(styleKey, wx, wy) {
+      const layer = this.layers[styleKey];
+      if (!layer || layer.effChunks.size === 0) return MAX_DIST;
+      const fx = wx / CELL;
+      const fy = wy / CELL;
+      const gx = Math.floor(fx);
+      const gy = Math.floor(fy);
+      const tx = fx - gx;
+      const ty = fy - gy;
+
+      const map = layer.effChunks;
+      const v00 = this._sampleChunkMap(map, gx, gy);
+      const v10 = this._sampleChunkMap(map, gx + 1, gy);
+      const v01 = this._sampleChunkMap(map, gx, gy + 1);
+      const v11 = this._sampleChunkMap(map, gx + 1, gy + 1);
+
+      const a = v00 + (v10 - v00) * tx;
+      const b = v01 + (v11 - v01) * tx;
+      return a + (b - a) * ty;
+    }
+
+    /**
+     * Outward normalized SDF gradient (nx, ny) pointing from inside terrain -> outside
+     */
+    sampleLayerGradient(styleKey, wx, wy) {
+      const eps = CELL;
+      const dx = this.sampleLayerSDF(styleKey, wx + eps, wy) - this.sampleLayerSDF(styleKey, wx - eps, wy);
+      const dy = this.sampleLayerSDF(styleKey, wx, wy + eps) - this.sampleLayerSDF(styleKey, wx, wy - eps);
+      const len = Math.hypot(dx, dy);
+      if (len < 1e-5) return { nx: 0, ny: 1 };
+      return { nx: dx / len, ny: dy / len };
+    }
+
     getLayer(styleKey = this.params.activeStyle) {
       return this.layers[styleKey] || this.layers.stone;
     }
@@ -1852,6 +1888,12 @@
         this._renderShadowPass(ctx, viewW, viewH, camera, groundShadows, 4.5, 5.5, 5.5, shadowAlpha, null, 0);
       }
 
+      // 2b. Ground-level liquid water (band 0: sits on floor z=0, occluded cleanly by taller walls!)
+      const waterSim = uiState.waterSim;
+      if (waterSim && waterSim.count > 0) {
+        waterSim.renderBand(ctx, viewW, viewH, camera, 0);
+      }
+
       // 3. True 3D Sliced Elevation Bands (batched clipping + bbox overlap culling!)
       let prevHeight = 0;
       let prevPath = null;
@@ -2049,6 +2091,11 @@
             ctx.stroke(currLayer.topPath);
           }
           ctx.restore();
+        }
+
+        // 3d. Elevated water flowing ON TOP of this tier (band b + 1)!
+        if (waterSim && waterSim.count > 0) {
+          waterSim.renderBand(ctx, viewW, viewH, camera, b + 1);
         }
 
         prevHeight = currHeight;
@@ -2352,7 +2399,7 @@
     // -------------------------------------------------------------------------
     // Export Helpers
     // -------------------------------------------------------------------------
-    exportPNG(viewW, viewH, camera) {
+    exportPNG(viewW, viewH, camera, waterSim = null) {
       const dpr = Math.min(2, window.devicePixelRatio || 2);
       const out = document.createElement('canvas');
       out.width = Math.round(viewW * dpr);
@@ -2362,7 +2409,7 @@
 
       const prevHandles = this.params.showHandles;
       this.params.showHandles = false;
-      this.render(ctx, viewW, viewH, camera, { tool: 'pan', showHoverPreview: false });
+      this.render(ctx, viewW, viewH, camera, { tool: 'pan', showHoverPreview: false, waterSim });
       this.params.showHandles = prevHandles;
 
       return out.toDataURL('image/png');
