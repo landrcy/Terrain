@@ -778,6 +778,14 @@
     requestRender();
   });
 
+  document.getElementById('slider-hills').addEventListener('input', (e) => {
+    const v = Number(e.target.value);
+    engine.params.hillAnomalies = v / 100;
+    document.getElementById('val-hills').textContent = `${v}%`;
+    engine.markAllDirty(false);
+    requestRender();
+  });
+
   document.getElementById('slider-outline').addEventListener('input', (e) => {
     const v = Number(e.target.value);
     engine.params.outlineWidth = v;

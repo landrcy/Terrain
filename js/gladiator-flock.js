@@ -144,12 +144,12 @@
       let bestH = 0;
       for (let i = 0; i < WALKABLE_LAYERS.length; i++) {
         const key = WALKABLE_LAYERS[i];
-        const layer = engine.layers[key];
-        if (!layer || layer.effChunks.size === 0) continue;
-        if (engine.sampleLayerSDF(key, wx, wy) <= 1.5) {
-          const h = engine.getLayerHeight(key);
-          if (h > bestH) bestH = h;
-        }
+        const h = engine.sampleLayerTotalHeight
+          ? engine.sampleLayerTotalHeight(key, wx, wy)
+          : (engine.layers[key] && engine.layers[key].effChunks.size > 0 && engine.sampleLayerSDF(key, wx, wy) <= 1.5
+            ? engine.getLayerHeight(key)
+            : 0);
+        if (h > bestH) bestH = h;
       }
       return bestH;
     }
