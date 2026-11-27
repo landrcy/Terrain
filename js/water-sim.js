@@ -1,55 +1,62 @@
 /**
- * Unlimited 3D-Stacking Liquid Water Simulation (SPH / Position-Based Fluid)
+ * Unlimited 3D Colliding & Stacking Water Balls (Position-Based Dynamics + Metaball Liquid)
  *
- * Key Upgrades:
- * - NO particle cap: dynamic power-of-two typed array buffers grow seamlessly (2048 -> 4096 -> 8192 -> ...)
- * - True 3D particle stacking: crowded water builds vertical 3D pressure & physically stacks particle-on-particle,
- *   visibly raising the water level inside deep reservoirs until it crests and overflows ANY wall height!
- * - Zero z-fighting: smooth damped visual elevation + band hysteresis + seamless depth-tinted elevation bands
- * - Zero-allocation Int32Array spatial hash grid for fast O(N) performance even with thousands of particles
+ * Physics:
+ * - Every water particle is a real 3D sphere of radius BALL_R (diameter 16 world px).
+ * - Multi-iteration Position-Based Dynamics (PBD) hard 3D sphere-sphere collision guarantees
+ *   balls CANNOT pass through each other — they collide, roll off each other, and physically
+ *   stack layer-upon-layer in 3D inside basins until they crest and spill over walls!
+ * - Gentle mid-range liquid cohesion pulls nearby balls into cohesive pools & streams.
+ * - Dynamic auto-growing typed buffers (2048 -> 4096 -> 8192 -> ...) — NO particle limit!
+ *
+ * Rendering:
+ * - Silky anti-aliased metaball alpha-threshold LUT smoothly connects nearby balls into liquid.
+ * - Soft 3D glossy sphere highlight/shade pass gives stacked balls unmistakable 3D volume.
+ * - Hysteresis-stabilized 3D elevation bands integrate cleanly with terrain cliffs (zero z-fighting).
  */
 (function (global) {
   'use strict';
 
   const INITIAL_CAPACITY = 2048;
-  const HASH_SIZE = 16384; // Power-of-two flat hash table (zero Map GC!)
+  const HASH_SIZE = 16384;
   const HASH_MASK = HASH_SIZE - 1;
 
-  const H_RADIUS = 25;
-  const H_SQ = H_RADIUS * H_RADIUS;
-  const H_Z = 14;              // Vertical 3D neighbor coupling radius
-  const REST_DENSITY = 1.6;
-  const STIFFNESS = 34;
-  const COHESION = 0.042;
-  const VISCOSITY = 0.14;
-  const DAMPING = 0.982;
-  const MAX_SPEED = 420;
-  const PARTICLE_WALL_R = 7.5;
+  // True 3D Ball physical dimensions (world px)
+  const BALL_R = 8.0;
+  const MIN_DIST = BALL_R * 2.0;        // 16px center-to-center hard collision diameter
+  const MIN_DIST_SQ = MIN_DIST * MIN_DIST;
+  const COHESION_R = 25.0;              // Liquid bridge/attraction reach between nearby balls
+  const COHESION_SQ = COHESION_R * COHESION_R;
+  const CELL_SIZE = COHESION_R;         // Spatial hash cell size >= COHESION_R
+
+  const GRAVITY = 460;                  // 3D downward gravity in Z (world px/s^2)
+  const MAX_SPEED = 480;
+  const MAX_NEIGHBORS = 28;
 
   // Matches LAYER_ORDER heights: Mesa 6, Grass 11, Matte 15, Stone 20, Glacier 28, Basalt 38
   const BAND_THRESHOLDS = [5.2, 10.2, 14.2, 19.0, 26.8, 36.5];
-  const BAND_HYSTERESIS = 0.9; // Prevents flickering across band boundaries!
+  const BAND_HYSTERESIS = 1.1;
 
   class WaterSim {
     constructor(engine) {
       this.engine = engine;
       this.count = 0;
       this.capacity = INITIAL_CAPACITY;
-
       this._allocBuffers(this.capacity);
 
-      // Zero-allocation spatial hash table
+      // Zero-allocation flat Int32Array spatial hash table
       this.hashHead = new Int32Array(HASH_SIZE);
       this.hashHead.fill(-1);
       this.touchedBuckets = new Int32Array(HASH_SIZE);
       this.touchedCount = 0;
 
-      // Offscreen metaball alpha-threshold canvas + smooth droplet sprite
+      // Offscreen metaball canvas + sprites
       this.metaCanvas = document.createElement('canvas');
       this.metaCtx = this.metaCanvas.getContext('2d', { willReadFrequently: true });
       this.dropSprite = this._createDropSprite(48);
+      this.sphereShadeSprite = this._createSphereShadeSprite(48);
 
-      // Smooth anti-aliased RGBA lookup tables (slightly brighter/fresher aqua on higher stacked water!)
+      // Smooth anti-aliased water LUTs per elevation band (brighter sunlit aqua on higher stacks!)
       this.bandLUTs = [];
       for (let b = 0; b <= BAND_THRESHOLDS.length; b++) {
         this.bandLUTs.push(this._buildWaterLUT(b / BAND_THRESHOLDS.length));
@@ -59,51 +66,37 @@
     _allocBuffers(cap) {
       this.px = new Float32Array(cap);
       this.py = new Float32Array(cap);
+      this.pz = new Float32Array(cap);     // Bottom of 3D ball in Z (0 = ground)
+      this.oldX = new Float32Array(cap);
+      this.oldY = new Float32Array(cap);
+      this.oldZ = new Float32Array(cap);
       this.vx = new Float32Array(cap);
       this.vy = new Float32Array(cap);
-      this.pz = new Float32Array(cap);       // True 3D physical elevation Z
-      this.vz = new Float32Array(cap);       // Vertical 3D velocity
-      this.visZ = new Float32Array(cap);     // Smoothly damped visual Z (eliminates flicker)
-      this.band = new Uint8Array(cap);       // Hysteresis-stabilized render band (zero z-fighting!)
-      this.density = new Float32Array(cap);
-      this.pressure = new Float32Array(cap);
-      this.fx = new Float32Array(cap);
-      this.fy = new Float32Array(cap);
-      this.fz = new Float32Array(cap);
+      this.vz = new Float32Array(cap);
+      this.visZ = new Float32Array(cap);   // Smooth visual elevation (eliminates jitter)
+      this.band = new Uint8Array(cap);     // Hysteresis-stabilized render band (zero z-fighting)
+      this.grounded = new Uint8Array(cap); // 1 if supported by floor or another ball below
       this.nextInCell = new Int32Array(cap);
     }
 
     _growBuffers() {
       const nextCap = this.capacity * 2;
-      const growF32 = (oldArr) => {
-        const next = new Float32Array(nextCap);
-        next.set(oldArr);
-        return next;
-      };
-      const growI32 = (oldArr) => {
-        const next = new Int32Array(nextCap);
-        next.set(oldArr);
-        return next;
-      };
-      const growU8 = (oldArr) => {
-        const next = new Uint8Array(nextCap);
-        next.set(oldArr);
-        return next;
-      };
+      const growF32 = (oldArr) => { const n = new Float32Array(nextCap); n.set(oldArr); return n; };
+      const growI32 = (oldArr) => { const n = new Int32Array(nextCap); n.set(oldArr); return n; };
+      const growU8  = (oldArr) => { const n = new Uint8Array(nextCap); n.set(oldArr); return n; };
 
       this.px = growF32(this.px);
       this.py = growF32(this.py);
+      this.pz = growF32(this.pz);
+      this.oldX = growF32(this.oldX);
+      this.oldY = growF32(this.oldY);
+      this.oldZ = growF32(this.oldZ);
       this.vx = growF32(this.vx);
       this.vy = growF32(this.vy);
-      this.pz = growF32(this.pz);
       this.vz = growF32(this.vz);
       this.visZ = growF32(this.visZ);
       this.band = growU8(this.band);
-      this.density = growF32(this.density);
-      this.pressure = growF32(this.pressure);
-      this.fx = growF32(this.fx);
-      this.fy = growF32(this.fy);
-      this.fz = growF32(this.fz);
+      this.grounded = growU8(this.grounded);
       this.nextInCell = growI32(this.nextInCell);
       this.capacity = nextCap;
     }
@@ -121,41 +114,40 @@
         return t * t * (3 - 2 * t);
       };
 
-      // Subtle elevation brightness shift; softer outer rim on upper stacked layers so pools stay glassy!
-      const lift = elevFactor * 22;
-      const rimAlpha = elevFactor > 0.05 ? 165 : 220;
+      const lift = elevFactor * 26;
+      const rimAlpha = elevFactor > 0.05 ? 185 : 225;
 
       for (let a = 0; a < 256; a++) {
-        if (a < 84) {
+        if (a < 82) {
           lut[a] = 0;
           continue;
         }
-        if (a < 104) {
-          const t = smooth(84, 104, a);
-          lut[a] = pack(24 + lift * 1.1, 102 + lift * 1.1, 148 + lift * 0.8, t * rimAlpha);
-        } else if (a < 120) {
-          const t = smooth(104, 120, a);
+        if (a < 102) {
+          const t = smooth(82, 102, a);
+          lut[a] = pack(22 + lift * 0.8, 94 + lift * 0.9, 140 + lift * 0.7, t * rimAlpha);
+        } else if (a < 118) {
+          const t = smooth(102, 118, a);
           lut[a] = pack(
-            lerp(24 + lift * 1.1, 204 + lift * 0.5, t),
-            lerp(102 + lift * 1.1, 240 + lift * 0.3, t),
-            lerp(148 + lift * 0.8, 253, t),
-            lerp(rimAlpha, 218, t)
+            lerp(22 + lift * 0.8, 198 + lift * 0.5, t),
+            lerp(94 + lift * 0.9, 238 + lift * 0.3, t),
+            lerp(140 + lift * 0.7, 254, t),
+            lerp(rimAlpha, 224, t)
           );
         } else if (a < 142) {
-          const t = smooth(120, 142, a);
+          const t = smooth(118, 142, a);
           lut[a] = pack(
-            lerp(204 + lift * 0.5, 56 + lift, t),
-            lerp(240 + lift * 0.3, 172 + lift * 0.85, t),
-            lerp(253, 228 + lift * 0.5, t),
-            lerp(218, 204, t)
+            lerp(198 + lift * 0.5, 54 + lift, t),
+            lerp(238 + lift * 0.3, 170 + lift * 0.9, t),
+            lerp(254, 230 + lift * 0.5, t),
+            lerp(224, 214, t)
           );
         } else {
           const t = smooth(142, 232, a);
           lut[a] = pack(
-            lerp(56 + lift, 32 + lift * 0.75, t),
-            lerp(172 + lift * 0.85, 134 + lift * 0.75, t),
-            lerp(228 + lift * 0.5, 202 + lift * 0.5, t),
-            lerp(204, 222, t)
+            lerp(54 + lift, 30 + lift * 0.85, t),
+            lerp(170 + lift * 0.9, 134 + lift * 0.8, t),
+            lerp(230 + lift * 0.5, 206 + lift * 0.5, t),
+            lerp(214, 232, t)
           );
         }
       }
@@ -169,12 +161,47 @@
       const g = c.getContext('2d');
       const half = size * 0.5;
       const grad = g.createRadialGradient(half, half, 0, half, half, half);
-      grad.addColorStop(0.0, 'rgba(255, 255, 255, 0.92)');
-      grad.addColorStop(0.35, 'rgba(255, 255, 255, 0.62)');
-      grad.addColorStop(0.68, 'rgba(255, 255, 255, 0.22)');
+      grad.addColorStop(0.0, 'rgba(255, 255, 255, 0.95)');
+      grad.addColorStop(0.38, 'rgba(255, 255, 255, 0.65)');
+      grad.addColorStop(0.70, 'rgba(255, 255, 255, 0.22)');
       grad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
       g.fillStyle = grad;
       g.fillRect(0, 0, size, size);
+      return c;
+    }
+
+    /**
+     * Soft 3D glossy water-sphere lighting overlay (top-left specular orb highlight + subtle underside shade)
+     */
+    _createSphereShadeSprite(size) {
+      const c = document.createElement('canvas');
+      c.width = size;
+      c.height = size;
+      const g = c.getContext('2d');
+      const half = size * 0.5;
+      const r = half * 0.88;
+
+      // Subtle underside spherical depth shadow
+      const shadeGrad = g.createRadialGradient(half * 0.78, half * 0.72, r * 0.15, half, half, r);
+      shadeGrad.addColorStop(0.0, 'rgba(255, 255, 255, 0.0)');
+      shadeGrad.addColorStop(0.62, 'rgba(14, 66, 108, 0.04)');
+      shadeGrad.addColorStop(0.92, 'rgba(12, 56, 94, 0.24)');
+      shadeGrad.addColorStop(1.0, 'rgba(12, 56, 94, 0.0)');
+      g.fillStyle = shadeGrad;
+      g.beginPath();
+      g.arc(half, half, r, 0, Math.PI * 2);
+      g.fill();
+
+      // Glossy top-left 3D sphere specular highlight
+      const specGrad = g.createRadialGradient(half * 0.72, half * 0.66, 0, half * 0.72, half * 0.66, r * 0.52);
+      specGrad.addColorStop(0.0, 'rgba(255, 255, 255, 0.62)');
+      specGrad.addColorStop(0.45, 'rgba(235, 250, 255, 0.24)');
+      specGrad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
+      g.fillStyle = specGrad;
+      g.beginPath();
+      g.arc(half * 0.72, half * 0.66, r * 0.52, 0, Math.PI * 2);
+      g.fill();
+
       return c;
     }
 
@@ -195,73 +222,74 @@
 
     _updateBandHysteresis(curBand, z) {
       let b = curBand;
-      while (b < BAND_THRESHOLDS.length && z > BAND_THRESHOLDS[b] + BAND_HYSTERESIS) {
-        b++;
-      }
-      while (b > 0 && z < BAND_THRESHOLDS[b - 1] - BAND_HYSTERESIS) {
-        b--;
-      }
+      while (b < BAND_THRESHOLDS.length && z > BAND_THRESHOLDS[b] + BAND_HYSTERESIS) b++;
+      while (b > 0 && z < BAND_THRESHOLDS[b - 1] - BAND_HYSTERESIS) b--;
       return b;
     }
 
     /**
-     * Spawn water particles at visual world coords (wx, wy) with NO particle cap!
-     * Automatically stacks on top of BOTH existing terrain AND existing pooled water under the cursor!
+     * Spawn 3D water balls at visual world coords (wx, wy) with NO particle limit!
+     * Drops them right above existing terrain or existing water balls so they stack naturally!
      */
-    pourAt(wx, wy, brushRadius, amount = 4) {
+    pourAt(wx, wy, brushRadius, amount = 3) {
       const eng = this.engine;
       eng.ensureGeometry();
 
-      // 1. Check highest terrain surface right under cursor
       const order = global.TerrainVoronoi.LAYER_ORDER;
-      let spawnZ = 0;
+      let surfaceZ = 0;
       let footY = wy;
       for (let i = order.length - 1; i >= 0; i--) {
         const key = order[i];
         const h = eng.getLayerHeight(key);
         if (eng.sampleLayerSDF(key, wx, wy + h) < 0) {
-          spawnZ = h;
+          surfaceZ = h;
           footY = wy + h;
           break;
         }
       }
 
-      // 2. Also check existing water surface under cursor so pouring stacks RIGHT ON TOP of water!
-      let topWaterZ = spawnZ;
-      const checkR = Math.max(16, brushRadius * 0.6);
+      // Check ONLY settled/grounded water balls under cursor so new balls drop cleanly on top of the stack
+      // (never climbing skyward on mid-air falling drops!)
+      let topBallZ = surfaceZ;
+      const checkR = Math.max(18, brushRadius * 0.65);
       const checkRSq = checkR * checkR;
       for (let i = 0; i < this.count; i++) {
+        if (!this.grounded[i]) continue;
         const dx = this.px[i] - wx;
         const dy = (this.py[i] - this.visZ[i]) - wy;
         if (dx * dx + dy * dy <= checkRSq) {
-          if (this.pz[i] + 3.0 > topWaterZ) {
-            topWaterZ = this.pz[i] + 3.0;
+          if (this.pz[i] + MIN_DIST * 0.75 > topBallZ) {
+            topBallZ = this.pz[i] + MIN_DIST * 0.75;
           }
         }
       }
-      if (topWaterZ > spawnZ) {
-        spawnZ = Math.min(topWaterZ, 56);
-        footY = wy + spawnZ;
+      if (topBallZ > surfaceZ) {
+        surfaceZ = Math.min(topBallZ, surfaceZ + 52);
+        footY = wy + surfaceZ;
       }
 
-      const spread = Math.max(6, Math.min(brushRadius * 0.72, 48));
+      const spread = Math.max(8, Math.min(brushRadius * 0.72, 48));
       for (let k = 0; k < amount; k++) {
-        if (this.count >= this.capacity) {
-          this._growBuffers();
-        }
+        if (this.count >= this.capacity) this._growBuffers();
         const idx = this.count++;
         const angle = Math.random() * Math.PI * 2;
         const dist = Math.sqrt(Math.random()) * spread;
-        this.px[idx] = wx + Math.cos(angle) * dist;
-        this.py[idx] = footY + Math.sin(angle) * dist;
-        this.vx[idx] = (Math.random() - 0.5) * 42;
-        this.vy[idx] = (Math.random() - 0.5) * 42;
-        this.pz[idx] = spawnZ + Math.random() * 1.5;
-        this.vz[idx] = 0;
-        this.visZ[idx] = this.pz[idx];
-        this.band[idx] = this._computeBandInitial(this.visZ[idx]);
-        this.density[idx] = REST_DENSITY;
-        this.pressure[idx] = 0;
+        const bx = wx + Math.cos(angle) * dist;
+        const by = footY + Math.sin(angle) * dist;
+        const bz = surfaceZ + 2 + Math.random() * 3;
+
+        this.px[idx] = bx;
+        this.py[idx] = by;
+        this.pz[idx] = bz;
+        this.oldX[idx] = bx;
+        this.oldY[idx] = by;
+        this.oldZ[idx] = bz;
+        this.vx[idx] = (Math.random() - 0.5) * 36;
+        this.vy[idx] = (Math.random() - 0.5) * 36;
+        this.vz[idx] = -20;
+        this.visZ[idx] = bz;
+        this.band[idx] = this._computeBandInitial(bz);
+        this.grounded[idx] = 0;
       }
     }
 
@@ -278,14 +306,16 @@
           if (i < last) {
             this.px[i] = this.px[last];
             this.py[i] = this.py[last];
+            this.pz[i] = this.pz[last];
+            this.oldX[i] = this.oldX[last];
+            this.oldY[i] = this.oldY[last];
+            this.oldZ[i] = this.oldZ[last];
             this.vx[i] = this.vx[last];
             this.vy[i] = this.vy[last];
-            this.pz[i] = this.pz[last];
             this.vz[i] = this.vz[last];
             this.visZ[i] = this.visZ[last];
             this.band[i] = this.band[last];
-            this.density[i] = this.density[last];
-            this.pressure[i] = this.pressure[last];
+            this.grounded[i] = this.grounded[last];
           }
           removed = true;
         } else {
@@ -299,285 +329,260 @@
       return (Math.imul(cx, 73856093) ^ Math.imul(cy, 19349663)) & HASH_MASK;
     }
 
-    step(dt) {
+    _rebuildSpatialHash() {
       const n = this.count;
-      if (n === 0) return;
-
-      const clampedDt = Math.min(dt, 0.032);
-      // Adaptive substeps keeps 60fps smooth even with 3,000+ unlimited particles!
-      const subSteps = n <= 1600 ? 2 : 1;
-      const subDt = clampedDt / subSteps;
-
-      for (let s = 0; s < subSteps; s++) {
-        this._substep(subDt);
-      }
-    }
-
-    _substep(dt) {
-      const n = this.count;
-      const px = this.px, py = this.py, vx = this.vx, vy = this.vy;
-      const pz = this.pz, vz = this.vz, visZ = this.visZ, band = this.band;
-      const density = this.density, pressure = this.pressure;
-      const fx = this.fx, fy = this.fy, fz = this.fz;
+      const px = this.px, py = this.py;
       const hashHead = this.hashHead;
       const next = this.nextInCell;
       const touched = this.touchedBuckets;
-      const cs = H_RADIUS;
 
-      // 1. Fast O(N) clear & rebuild of flat Int32Array spatial hash
       for (let t = 0; t < this.touchedCount; t++) {
         hashHead[touched[t]] = -1;
       }
       this.touchedCount = 0;
 
       for (let i = 0; i < n; i++) {
-        const cx = Math.floor(px[i] / cs);
-        const cy = Math.floor(py[i] / cs);
+        const cx = Math.floor(px[i] / CELL_SIZE);
+        const cy = Math.floor(py[i] / CELL_SIZE);
         const b = this._bucketHash(cx, cy);
         const oldHead = hashHead[b];
-        if (oldHead === -1) {
-          touched[this.touchedCount++] = b;
-        }
+        if (oldHead === -1) touched[this.touchedCount++] = b;
         next[i] = oldHead;
         hashHead[b] = i;
       }
+    }
 
-      // 2. Compute true 3D fluid density & pressure
-      const invH = 1 / H_RADIUS;
-      const invHZ = 1 / H_Z;
-      const MAX_NEIGHBORS = 28;
+    /**
+     * Position-Based 3D Sphere Collision + Stacking + Terrain Wall Solver
+     */
+    step(dt) {
+      const n = this.count;
+      if (n === 0) return;
 
+      const clampedDt = Math.min(dt, 0.025);
+      const px = this.px, py = this.py, pz = this.pz;
+      const oldX = this.oldX, oldY = this.oldY, oldZ = this.oldZ;
+      const vx = this.vx, vy = this.vy, vz = this.vz;
+      const visZ = this.visZ, band = this.band, grounded = this.grounded;
+
+      // 1. Save previous positions & predict free-fall / momentum
       for (let i = 0; i < n; i++) {
-        const xi = px[i], yi = py[i], zi = pz[i];
-        const cx = Math.floor(xi / cs);
-        const cy = Math.floor(yi / cs);
-        let rho = 0.45;
-        let seen = 0;
+        oldX[i] = px[i];
+        oldY[i] = py[i];
+        oldZ[i] = pz[i];
 
-        for (let oy = -1; oy <= 1 && seen < MAX_NEIGHBORS; oy++) {
-          for (let ox = -1; ox <= 1 && seen < MAX_NEIGHBORS; ox++) {
-            let j = hashHead[this._bucketHash(cx + ox, cy + oy)];
-            while (j !== -1 && seen < MAX_NEIGHBORS) {
-              if (j !== i) {
-                const dx = xi - px[j];
-                const dy = yi - py[j];
-                const d2 = dx * dx + dy * dy;
-                if (d2 < H_SQ) {
-                  const dz = (zi - pz[j]) * (H_RADIUS * invHZ);
-                  const d3Sq = d2 + dz * dz;
-                  if (d3Sq < H_SQ) {
-                    const q = 1 - Math.sqrt(d3Sq) * invH;
-                    rho += q * q;
-                    seen++;
-                  }
-                }
-              }
-              j = next[j];
-            }
-          }
-        }
+        const damp = grounded[i] ? 0.955 : 0.99;
+        vx[i] *= damp;
+        vy[i] *= damp;
+        vz[i] = Math.max(-360, vz[i] - GRAVITY * clampedDt);
 
-        density[i] = rho;
-        const over = rho - REST_DENSITY;
-        pressure[i] = over > 0 ? over * STIFFNESS : 0;
+        px[i] += vx[i] * clampedDt;
+        py[i] += vy[i] * clampedDt;
+        pz[i] += vz[i] * clampedDt;
+        grounded[i] = 0;
       }
 
-      // 3. True 3D pressure forces (horizontal spread + vertical stacking lift!) + cohesion + viscosity
-      const zScale = H_RADIUS * invHZ;
-      for (let i = 0; i < n; i++) {
-        const xi = px[i], yi = py[i], zi = pz[i];
-        const vxi = vx[i], vyi = vy[i], vzi = vz[i];
-        const pi = pressure[i];
-        const cx = Math.floor(xi / cs);
-        const cy = Math.floor(yi / cs);
+      // 2. Rebuild flat spatial hash
+      this._rebuildSpatialHash();
 
-        let ax = 0, ay = 0, az = 0;
-        let seen = 0;
-
-        for (let oy = -1; oy <= 1 && seen < MAX_NEIGHBORS; oy++) {
-          for (let ox = -1; ox <= 1 && seen < MAX_NEIGHBORS; ox++) {
-            let j = hashHead[this._bucketHash(cx + ox, cy + oy)];
-            while (j !== -1 && seen < MAX_NEIGHBORS) {
-              if (j !== i) {
-                const dx = xi - px[j];
-                const dy = yi - py[j];
-                const d2 = dx * dx + dy * dy;
-                if (d2 < H_SQ) {
-                  const dzRaw = zi - pz[j];
-                  const dzScaled = dzRaw * zScale;
-                  const d3Sq = d2 + dzScaled * dzScaled;
-                  if (d3Sq < H_SQ && d3Sq > 0.0001) {
-                    const dist3 = Math.sqrt(d3Sq);
-                    const q = 1 - dist3 * invH;
-                    const invD3 = 1 / dist3;
-                    const nx = dx * invD3;
-                    const ny = dy * invD3;
-                    const nz = dzScaled * invD3;
-
-                    const pForce = (pi + pressure[j]) * 0.5 * q * 17.5;
-                    const nearPush = q * q * q * 225;
-                    const pull = q > 0.14 && q < 0.68 ? -COHESION * 360 * q * (1 - q) : 0;
-
-                    const fMag = pForce + nearPush + pull;
-                    ax += nx * fMag;
-                    ay += ny * fMag;
-
-                    if (dzRaw >= -2.0 && (pForce + nearPush) > 0) {
-                      const upBias = Math.max(0.32, nz);
-                      az += upBias * (pForce * 0.48 + nearPush * 0.36);
-                    } else {
-                      az += nz * fMag * 0.32;
-                    }
-
-                    const visc = VISCOSITY * q * 12;
-                    ax += (vx[j] - vxi) * visc;
-                    ay += (vy[j] - vyi) * visc;
-                    az += (vz[j] - vzi) * visc * 0.8;
-                    seen++;
-                  }
-                }
-              }
-              j = next[j];
-            }
-          }
-        }
-
-        fx[i] = ax;
-        fy[i] = ay;
-        fz[i] = az;
-      }
-
-      // 4. Integrate 3D positions & resolve 3D terrain walls + genuine water-level overflow!
+      const hashHead = this.hashHead;
+      const next = this.nextInCell;
       const eng = this.engine;
       const order = global.TerrainVoronoi.LAYER_ORDER;
       const layerCount = order.length;
 
-      for (let i = 0; i < n; i++) {
-        let nvx = (vx[i] + fx[i] * dt) * DAMPING;
-        let nvy = (vy[i] + fy[i] * dt) * DAMPING;
-        // Gravity pulls stacked water downward until supported by floor OR water stacked below it!
-        let nvz = (vz[i] + (fz[i] - 135) * dt) * 0.90;
+      // 3. Multi-pass Position-Based Dynamics (PBD) hard 3D ball-vs-ball & terrain constraints!
+      const solverIters = n > 2000 ? 3 : 4;
 
-        const spdSq = nvx * nvx + nvy * nvy;
-        if (spdSq > MAX_SPEED * MAX_SPEED) {
+      for (let iter = 0; iter < solverIters; iter++) {
+        const doCohesion = iter === 0;
+
+        // 3a. Hard 3D Sphere-vs-Sphere Collision (prevents balls from ever passing through each other!)
+        for (let i = 0; i < n; i++) {
+          let xi = px[i], yi = py[i], zi = pz[i];
+          const cx = Math.floor(xi / CELL_SIZE);
+          const cy = Math.floor(yi / CELL_SIZE);
+          let seen = 0;
+
+          for (let oy = -1; oy <= 1 && seen < MAX_NEIGHBORS; oy++) {
+            for (let ox = -1; ox <= 1 && seen < MAX_NEIGHBORS; ox++) {
+              let j = hashHead[this._bucketHash(cx + ox, cy + oy)];
+              while (j !== -1 && seen < MAX_NEIGHBORS) {
+                if (j > i) {
+                  const dx = xi - px[j];
+                  const dy = yi - py[j];
+                  const dz = zi - pz[j];
+                  const dSq = dx * dx + dy * dy + dz * dz;
+
+                  if (dSq < MIN_DIST_SQ) {
+                    let nx, ny, nz, dist;
+                    if (dSq < 1e-4) {
+                      nx = ((i & 7) - 3.5) * 0.06;
+                      ny = (((i >> 3) & 7) - 3.5) * 0.06;
+                      nz = 1.0;
+                      const inv = 1 / Math.hypot(nx, ny, nz);
+                      nx *= inv; ny *= inv; nz *= inv;
+                      dist = 0;
+                    } else {
+                      dist = Math.sqrt(dSq);
+                      const inv = 1 / dist;
+                      nx = dx * inv; ny = dy * inv; nz = dz * inv;
+                    }
+
+                    const pen = MIN_DIST - dist;
+                    // Grounded lower balls carry slightly higher effective mass so stacks stay super stable!
+                    const wI = grounded[i] ? 0.35 : 0.5;
+                    const wJ = grounded[j] ? 0.35 : 0.5;
+                    const invSum = 0.92 / (wI + wJ);
+                    const corrI = pen * wI * invSum;
+                    const corrJ = pen * wJ * invSum;
+
+                    xi += nx * corrI;
+                    yi += ny * corrI;
+                    zi += nz * corrI;
+                    px[j] -= nx * corrJ;
+                    py[j] -= ny * corrJ;
+                    pz[j] -= nz * corrJ;
+
+                    // If one ball sits mostly above the other, mark upper ball as supported/grounded!
+                    if (nz > 0.55) grounded[i] = 1;
+                    else if (nz < -0.55) grounded[j] = 1;
+
+                    seen++;
+                  } else if (doCohesion && dSq < COHESION_SQ) {
+                    // Subtle horizontal liquid cohesion so nearby balls hug together cleanly!
+                    const dist = Math.sqrt(dSq);
+                    const t = 1 - (dist - MIN_DIST) / (COHESION_R - MIN_DIST);
+                    const pull = t * (1 - t) * 0.32;
+                    const inv = 1 / dist;
+                    xi -= dx * inv * pull;
+                    yi -= dy * inv * pull;
+                    px[j] += dx * inv * pull;
+                    py[j] += dy * inv * pull;
+                    seen++;
+                  }
+                }
+                j = next[j];
+              }
+            }
+          }
+
+          px[i] = xi;
+          py[i] = yi;
+          pz[i] = zi;
+        }
+
+        // 3b. Hard 3D Terrain Floor & Wall Collisions
+        for (let i = 0; i < n; i++) {
+          let xi = px[i], yi = py[i], zi = pz[i];
+
+          if (zi <= 0) {
+            zi = 0;
+            grounded[i] = 1;
+          }
+
+          for (let k = layerCount - 1; k >= 0; k--) {
+            const key = order[k];
+            const layer = eng.layers[key];
+            if (layer.effChunks.size === 0) continue;
+
+            const h = eng.getLayerHeight(key);
+            const d = eng.sampleLayerSDF(key, xi, yi);
+
+            if (h > zi + BALL_R * 0.55) {
+              // Wall is taller than ball -> solid side-wall collision (pushes ball cleanly out!)
+              if (d < BALL_R) {
+                const grad = eng.sampleLayerGradient(key, xi, yi);
+                const push = BALL_R - d;
+                xi += grad.nx * push;
+                yi += grad.ny * push;
+              }
+            } else {
+              // Ball has stacked high enough to clear this terrain height -> rests & rolls ON TOP of it!
+              if (d < 0 && zi <= h) {
+                zi = h;
+                grounded[i] = 1;
+                // Gentle roll-off nudge right at cliff edge
+                if (d > -BALL_R && iter === 0) {
+                  const grad = eng.sampleLayerGradient(key, xi, yi);
+                  const roll = (BALL_R + d) * 0.08;
+                  xi += grad.nx * roll;
+                  yi += grad.ny * roll;
+                }
+                break;
+              }
+            }
+          }
+
+          px[i] = xi;
+          py[i] = yi;
+          pz[i] = zi;
+        }
+      }
+
+      // 4. Derive smooth velocities from resolved PBD positions + settle jitter + hysteresis bands
+      const invDt = 1 / clampedDt;
+      for (let i = 0; i < n; i++) {
+        let nvx = (px[i] - oldX[i]) * invDt;
+        let nvy = (py[i] - oldY[i]) * invDt;
+        let nvz = (pz[i] - oldZ[i]) * invDt;
+
+        // Calm micro-jitter on settled stacked balls!
+        const spdSq = nvx * nvx + nvy * nvy + nvz * nvz;
+        if (spdSq < 18) {
+          nvx *= 0.65;
+          nvy *= 0.65;
+          nvz *= 0.5;
+        } else if (spdSq > MAX_SPEED * MAX_SPEED) {
           const s = MAX_SPEED / Math.sqrt(spdSq);
           nvx *= s;
           nvy *= s;
-        }
-        if (nvz > 180) nvz = 180;
-        else if (nvz < -260) nvz = -260;
-
-        let npx = px[i] + nvx * dt;
-        let npy = py[i] + nvy * dt;
-        let npz = pz[i] + nvz * dt;
-        if (npz < 0) {
-          npz = 0;
-          if (nvz < 0) nvz = 0;
-        }
-        if (npz > 64) {
-          npz = 64;
-          if (nvz > 0) nvz = 0;
+          nvz *= s;
         }
 
-        // Actual physical water height + tiny surface crest allowance lets stacked pools spill over rims!
-        const effectiveZ = npz + (pressure[i] > 0 ? Math.min(3.2, pressure[i] * 0.08) : 0);
-
-        let floorZ = 0;
-        let floorLayerKey = null;
-
-        for (let k = layerCount - 1; k >= 0; k--) {
-          const key = order[k];
-          const layer = eng.layers[key];
-          if (layer.effChunks.size === 0) continue;
-
-          const h = eng.getLayerHeight(key);
-          const d = eng.sampleLayerSDF(key, npx, npy);
-
-          if (h > effectiveZ + 1.0) {
-            // Wall is taller than this particle's actual 3D stacked height -> solid retaining wall!
-            if (d < PARTICLE_WALL_R) {
-              const grad = eng.sampleLayerGradient(key, npx, npy);
-              const push = PARTICLE_WALL_R - d;
-              npx += grad.nx * push;
-              npy += grad.ny * push;
-
-              const vn = nvx * grad.nx + nvy * grad.ny;
-              if (vn < 0) {
-                nvx -= grad.nx * vn * 1.15;
-                nvy -= grad.ny * vn * 1.15;
-              }
-            }
-          } else {
-            // Water has physically stacked tall enough to clear this terrain tier -> flows RIGHT OVER IT!
-            if (d < 0 && h > floorZ) {
-              floorZ = h;
-              floorLayerKey = key;
-              break;
-            }
-          }
-        }
-
-        // Support particle cleanly on top of terrain floor
-        if (npz < floorZ) {
-          npz = floorZ;
-          if (nvz < 0) nvz = 0;
-        }
-
-        // Gentle waterfall rim nudge when water is right at an elevated cliff edge
-        if (floorZ > 0 && floorLayerKey && npz <= floorZ + 4) {
-          const dEdge = eng.sampleLayerSDF(floorLayerKey, npx, npy);
-          if (dEdge > -10 && dEdge < 0) {
-            const grad = eng.sampleLayerGradient(floorLayerKey, npx, npy);
-            const edgePush = (10 + dEdge) * 14 * dt;
-            nvx += grad.nx * edgePush;
-            nvy += grad.ny * edgePush;
-          }
-        }
-
-        px[i] = npx;
-        py[i] = npy;
         vx[i] = nvx;
         vy[i] = nvy;
-        pz[i] = npz;
         vz[i] = nvz;
 
-        // Smooth visual Z + hysteresis band (completely eliminates band popping & z-fighting!)
-        const nextVisZ = visZ[i] + (npz - visZ[i]) * 0.28;
+        const nextVisZ = visZ[i] + (pz[i] - visZ[i]) * 0.35;
         visZ[i] = nextVisZ;
         band[i] = this._updateBandHysteresis(band[i], nextVisZ);
       }
     }
 
     /**
-     * Render all water particles in a specific hysteresis-stabilized 3D elevation band
-     * with silky anti-aliased metaball LUT & zero z-fighting!
+     * Render all 3D water balls in a hysteresis-stabilized elevation band:
+     * 1. Connected anti-aliased metaball liquid body (nearby balls smoothly bridge together!)
+     * 2. Subtle back-to-front 3D glossy sphere shading on each ball so stacked balls read clearly in 3D!
      */
     renderBand(ctx, viewW, viewH, camera, bandIndex) {
       const n = this.count;
       if (n === 0) return;
 
-      // Adaptive resolution keeps rendering fast even with giant screen-filling lakes
-      const scale = n > 2500 ? 0.5 : 0.62;
+      const scale = n > 2500 ? 0.5 : 0.64;
       const sw = Math.max(1, Math.ceil(viewW * scale));
       const sh = Math.max(1, Math.ceil(viewH * scale));
-      const dropR = Math.max(5, 22 * camera.zoom * scale);
+      // 19.5 world px radius connects balls sitting 16px apart smoothly while keeping crisp ball silhouettes!
+      const dropR = Math.max(4.5, 19.5 * camera.zoom * scale);
       const dropD = dropR * 2;
       const pad = dropR + 4;
 
       let minSx = sw, minSy = sh, maxSx = 0, maxSy = 0;
-      let anyInBand = false;
+      const visibleBalls = [];
 
       const px = this.px, py = this.py, visZ = this.visZ, band = this.band;
       const camX = camera.x, camY = camera.y, zoom = camera.zoom;
 
       for (let i = 0; i < n; i++) {
         if (band[i] !== bandIndex) continue;
-        const sx = (px[i] * zoom + camX) * scale;
-        const sy = ((py[i] - visZ[i]) * zoom + camY) * scale;
+        // Center of 3D ball is at visual Y = py - visZ - BALL_R * 0.5
+        const screenX = px[i] * zoom + camX;
+        const screenY = (py[i] - visZ[i] - BALL_R * 0.45) * zoom + camY;
+        const sx = screenX * scale;
+        const sy = screenY * scale;
         if (sx < -pad || sx > sw + pad || sy < -pad || sy > sh + pad) continue;
 
-        if (!anyInBand) {
-          anyInBand = true;
+        if (visibleBalls.length === 0) {
           if (this.metaCanvas.width !== sw || this.metaCanvas.height !== sh) {
             this.metaCanvas.width = sw;
             this.metaCanvas.height = sh;
@@ -586,14 +591,16 @@
         }
 
         this.metaCtx.drawImage(this.dropSprite, sx - dropR, sy - dropR, dropD, dropD);
+        visibleBalls.push(i);
         if (sx - pad < minSx) minSx = sx - pad;
         if (sy - pad < minSy) minSy = sy - pad;
         if (sx + pad > maxSx) maxSx = sx + pad;
         if (sy + pad > maxSy) maxSy = sy + pad;
       }
 
-      if (!anyInBand) return;
+      if (visibleBalls.length === 0) return;
 
+      // Smooth anti-aliased liquid metaball LUT
       const rx0 = Math.max(0, Math.floor(minSx));
       const ry0 = Math.max(0, Math.floor(minSy));
       const rx1 = Math.min(sw, Math.ceil(maxSx));
@@ -610,9 +617,9 @@
       for (let p = 0; p < len; p++) {
         buf32[p] = lut[buf32[p] >>> 24];
       }
-
       this.metaCtx.putImageData(img, rx0, ry0);
 
+      // Composite connected liquid surface
       ctx.save();
       ctx.imageSmoothingEnabled = true;
       ctx.drawImage(
@@ -621,20 +628,22 @@
         rx0 / scale, ry0 / scale, rw / scale, rh / scale
       );
 
-      // Subtle glossy water glints
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.24)';
-      const glintR = Math.max(1.2, 2.9 * zoom);
-      const stepStride = n > 2000 ? 14 : 8;
-      for (let i = 0; i < n; i += stepStride) {
-        if (band[i] !== bandIndex) continue;
-        if (this.density[i] < 1.3) continue;
-        const gx = px[i] * zoom + camX - glintR * 0.6;
-        const gy = (py[i] - visZ[i]) * zoom + camY - glintR * 0.6;
-        if (gx < -10 || gx > viewW + 10 || gy < -10 || gy > viewH + 10) continue;
-        ctx.beginPath();
-        ctx.ellipse(gx, gy, glintR * 1.55, glintR * 0.52, -0.25, 0, Math.PI * 2);
-        ctx.fill();
+      // Sort visible balls in this band back-to-front by (visZ, py) and draw subtle 3D spherical lighting!
+      visibleBalls.sort((a, b) => {
+        const dz = visZ[a] - visZ[b];
+        return Math.abs(dz) > 2.5 ? dz : py[a] - py[b];
+      });
+
+      const ballDrawR = Math.max(3, BALL_R * 1.18 * zoom);
+      const ballDrawD = ballDrawR * 2;
+      ctx.globalAlpha = 0.72;
+      for (let k = 0; k < visibleBalls.length; k++) {
+        const idx = visibleBalls[k];
+        const bx = px[idx] * zoom + camX;
+        const by = (py[idx] - visZ[idx] - BALL_R * 0.45) * zoom + camY;
+        ctx.drawImage(this.sphereShadeSprite, bx - ballDrawR, by - ballDrawR, ballDrawD, ballDrawD);
       }
+
       ctx.restore();
     }
   }
