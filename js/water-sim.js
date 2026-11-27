@@ -29,8 +29,10 @@
   const COHESION_SQ = COHESION_R * COHESION_R;
   const CELL_SIZE = COHESION_R;         // Spatial hash cell size >= COHESION_R
 
-  const GRAVITY = 460;                  // 3D downward gravity in Z (world px/s^2)
-  const MAX_SPEED = 480;
+  const GRAVITY = 380;                  // 3D downward gravity in Z (world px/s^2)
+  const MAX_HORIZ_SPEED = 155;          // Calm liquid flow speed (prevents popcorn blasts!)
+  const MAX_UP_SPEED = 42;              // Prevents overlapping balls from shooting upward
+  const MAX_FALL_SPEED = 240;
   const MAX_NEIGHBORS = 28;
 
   // Matches LAYER_ORDER heights: Mesa 6, Grass 11, Matte 15, Stone 20, Glacier 28, Basalt 38
@@ -268,15 +270,45 @@
         footY = wy + surfaceZ;
       }
 
-      const spread = Math.max(8, Math.min(brushRadius * 0.72, 48));
+      const spread = Math.max(10, Math.min(brushRadius * 0.8, 52));
+      const minSpawnGapSq = (MIN_DIST * 0.82) * (MIN_DIST * 0.82);
+
       for (let k = 0; k < amount; k++) {
+        // Pick a non-overlapping spawn spot (up to 6 tries) so newly placed balls never pop apart!
+        let bx = wx, by = footY, bz = surfaceZ + 1.5;
+        let placedClean = false;
+
+        for (let attempt = 0; attempt < 6; attempt++) {
+          const angle = Math.random() * Math.PI * 2;
+          const dist = Math.sqrt(Math.random()) * spread;
+          const cx = wx + Math.cos(angle) * dist;
+          const cy = footY + Math.sin(angle) * dist;
+          let cz = surfaceZ + 1.5;
+
+          let blocked = false;
+          for (let i = Math.max(0, this.count - 120); i < this.count; i++) {
+            const dx = cx - this.px[i];
+            const dy = cy - this.py[i];
+            const dz = cz - this.pz[i];
+            if (dx * dx + dy * dy + dz * dz < minSpawnGapSq) {
+              // Stack gently on top if directly overlapping an existing ball
+              cz = Math.max(cz, this.pz[i] + MIN_DIST * 0.96);
+              if (cz > surfaceZ + 44) {
+                blocked = true;
+                break;
+              }
+            }
+          }
+          if (!blocked) {
+            bx = cx; by = cy; bz = cz;
+            placedClean = true;
+            break;
+          }
+        }
+        if (!placedClean) continue;
+
         if (this.count >= this.capacity) this._growBuffers();
         const idx = this.count++;
-        const angle = Math.random() * Math.PI * 2;
-        const dist = Math.sqrt(Math.random()) * spread;
-        const bx = wx + Math.cos(angle) * dist;
-        const by = footY + Math.sin(angle) * dist;
-        const bz = surfaceZ + 2 + Math.random() * 3;
 
         this.px[idx] = bx;
         this.py[idx] = by;
@@ -284,9 +316,9 @@
         this.oldX[idx] = bx;
         this.oldY[idx] = by;
         this.oldZ[idx] = bz;
-        this.vx[idx] = (Math.random() - 0.5) * 36;
-        this.vy[idx] = (Math.random() - 0.5) * 36;
-        this.vz[idx] = -20;
+        this.vx[idx] = (Math.random() - 0.5) * 10;
+        this.vy[idx] = (Math.random() - 0.5) * 10;
+        this.vz[idx] = -8;
         this.visZ[idx] = bz;
         this.band[idx] = this._computeBandInitial(bz);
         this.grounded[idx] = 0;
@@ -520,25 +552,32 @@
         }
       }
 
-      // 4. Derive smooth velocities from resolved PBD positions + settle jitter + hysteresis bands
+      // 4. Derive smooth calm velocities from resolved PBD positions (no explosive kick!)
       const invDt = 1 / clampedDt;
       for (let i = 0; i < n; i++) {
-        let nvx = (px[i] - oldX[i]) * invDt;
-        let nvy = (py[i] - oldY[i]) * invDt;
-        let nvz = (pz[i] - oldZ[i]) * invDt;
+        // Blend slightly with previous velocity so large single-frame PBD depenetration never explodes
+        const rawVx = (px[i] - oldX[i]) * invDt;
+        const rawVy = (py[i] - oldY[i]) * invDt;
+        const rawVz = (pz[i] - oldZ[i]) * invDt;
 
-        // Calm micro-jitter on settled stacked balls!
-        const spdSq = nvx * nvx + nvy * nvy + nvz * nvz;
-        if (spdSq < 18) {
-          nvx *= 0.65;
-          nvy *= 0.65;
-          nvz *= 0.5;
-        } else if (spdSq > MAX_SPEED * MAX_SPEED) {
-          const s = MAX_SPEED / Math.sqrt(spdSq);
+        let nvx = vx[i] * 0.28 + rawVx * 0.72;
+        let nvy = vy[i] * 0.28 + rawVy * 0.72;
+        let nvz = vz[i] * 0.20 + rawVz * 0.80;
+
+        // Calm micro-jitter on settled stacked balls
+        const hSpdSq = nvx * nvx + nvy * nvy;
+        if (hSpdSq + nvz * nvz < 20) {
+          nvx *= 0.6;
+          nvy *= 0.6;
+          nvz *= 0.45;
+        } else if (hSpdSq > MAX_HORIZ_SPEED * MAX_HORIZ_SPEED) {
+          const s = MAX_HORIZ_SPEED / Math.sqrt(hSpdSq);
           nvx *= s;
           nvy *= s;
-          nvz *= s;
         }
+
+        if (nvz > MAX_UP_SPEED) nvz = MAX_UP_SPEED;
+        else if (nvz < -MAX_FALL_SPEED) nvz = -MAX_FALL_SPEED;
 
         vx[i] = nvx;
         vy[i] = nvy;

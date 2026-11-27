@@ -106,7 +106,7 @@
       if (state.activeButton === 2) {
         waterSim.drainAt(world.x, world.y, state.brushSize * 1.25);
       } else {
-        const rate = Math.max(2, Math.min(9, Math.round(state.brushSize / 7)));
+        const rate = Math.max(1, Math.min(4, Math.round(state.brushSize / 14)));
         waterSim.pourAt(world.x, world.y, state.brushSize, rate);
       }
       state.needsRender = true;
@@ -301,7 +301,7 @@
       if (e.button === 2) {
         waterSim.drainAt(world.x, world.y, state.brushSize * 1.25);
       } else {
-        const rate = Math.max(3, Math.min(10, Math.round(state.brushSize / 6)));
+        const rate = Math.max(1, Math.min(4, Math.round(state.brushSize / 12)));
         waterSim.pourAt(world.x, world.y, state.brushSize, rate);
       }
       updateBrushCursor();
