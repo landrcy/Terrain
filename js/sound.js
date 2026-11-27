@@ -200,6 +200,15 @@
       this._noise(t, 0.14, { type: 'bandpass', freq: 900, freqEnd: 2400, q: 0.7, gain: 0.1, attack: 0.05, pitch: 0.95 + Math.random() * 0.15 });
     }
 
+    /** Crisp bronze clink + soft hop when spawning a Gladiator Bean */
+    spawn() {
+      if (!this._ready() || !this._throttle('spawn', 55)) return;
+      const t = this.ctx.currentTime + 0.003;
+      const p = 0.92 + Math.random() * 0.18;
+      this._tone(t, 0.11, { type: 'sine', freq: 320, freqEnd: 560, gain: 0.24, pitch: p });
+      this._tone(t + 0.015, 0.18, { type: 'triangle', freq: 1180, freqEnd: 880, gain: 0.14, pitch: p });
+    }
+
     pickup() {
       if (!this._ready()) return;
       const t = this.ctx.currentTime + 0.003;
