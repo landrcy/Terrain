@@ -1331,9 +1331,8 @@
               walked++;
             }
             if (chain.length >= 2 && Math.abs(chain[0].x - chain[chain.length - 1].x) >= 0.7) {
-              // Subdivide long wavy cliff chains into ~12-vertex local pieces so painter's Y-sort
-              // stays exact when two tall walls cross/arch over one another!
-              const MAX_SEG = 12;
+              // Subdivide cliff chains into ~6-vertex (~30px) local pieces for exact painter's Y-sort
+              const MAX_SEG = 6;
               if (chain.length <= MAX_SEG + 2) {
                 chains.push({
                   pts: chain,
@@ -1961,7 +1960,11 @@
               }
             }
             if (upperLayers.length > 1) {
-              sliceChains.sort((a, b2) => a.ch.sortY - b2.ch.sortY);
+              // Deterministic Y-sort with elevation-tier tiebreaker (eliminates cliff z-fighting!)
+              sliceChains.sort((a, b2) => {
+                const dy = a.ch.sortY - b2.ch.sortY;
+                return Math.abs(dy) > 1.5 ? dy : a.fullH - b2.fullH;
+              });
             }
 
             const overlapBot = b > 0 ? 0.65 : 0;

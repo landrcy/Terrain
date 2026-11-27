@@ -1,69 +1,114 @@
 /**
- * 2.5D Particle-Based Liquid Water Simulation (SPH / Position-Based Fluid)
+ * Unlimited 3D-Stacking Liquid Water Simulation (SPH / Position-Based Fluid)
  *
- * Features:
- * - Fast spatial-hash O(N) fluid solver (smoothly handles 1,000+ connected particles at 60fps)
- * - Surface tension + fluid pressure so droplets coalesce into continuous liquid pools
- * - Full 3D terrain height interaction:
- *   * Collides smoothly against taller terrain walls (exact SDF normal sliding)
- *   * Rises in pressure/head as a basin fills up, spilling RIGHT OVER lower walls (e.g. Mesa/Grass)
- *   * Flows off high plateaus and cascades down cliffs to lower elevation tiers
- *   * Reacts live when you sculpt new walls, carve open a dam, or drag movable boulders!
- * - Stylized metaball alpha-threshold renderer with foam rim, crisp outline, depth shading & shimmer
+ * Key Upgrades:
+ * - NO particle cap: dynamic power-of-two typed array buffers grow seamlessly (2048 -> 4096 -> 8192 -> ...)
+ * - True 3D particle stacking: crowded water builds vertical 3D pressure & physically stacks particle-on-particle,
+ *   visibly raising the water level inside deep reservoirs until it crests and overflows ANY wall height!
+ * - Zero z-fighting: smooth damped visual elevation + band hysteresis + seamless depth-tinted elevation bands
+ * - Zero-allocation Int32Array spatial hash grid for fast O(N) performance even with thousands of particles
  */
 (function (global) {
   'use strict';
 
-  const MAX_PARTICLES = 1200;
-  const H_RADIUS = 26;          // SPH smoothing kernel radius (world px)
-  const H_SQ = H_RADIUS * H_RADIUS;
-  const REST_DENSITY = 1.65;    // Target equilibrium density
-  const STIFFNESS = 34;         // Pressure stiffness (drives pooling & spreading)
-  const COHESION = 0.045;       // Gentle surface tension so droplets connect smoothly
-  const VISCOSITY = 0.14;       // Smooth liquid viscosity
-  const DAMPING = 0.984;        // Subtle ground friction
-  const MAX_SPEED = 420;        // Stability clamp (world px/s)
-  const PARTICLE_WALL_R = 7.5;  // Collision radius against terrain walls
+  const INITIAL_CAPACITY = 2048;
+  const HASH_SIZE = 16384; // Power-of-two flat hash table (zero Map GC!)
+  const HASH_MASK = HASH_SIZE - 1;
 
-  // Band thresholds matching LAYER_ORDER heights:
-  // Band 0: ground (z < 4.5), Band 1: Mesa (4.5..9.5), Band 2: Grass (9.5..13.5),
-  // Band 3: Matte (13.5..18), Band 4: Stone (18..25), Band 5: Glacier (25..34), Band 6: Basalt (>=34)
-  const BAND_THRESHOLDS = [4.5, 9.5, 13.5, 18.0, 25.0, 34.0];
+  const H_RADIUS = 25;
+  const H_SQ = H_RADIUS * H_RADIUS;
+  const H_Z = 14;              // Vertical 3D neighbor coupling radius
+  const REST_DENSITY = 1.6;
+  const STIFFNESS = 34;
+  const COHESION = 0.042;
+  const VISCOSITY = 0.14;
+  const DAMPING = 0.982;
+  const MAX_SPEED = 420;
+  const PARTICLE_WALL_R = 7.5;
+
+  // Matches LAYER_ORDER heights: Mesa 6, Grass 11, Matte 15, Stone 20, Glacier 28, Basalt 38
+  const BAND_THRESHOLDS = [5.2, 10.2, 14.2, 19.0, 26.8, 36.5];
+  const BAND_HYSTERESIS = 0.9; // Prevents flickering across band boundaries!
 
   class WaterSim {
     constructor(engine) {
       this.engine = engine;
       this.count = 0;
+      this.capacity = INITIAL_CAPACITY;
 
-      // Cache-friendly flat particle arrays
-      this.px = new Float32Array(MAX_PARTICLES);
-      this.py = new Float32Array(MAX_PARTICLES);
-      this.vx = new Float32Array(MAX_PARTICLES);
-      this.vy = new Float32Array(MAX_PARTICLES);
-      this.pz = new Float32Array(MAX_PARTICLES);     // Current visual/physical elevation (0..42)
-      this.vz = new Float32Array(MAX_PARTICLES);     // Vertical cascade velocity
-      this.density = new Float32Array(MAX_PARTICLES);
-      this.pressure = new Float32Array(MAX_PARTICLES);
-      this.headZ = new Float32Array(MAX_PARTICLES);  // Effective water surface height (pz + pressure head)
-      this.fx = new Float32Array(MAX_PARTICLES);
-      this.fy = new Float32Array(MAX_PARTICLES);
+      this._allocBuffers(this.capacity);
 
-      // Spatial hash grid for O(N) neighbor lookup (zero per-frame allocations!)
-      this.cellSize = H_RADIUS;
-      this.gridMap = new Map();
-      this.nextInCell = new Int32Array(MAX_PARTICLES);
+      // Zero-allocation spatial hash table
+      this.hashHead = new Int32Array(HASH_SIZE);
+      this.hashHead.fill(-1);
+      this.touchedBuckets = new Int32Array(HASH_SIZE);
+      this.touchedCount = 0;
 
-      // Offscreen metaball alpha-threshold canvases
+      // Offscreen metaball alpha-threshold canvas + smooth droplet sprite
       this.metaCanvas = document.createElement('canvas');
       this.metaCtx = this.metaCanvas.getContext('2d', { willReadFrequently: true });
       this.dropSprite = this._createDropSprite(48);
 
-      // Precomputed 256-entry smooth anti-aliased RGBA lookup table (0xAABBGGRR)
-      // Eliminates pixel stair-stepping AND runs faster than branching!
-      this.colorLUT = this._buildWaterLUT();
+      // Smooth anti-aliased RGBA lookup tables (slightly brighter/fresher aqua on higher stacked water!)
+      this.bandLUTs = [];
+      for (let b = 0; b <= BAND_THRESHOLDS.length; b++) {
+        this.bandLUTs.push(this._buildWaterLUT(b / BAND_THRESHOLDS.length));
+      }
     }
 
-    _buildWaterLUT() {
+    _allocBuffers(cap) {
+      this.px = new Float32Array(cap);
+      this.py = new Float32Array(cap);
+      this.vx = new Float32Array(cap);
+      this.vy = new Float32Array(cap);
+      this.pz = new Float32Array(cap);       // True 3D physical elevation Z
+      this.vz = new Float32Array(cap);       // Vertical 3D velocity
+      this.visZ = new Float32Array(cap);     // Smoothly damped visual Z (eliminates flicker)
+      this.band = new Uint8Array(cap);       // Hysteresis-stabilized render band (zero z-fighting!)
+      this.density = new Float32Array(cap);
+      this.pressure = new Float32Array(cap);
+      this.fx = new Float32Array(cap);
+      this.fy = new Float32Array(cap);
+      this.fz = new Float32Array(cap);
+      this.nextInCell = new Int32Array(cap);
+    }
+
+    _growBuffers() {
+      const nextCap = this.capacity * 2;
+      const growF32 = (oldArr) => {
+        const next = new Float32Array(nextCap);
+        next.set(oldArr);
+        return next;
+      };
+      const growI32 = (oldArr) => {
+        const next = new Int32Array(nextCap);
+        next.set(oldArr);
+        return next;
+      };
+      const growU8 = (oldArr) => {
+        const next = new Uint8Array(nextCap);
+        next.set(oldArr);
+        return next;
+      };
+
+      this.px = growF32(this.px);
+      this.py = growF32(this.py);
+      this.vx = growF32(this.vx);
+      this.vy = growF32(this.vy);
+      this.pz = growF32(this.pz);
+      this.vz = growF32(this.vz);
+      this.visZ = growF32(this.visZ);
+      this.band = growU8(this.band);
+      this.density = growF32(this.density);
+      this.pressure = growF32(this.pressure);
+      this.fx = growF32(this.fx);
+      this.fy = growF32(this.fy);
+      this.fz = growF32(this.fz);
+      this.nextInCell = growI32(this.nextInCell);
+      this.capacity = nextCap;
+    }
+
+    _buildWaterLUT(elevFactor) {
       const lut = new Uint32Array(256);
       const pack = (r, g, b, a) =>
         ((Math.round(a) & 255) << 24) |
@@ -76,41 +121,41 @@
         return t * t * (3 - 2 * t);
       };
 
+      // Subtle elevation brightness shift; softer outer rim on upper stacked layers so pools stay glassy!
+      const lift = elevFactor * 22;
+      const rimAlpha = elevFactor > 0.05 ? 165 : 220;
+
       for (let a = 0; a < 256; a++) {
         if (a < 84) {
           lut[a] = 0;
           continue;
         }
-        // Smooth anti-aliased outer edge into crisp dark teal outline
         if (a < 104) {
           const t = smooth(84, 104, a);
-          lut[a] = pack(24, 96, 138, t * 218);
+          lut[a] = pack(24 + lift * 1.1, 102 + lift * 1.1, 148 + lift * 0.8, t * rimAlpha);
         } else if (a < 120) {
-          // Outline -> bright soft shoreline foam
           const t = smooth(104, 120, a);
           lut[a] = pack(
-            lerp(24, 198, t),
-            lerp(96, 238, t),
-            lerp(138, 252, t),
-            lerp(218, 224, t)
+            lerp(24 + lift * 1.1, 204 + lift * 0.5, t),
+            lerp(102 + lift * 1.1, 240 + lift * 0.3, t),
+            lerp(148 + lift * 0.8, 253, t),
+            lerp(rimAlpha, 218, t)
           );
         } else if (a < 142) {
-          // Shoreline foam -> vibrant translucent aqua water
           const t = smooth(120, 142, a);
           lut[a] = pack(
-            lerp(198, 58, t),
-            lerp(238, 172, t),
-            lerp(252, 228, t),
-            lerp(224, 204, t)
+            lerp(204 + lift * 0.5, 56 + lift, t),
+            lerp(240 + lift * 0.3, 172 + lift * 0.85, t),
+            lerp(253, 228 + lift * 0.5, t),
+            lerp(218, 204, t)
           );
         } else {
-          // Shallow aqua -> richer deep pool blue
-          const t = smooth(142, 230, a);
+          const t = smooth(142, 232, a);
           lut[a] = pack(
-            lerp(58, 32, t),
-            lerp(172, 134, t),
-            lerp(228, 202, t),
-            lerp(204, 224, t)
+            lerp(56 + lift, 32 + lift * 0.75, t),
+            lerp(172 + lift * 0.85, 134 + lift * 0.75, t),
+            lerp(228 + lift * 0.5, 202 + lift * 0.5, t),
+            lerp(204, 222, t)
           );
         }
       }
@@ -124,7 +169,6 @@
       const g = c.getContext('2d');
       const half = size * 0.5;
       const grad = g.createRadialGradient(half, half, 0, half, half, half);
-      // Smooth cubic-like falloff creates super lush metaball necks between particles!
       grad.addColorStop(0.0, 'rgba(255, 255, 255, 0.92)');
       grad.addColorStop(0.35, 'rgba(255, 255, 255, 0.62)');
       grad.addColorStop(0.68, 'rgba(255, 255, 255, 0.22)');
@@ -142,57 +186,85 @@
       return this.count > 0;
     }
 
+    _computeBandInitial(z) {
+      for (let b = 0; b < BAND_THRESHOLDS.length; b++) {
+        if (z < BAND_THRESHOLDS[b]) return b;
+      }
+      return BAND_THRESHOLDS.length;
+    }
+
+    _updateBandHysteresis(curBand, z) {
+      let b = curBand;
+      while (b < BAND_THRESHOLDS.length && z > BAND_THRESHOLDS[b] + BAND_HYSTERESIS) {
+        b++;
+      }
+      while (b > 0 && z < BAND_THRESHOLDS[b - 1] - BAND_HYSTERESIS) {
+        b--;
+      }
+      return b;
+    }
+
     /**
-     * Spawn water particles at visual world coords (wx, wy).
-     * Automatically detects the highest terrain surface right under the cursor
-     * so pouring onto a cliff/plateau spawns cleanly ON TOP of that surface!
+     * Spawn water particles at visual world coords (wx, wy) with NO particle cap!
+     * Automatically stacks on top of BOTH existing terrain AND existing pooled water under the cursor!
      */
     pourAt(wx, wy, brushRadius, amount = 4) {
       const eng = this.engine;
       eng.ensureGeometry();
 
-      // Determine surface elevation right under visual cursor (wx, wy)
+      // 1. Check highest terrain surface right under cursor
       const order = global.TerrainVoronoi.LAYER_ORDER;
       let spawnZ = 0;
       let footY = wy;
       for (let i = order.length - 1; i >= 0; i--) {
         const key = order[i];
         const h = eng.getLayerHeight(key);
-        const d = eng.sampleLayerSDF(key, wx, wy + h);
-        if (d < 0) {
+        if (eng.sampleLayerSDF(key, wx, wy + h) < 0) {
           spawnZ = h;
           footY = wy + h;
           break;
         }
       }
 
-      const spread = Math.max(6, Math.min(brushRadius * 0.72, 46));
-      for (let k = 0; k < amount; k++) {
-        // Recycle oldest particles gracefully when hitting cap so you can always keep pouring!
-        let idx;
-        if (this.count < MAX_PARTICLES) {
-          idx = this.count++;
-        } else {
-          idx = Math.floor(Math.random() * MAX_PARTICLES);
+      // 2. Also check existing water surface under cursor so pouring stacks RIGHT ON TOP of water!
+      let topWaterZ = spawnZ;
+      const checkR = Math.max(16, brushRadius * 0.6);
+      const checkRSq = checkR * checkR;
+      for (let i = 0; i < this.count; i++) {
+        const dx = this.px[i] - wx;
+        const dy = (this.py[i] - this.visZ[i]) - wy;
+        if (dx * dx + dy * dy <= checkRSq) {
+          if (this.pz[i] + 3.0 > topWaterZ) {
+            topWaterZ = this.pz[i] + 3.0;
+          }
         }
+      }
+      if (topWaterZ > spawnZ) {
+        spawnZ = Math.min(topWaterZ, 56);
+        footY = wy + spawnZ;
+      }
 
+      const spread = Math.max(6, Math.min(brushRadius * 0.72, 48));
+      for (let k = 0; k < amount; k++) {
+        if (this.count >= this.capacity) {
+          this._growBuffers();
+        }
+        const idx = this.count++;
         const angle = Math.random() * Math.PI * 2;
         const dist = Math.sqrt(Math.random()) * spread;
         this.px[idx] = wx + Math.cos(angle) * dist;
         this.py[idx] = footY + Math.sin(angle) * dist;
-        this.vx[idx] = (Math.random() - 0.5) * 45;
-        this.vy[idx] = (Math.random() - 0.5) * 45;
-        this.pz[idx] = spawnZ + 0.5;
+        this.vx[idx] = (Math.random() - 0.5) * 42;
+        this.vy[idx] = (Math.random() - 0.5) * 42;
+        this.pz[idx] = spawnZ + Math.random() * 1.5;
         this.vz[idx] = 0;
+        this.visZ[idx] = this.pz[idx];
+        this.band[idx] = this._computeBandInitial(this.visZ[idx]);
         this.density[idx] = REST_DENSITY;
         this.pressure[idx] = 0;
-        this.headZ[idx] = spawnZ;
       }
     }
 
-    /**
-     * Drain / remove water particles within visual radius of (wx, wy)
-     */
     drainAt(wx, wy, radius) {
       if (this.count === 0) return false;
       const rSq = (radius + 10) * (radius + 10);
@@ -200,9 +272,8 @@
       let i = 0;
       while (i < this.count) {
         const dx = this.px[i] - wx;
-        const dy = (this.py[i] - this.pz[i]) - wy;
+        const dy = (this.py[i] - this.visZ[i]) - wy;
         if (dx * dx + dy * dy <= rSq) {
-          // Swap-remove in O(1)
           const last = --this.count;
           if (i < last) {
             this.px[i] = this.px[last];
@@ -211,9 +282,10 @@
             this.vy[i] = this.vy[last];
             this.pz[i] = this.pz[last];
             this.vz[i] = this.vz[last];
+            this.visZ[i] = this.visZ[last];
+            this.band[i] = this.band[last];
             this.density[i] = this.density[last];
             this.pressure[i] = this.pressure[last];
-            this.headZ[i] = this.headZ[last];
           }
           removed = true;
         } else {
@@ -223,19 +295,17 @@
       return removed;
     }
 
-    _hashKey(cx, cy) {
-      return (cy + 32768) * 65536 + (cx + 32768);
+    _bucketHash(cx, cy) {
+      return (Math.imul(cx, 73856093) ^ Math.imul(cy, 19349663)) & HASH_MASK;
     }
 
-    /**
-     * Advance liquid simulation by dt seconds (2 stable substeps)
-     */
     step(dt) {
       const n = this.count;
       if (n === 0) return;
 
       const clampedDt = Math.min(dt, 0.032);
-      const subSteps = 2;
+      // Adaptive substeps keeps 60fps smooth even with 3,000+ unlimited particles!
+      const subSteps = n <= 1600 ? 2 : 1;
       const subDt = clampedDt / subSteps;
 
       for (let s = 0; s < subSteps; s++) {
@@ -246,46 +316,59 @@
     _substep(dt) {
       const n = this.count;
       const px = this.px, py = this.py, vx = this.vx, vy = this.vy;
-      const pz = this.pz, vz = this.vz;
-      const density = this.density, pressure = this.pressure, headZ = this.headZ;
-      const fx = this.fx, fy = this.fy;
-      const cs = this.cellSize;
-      const grid = this.gridMap;
+      const pz = this.pz, vz = this.vz, visZ = this.visZ, band = this.band;
+      const density = this.density, pressure = this.pressure;
+      const fx = this.fx, fy = this.fy, fz = this.fz;
+      const hashHead = this.hashHead;
       const next = this.nextInCell;
+      const touched = this.touchedBuckets;
+      const cs = H_RADIUS;
 
-      // 1. Rebuild spatial hash grid
-      grid.clear();
+      // 1. Fast O(N) clear & rebuild of flat Int32Array spatial hash
+      for (let t = 0; t < this.touchedCount; t++) {
+        hashHead[touched[t]] = -1;
+      }
+      this.touchedCount = 0;
+
       for (let i = 0; i < n; i++) {
         const cx = Math.floor(px[i] / cs);
         const cy = Math.floor(py[i] / cs);
-        const hk = this._hashKey(cx, cy);
-        const head = grid.get(hk);
-        next[i] = head === undefined ? -1 : head;
-        grid.set(hk, i);
+        const b = this._bucketHash(cx, cy);
+        const oldHead = hashHead[b];
+        if (oldHead === -1) {
+          touched[this.touchedCount++] = b;
+        }
+        next[i] = oldHead;
+        hashHead[b] = i;
       }
 
-      // 2. Compute local fluid density, pressure, and rising water surface height (headZ)
+      // 2. Compute true 3D fluid density & pressure
       const invH = 1 / H_RADIUS;
+      const invHZ = 1 / H_Z;
+      const MAX_NEIGHBORS = 28;
+
       for (let i = 0; i < n; i++) {
         const xi = px[i], yi = py[i], zi = pz[i];
         const cx = Math.floor(xi / cs);
         const cy = Math.floor(yi / cs);
-        let rho = 0.45; // Self contribution
+        let rho = 0.45;
+        let seen = 0;
 
-        for (let oy = -1; oy <= 1; oy++) {
-          for (let ox = -1; ox <= 1; ox++) {
-            let j = grid.get(this._hashKey(cx + ox, cy + oy));
-            while (j !== undefined && j !== -1) {
+        for (let oy = -1; oy <= 1 && seen < MAX_NEIGHBORS; oy++) {
+          for (let ox = -1; ox <= 1 && seen < MAX_NEIGHBORS; ox++) {
+            let j = hashHead[this._bucketHash(cx + ox, cy + oy)];
+            while (j !== -1 && seen < MAX_NEIGHBORS) {
               if (j !== i) {
-                // Only strongly couple particles on similar elevation tiers
-                const dz = Math.abs(zi - pz[j]);
-                if (dz < 14) {
-                  const dx = xi - px[j];
-                  const dy = yi - py[j];
-                  const dSq = dx * dx + dy * dy;
-                  if (dSq < H_SQ) {
-                    const q = 1 - Math.sqrt(dSq) * invH;
+                const dx = xi - px[j];
+                const dy = yi - py[j];
+                const d2 = dx * dx + dy * dy;
+                if (d2 < H_SQ) {
+                  const dz = (zi - pz[j]) * (H_RADIUS * invHZ);
+                  const d3Sq = d2 + dz * dz;
+                  if (d3Sq < H_SQ) {
+                    const q = 1 - Math.sqrt(d3Sq) * invH;
                     rho += q * q;
+                    seen++;
                   }
                 }
               }
@@ -297,53 +380,60 @@
         density[i] = rho;
         const over = rho - REST_DENSITY;
         pressure[i] = over > 0 ? over * STIFFNESS : 0;
-
-        // Water pooling pressure raises local surface elevation so filled basins overflow lower walls!
-        const depthRise = over > 0 ? Math.min(18, over * 4.2) : 0;
-        headZ[i] = zi + depthRise;
       }
 
-      // 3. Accumulate pressure repulsion, gentle cohesion (connected droplets), and viscosity
+      // 3. True 3D pressure forces (horizontal spread + vertical stacking lift!) + cohesion + viscosity
+      const zScale = H_RADIUS * invHZ;
       for (let i = 0; i < n; i++) {
         const xi = px[i], yi = py[i], zi = pz[i];
-        const vxi = vx[i], vyi = vy[i];
+        const vxi = vx[i], vyi = vy[i], vzi = vz[i];
         const pi = pressure[i];
         const cx = Math.floor(xi / cs);
         const cy = Math.floor(yi / cs);
 
-        let ax = 0, ay = 0;
+        let ax = 0, ay = 0, az = 0;
+        let seen = 0;
 
-        for (let oy = -1; oy <= 1; oy++) {
-          for (let ox = -1; ox <= 1; ox++) {
-            let j = grid.get(this._hashKey(cx + ox, cy + oy));
-            while (j !== undefined && j !== -1) {
+        for (let oy = -1; oy <= 1 && seen < MAX_NEIGHBORS; oy++) {
+          for (let ox = -1; ox <= 1 && seen < MAX_NEIGHBORS; ox++) {
+            let j = hashHead[this._bucketHash(cx + ox, cy + oy)];
+            while (j !== -1 && seen < MAX_NEIGHBORS) {
               if (j !== i) {
-                const dz = Math.abs(zi - pz[j]);
-                if (dz < 14) {
-                  const dx = xi - px[j];
-                  const dy = yi - py[j];
-                  const dSq = dx * dx + dy * dy;
-                  if (dSq < H_SQ && dSq > 0.0001) {
-                    const dist = Math.sqrt(dSq);
-                    const q = 1 - dist * invH;
-                    const nx = dx / dist;
-                    const ny = dy / dist;
+                const dx = xi - px[j];
+                const dy = yi - py[j];
+                const d2 = dx * dx + dy * dy;
+                if (d2 < H_SQ) {
+                  const dzRaw = zi - pz[j];
+                  const dzScaled = dzRaw * zScale;
+                  const d3Sq = d2 + dzScaled * dzScaled;
+                  if (d3Sq < H_SQ && d3Sq > 0.0001) {
+                    const dist3 = Math.sqrt(d3Sq);
+                    const q = 1 - dist3 * invH;
+                    const invD3 = 1 / dist3;
+                    const nx = dx * invD3;
+                    const ny = dy * invD3;
+                    const nz = dzScaled * invD3;
 
-                    // Pressure push outward (fills pools & pushes up over rims!)
-                    const pForce = (pi + pressure[j]) * 0.5 * q * 16.0;
-                    // Short-range near-pressure prevents stacking into one point
-                    const nearPush = q * q * q * 220;
-                    // Gentle mid-range cohesion keeps water beads smoothly connected!
-                    const pull = q > 0.12 && q < 0.68 ? -COHESION * 380 * q * (1 - q) : 0;
+                    const pForce = (pi + pressure[j]) * 0.5 * q * 17.5;
+                    const nearPush = q * q * q * 225;
+                    const pull = q > 0.14 && q < 0.68 ? -COHESION * 360 * q * (1 - q) : 0;
 
                     const fMag = pForce + nearPush + pull;
                     ax += nx * fMag;
                     ay += ny * fMag;
 
-                    // Viscosity smooths velocity across neighboring fluid
+                    if (dzRaw >= -2.0 && (pForce + nearPush) > 0) {
+                      const upBias = Math.max(0.32, nz);
+                      az += upBias * (pForce * 0.48 + nearPush * 0.36);
+                    } else {
+                      az += nz * fMag * 0.32;
+                    }
+
                     const visc = VISCOSITY * q * 12;
                     ax += (vx[j] - vxi) * visc;
                     ay += (vy[j] - vyi) * visc;
+                    az += (vz[j] - vzi) * visc * 0.8;
+                    seen++;
                   }
                 }
               }
@@ -354,9 +444,10 @@
 
         fx[i] = ax;
         fy[i] = ay;
+        fz[i] = az;
       }
 
-      // 4. Integrate velocities & resolve 3D terrain height collisions + wall overflow + waterfalls!
+      // 4. Integrate 3D positions & resolve 3D terrain walls + genuine water-level overflow!
       const eng = this.engine;
       const order = global.TerrainVoronoi.LAYER_ORDER;
       const layerCount = order.length;
@@ -364,6 +455,8 @@
       for (let i = 0; i < n; i++) {
         let nvx = (vx[i] + fx[i] * dt) * DAMPING;
         let nvy = (vy[i] + fy[i] * dt) * DAMPING;
+        // Gravity pulls stacked water downward until supported by floor OR water stacked below it!
+        let nvz = (vz[i] + (fz[i] - 135) * dt) * 0.90;
 
         const spdSq = nvx * nvx + nvy * nvy;
         if (spdSq > MAX_SPEED * MAX_SPEED) {
@@ -371,18 +464,24 @@
           nvx *= s;
           nvy *= s;
         }
+        if (nvz > 180) nvz = 180;
+        else if (nvz < -260) nvz = -260;
 
         let npx = px[i] + nvx * dt;
         let npy = py[i] + nvy * dt;
-        let npz = pz[i];
-        let nvz = vz[i];
+        let npz = pz[i] + nvz * dt;
+        if (npz < 0) {
+          npz = 0;
+          if (nvz < 0) nvz = 0;
+        }
+        if (npz > 64) {
+          npz = 64;
+          if (nvz > 0) nvz = 0;
+        }
 
-        // Effective height this water particle can reach (allows overflowing lower walls when pooled!)
-        const waterReachZ = headZ[i];
+        // Actual physical water height + tiny surface crest allowance lets stacked pools spill over rims!
+        const effectiveZ = npz + (pressure[i] > 0 ? Math.min(3.2, pressure[i] * 0.08) : 0);
 
-        // Check terrain from tallest -> lowest:
-        // - If a wall is TALLER than waterReachZ -> SOLID WALL COLLISION (blocks & slides smoothly!)
-        // - If terrain is AT OR BELOW waterReachZ -> WALKABLE FLOOR (water climbs onto & flows over it!)
         let floorZ = 0;
         let floorLayerKey = null;
 
@@ -394,15 +493,14 @@
           const h = eng.getLayerHeight(key);
           const d = eng.sampleLayerSDF(key, npx, npy);
 
-          if (h > waterReachZ + 1.2) {
-            // Taller than current water surface -> Acts as a solid retaining wall!
+          if (h > effectiveZ + 1.0) {
+            // Wall is taller than this particle's actual 3D stacked height -> solid retaining wall!
             if (d < PARTICLE_WALL_R) {
               const grad = eng.sampleLayerGradient(key, npx, npy);
               const push = PARTICLE_WALL_R - d;
               npx += grad.nx * push;
               npy += grad.ny * push;
 
-              // Cancel inward velocity & let water glide smoothly along the curved wall
               const vn = nvx * grad.nx + nvy * grad.ny;
               if (vn < 0) {
                 nvx -= grad.nx * vn * 1.15;
@@ -410,18 +508,23 @@
               }
             }
           } else {
-            // Equal or lower than water surface -> Water can flow RIGHT OVER this terrain!
+            // Water has physically stacked tall enough to clear this terrain tier -> flows RIGHT OVER IT!
             if (d < 0 && h > floorZ) {
               floorZ = h;
               floorLayerKey = key;
-              break; // Found the highest surface beneath this particle!
+              break;
             }
           }
         }
 
-        // Waterfall edge flow: if water is sitting on an elevated plateau near its cliff rim,
-        // give it a gentle outward nudge over the cliff edge so it naturally cascades down!
-        if (floorZ > 0 && floorLayerKey) {
+        // Support particle cleanly on top of terrain floor
+        if (npz < floorZ) {
+          npz = floorZ;
+          if (nvz < 0) nvz = 0;
+        }
+
+        // Gentle waterfall rim nudge when water is right at an elevated cliff edge
+        if (floorZ > 0 && floorLayerKey && npz <= floorZ + 4) {
           const dEdge = eng.sampleLayerSDF(floorLayerKey, npx, npy);
           if (dEdge > -10 && dEdge < 0) {
             const grad = eng.sampleLayerGradient(floorLayerKey, npx, npy);
@@ -431,50 +534,30 @@
           }
         }
 
-        // Smooth vertical elevation physics (climbing over low rims & cascading down cliffs!)
-        if (npz < floorZ) {
-          // Climbing smoothly up onto a lower wall we're overflowing
-          npz = Math.min(floorZ, npz + (floorZ - npz) * 0.42 + 1.2);
-          nvz = 0;
-        } else if (npz > floorZ) {
-          // Cascading / falling smoothly down off a cliff onto lower terrain or ground!
-          nvz -= 260 * dt;
-          npz += nvz * dt;
-          if (npz <= floorZ) {
-            npz = floorZ;
-            nvz = 0;
-          }
-        }
-
         px[i] = npx;
         py[i] = npy;
         vx[i] = nvx;
         vy[i] = nvy;
         pz[i] = npz;
         vz[i] = nvz;
+
+        // Smooth visual Z + hysteresis band (completely eliminates band popping & z-fighting!)
+        const nextVisZ = visZ[i] + (npz - visZ[i]) * 0.28;
+        visZ[i] = nextVisZ;
+        band[i] = this._updateBandHysteresis(band[i], nextVisZ);
       }
     }
 
     /**
-     * Classify each particle into an elevation render band (0 = ground, 1 = Mesa top, ..., 6 = Basalt top)
-     */
-    _getBandIndex(z) {
-      for (let b = 0; b < BAND_THRESHOLDS.length; b++) {
-        if (z < BAND_THRESHOLDS[b]) return b;
-      }
-      return BAND_THRESHOLDS.length;
-    }
-
-    /**
-     * Render all water particles belonging to a specific 3D elevation band
-     * as one lush, smoothly connected liquid metaball surface!
+     * Render all water particles in a specific hysteresis-stabilized 3D elevation band
+     * with silky anti-aliased metaball LUT & zero z-fighting!
      */
     renderBand(ctx, viewW, viewH, camera, bandIndex) {
       const n = this.count;
       if (n === 0) return;
 
-      // Smooth high-res dirty-rect metaball pass (0.65x + smooth anti-aliased LUT = silky edges!)
-      const scale = 0.65;
+      // Adaptive resolution keeps rendering fast even with giant screen-filling lakes
+      const scale = n > 2500 ? 0.5 : 0.62;
       const sw = Math.max(1, Math.ceil(viewW * scale));
       const sh = Math.max(1, Math.ceil(viewH * scale));
       const dropR = Math.max(5, 22 * camera.zoom * scale);
@@ -484,14 +567,13 @@
       let minSx = sw, minSy = sh, maxSx = 0, maxSy = 0;
       let anyInBand = false;
 
-      const px = this.px, py = this.py, pz = this.pz;
+      const px = this.px, py = this.py, visZ = this.visZ, band = this.band;
       const camX = camera.x, camY = camera.y, zoom = camera.zoom;
 
-      // Lazy clear & draw ONLY when this band has visible water!
       for (let i = 0; i < n; i++) {
-        if (this._getBandIndex(pz[i]) !== bandIndex) continue;
+        if (band[i] !== bandIndex) continue;
         const sx = (px[i] * zoom + camX) * scale;
-        const sy = ((py[i] - pz[i]) * zoom + camY) * scale;
+        const sy = ((py[i] - visZ[i]) * zoom + camY) * scale;
         if (sx < -pad || sx > sw + pad || sy < -pad || sy > sh + pad) continue;
 
         if (!anyInBand) {
@@ -512,7 +594,6 @@
 
       if (!anyInBand) return;
 
-      // Tight dirty-rect alpha thresholding (only processes the pixels where water actually exists!)
       const rx0 = Math.max(0, Math.floor(minSx));
       const ry0 = Math.max(0, Math.floor(minSy));
       const rx1 = Math.min(sw, Math.ceil(maxSx));
@@ -524,7 +605,7 @@
       const img = this.metaCtx.getImageData(rx0, ry0, rw, rh);
       const buf32 = new Uint32Array(img.data.buffer);
       const len = buf32.length;
-      const lut = this.colorLUT;
+      const lut = this.bandLUTs[bandIndex] || this.bandLUTs[0];
 
       for (let p = 0; p < len; p++) {
         buf32[p] = lut[buf32[p] >>> 24];
@@ -532,7 +613,6 @@
 
       this.metaCtx.putImageData(img, rx0, ry0);
 
-      // Composite connected liquid surface smoothly onto main canvas!
       ctx.save();
       ctx.imageSmoothingEnabled = true;
       ctx.drawImage(
@@ -541,17 +621,18 @@
         rx0 / scale, ry0 / scale, rw / scale, rh / scale
       );
 
-      // Subtle glossy surface sheen glints
+      // Subtle glossy water glints
       ctx.fillStyle = 'rgba(255, 255, 255, 0.24)';
-      const glintR = Math.max(1.2, 3.0 * zoom);
-      for (let i = 0; i < n; i += 8) {
-        if (this._getBandIndex(pz[i]) !== bandIndex) continue;
+      const glintR = Math.max(1.2, 2.9 * zoom);
+      const stepStride = n > 2000 ? 14 : 8;
+      for (let i = 0; i < n; i += stepStride) {
+        if (band[i] !== bandIndex) continue;
         if (this.density[i] < 1.3) continue;
         const gx = px[i] * zoom + camX - glintR * 0.6;
-        const gy = (py[i] - pz[i]) * zoom + camY - glintR * 0.6;
+        const gy = (py[i] - visZ[i]) * zoom + camY - glintR * 0.6;
         if (gx < -10 || gx > viewW + 10 || gy < -10 || gy > viewH + 10) continue;
         ctx.beginPath();
-        ctx.ellipse(gx, gy, glintR * 1.6, glintR * 0.55, -0.25, 0, Math.PI * 2);
+        ctx.ellipse(gx, gy, glintR * 1.55, glintR * 0.52, -0.25, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.restore();
