@@ -14,10 +14,9 @@
   const brandElementLabel = document.getElementById('brand-element-label');
 
   const engine = new global.TerrainEngine();
-  const waterSim = new global.WaterSim(engine);
 
-  // Keys 1-6 ordered from lowest to tallest
-  const STYLE_KEYS_SHORTCUT = ['mesa', 'moss', 'matte', 'stone', 'glacier', 'basalt'];
+  // Keys 1-7 ordered from flat ground Ice up to tallest Basalt
+  const STYLE_KEYS_SHORTCUT = ['ice', 'mesa', 'moss', 'matte', 'stone', 'glacier', 'basalt'];
 
   const state = {
     tool: 'brush',
@@ -84,41 +83,17 @@
   }
 
   let rafScheduled = false;
-  let lastFrameTime = performance.now();
 
   function requestRender() {
     state.needsRender = true;
     if (!rafScheduled) {
       rafScheduled = true;
-      lastFrameTime = performance.now();
       requestAnimationFrame(renderFrame);
     }
   }
 
-  function renderFrame(now) {
+  function renderFrame() {
     rafScheduled = false;
-    const dt = Math.min(0.04, Math.max(0.004, ((now || performance.now()) - lastFrameTime) / 1000));
-    lastFrameTime = now || performance.now();
-
-    // Continuous water pouring while holding left-click in Water tool!
-    if (state.isDown && state.tool === 'water' && !state.spaceHeld && !state.panStart) {
-      const world = screenToWorld(state.pointerClient.x, state.pointerClient.y);
-      if (state.activeButton === 2) {
-        waterSim.drainAt(world.x, world.y, state.brushSize * 1.25);
-      } else {
-        const rate = Math.max(1, Math.min(4, Math.round(state.brushSize / 14)));
-        waterSim.pourAt(world.x, world.y, state.brushSize, rate);
-      }
-      state.needsRender = true;
-    }
-
-    // Step physical liquid water simulation when particles exist
-    const waterActive = waterSim.hasWater();
-    if (waterActive) {
-      waterSim.step(dt);
-      state.needsRender = true;
-    }
-
     if (!state.needsRender) return;
     state.needsRender = false;
 
@@ -147,16 +122,9 @@
       hoveredObjId: state.hoveredObjId,
       wallDraft: state.wallDraft,
       showHoverPreview,
-      waterSim,
     });
 
     updateHistoryButtons();
-
-    // Keep animating smoothly at 60fps while liquid water is present (0% idle CPU when empty!)
-    if (waterSim.hasWater() || (state.isDown && state.tool === 'water')) {
-      rafScheduled = true;
-      requestAnimationFrame(renderFrame);
-    }
   }
 
   // ---------------------------------------------------------------------------
@@ -228,7 +196,6 @@
       (state.tool === 'brush' ||
         state.tool === 'eraser' ||
         state.tool === 'smooth' ||
-        state.tool === 'water' ||
         state.tool === 'pillar' ||
         state.tool === 'wall');
 
@@ -245,7 +212,6 @@
     brushCursor.classList.add('visible');
     brushCursor.classList.toggle('carve', state.tool === 'eraser' || state.activeButton === 2);
     brushCursor.classList.toggle('smooth', state.tool === 'smooth');
-    brushCursor.classList.toggle('water', state.tool === 'water' && state.activeButton !== 2);
   }
 
   function setBrushSize(val) {
@@ -295,20 +261,6 @@
       return;
     }
 
-    // In Water tool, left-click pours liquid particles and right-click drains water (without carving walls!)
-    if (state.tool === 'water') {
-      engine.updateHoverPreview(null, null, 0);
-      if (e.button === 2) {
-        waterSim.drainAt(world.x, world.y, state.brushSize * 1.25);
-      } else {
-        const rate = Math.max(1, Math.min(4, Math.round(state.brushSize / 12)));
-        waterSim.pourAt(world.x, world.y, state.brushSize, rate);
-      }
-      updateBrushCursor();
-      requestRender();
-      return;
-    }
-
     const effectiveTool = e.button === 2 ? 'eraser' : state.tool;
     engine.updateHoverPreview(null, null, 0);
 
@@ -347,7 +299,6 @@
     if (effectiveTool === 'eraser') {
       engine.beginStroke('carve', engine.params.activeStyle);
       engine.stampStrokeSegment(world.x, world.y, world.x, world.y, state.brushSize);
-      waterSim.drainAt(world.x, world.y, state.brushSize);
       updateBrushCursor();
       requestRender();
       return;
@@ -472,15 +423,6 @@
       return;
     }
 
-    if (state.tool === 'water') {
-      if (state.activeButton === 2) {
-        waterSim.drainAt(world.x, world.y, state.brushSize * 1.25);
-      }
-      state.lastWorld = world;
-      requestRender();
-      return;
-    }
-
     const effectiveTool = state.activeButton === 2 ? 'eraser' : state.tool;
 
     if (effectiveTool === 'brush' || effectiveTool === 'eraser') {
@@ -490,7 +432,6 @@
         if (stepDist < 2.5) return;
         engine.stampStrokeSegment(state.lastWorld.x, state.lastWorld.y, world.x, world.y, state.brushSize);
       }
-      if (effectiveTool === 'eraser') waterSim.drainAt(world.x, world.y, state.brushSize);
       state.lastWorld = world;
       requestRender();
       return;
@@ -615,7 +556,7 @@
       return;
     }
 
-    if (key >= '1' && key <= '6') {
+    if (key >= '1' && key <= '7') {
       setActiveElement(STYLE_KEYS_SHORTCUT[Number(key) - 1], true);
       return;
     }
@@ -627,7 +568,6 @@
       case 'p': setTool('pillar'); break;
       case 'e': setTool('eraser'); break;
       case 's': setTool('smooth'); break;
-      case 'w': setTool('water'); break;
       case 'h': setTool('pan'); break;
       case '[': setBrushSize(state.brushSize - 4); break;
       case ']': setBrushSize(state.brushSize + 4); break;
@@ -682,18 +622,12 @@
     state.selectedObjId = null;
     state.hoveredObjId = null;
     engine.clearAll(true);
-    waterSim.clear();
     engine.params.mesaGround = false;
     resetCamera();
     requestRender();
   });
-  document.getElementById('btn-drain-water').addEventListener('click', () => {
-    waterSim.clear();
-    requestRender();
-  });
   document.getElementById('btn-random').addEventListener('click', () => {
     state.selectedObjId = null;
-    waterSim.clear();
     engine.loadScene('random');
     requestRender();
   });
@@ -701,12 +635,11 @@
     state.selectedObjId = null;
     state.hoveredObjId = null;
     engine.clearAll(true);
-    waterSim.clear();
     requestRender();
   });
 
   document.getElementById('btn-export-png').addEventListener('click', () => {
-    const dataUrl = engine.exportPNG(state.viewW, state.viewH, state.camera, waterSim);
+    const dataUrl = engine.exportPNG(state.viewW, state.viewH, state.camera);
     const link = document.createElement('a');
     link.download = `smooth-terrain-${Date.now()}.png`;
     link.href = dataUrl;

@@ -11,10 +11,30 @@
 (function (global) {
   'use strict';
 
-  // Strict ascending height order (lowest rendered first, tallest rises cleanly above)
-  const LAYER_ORDER = ['mesa', 'moss', 'matte', 'stone', 'glacier', 'basalt'];
+  // Strict ascending height order (flat ground Ice -> lowest Mesa -> tallest Basalt)
+  const LAYER_ORDER = ['ice', 'mesa', 'moss', 'matte', 'stone', 'glacier', 'basalt'];
 
   const STYLES = {
+    ice: {
+      key: 'ice',
+      name: 'Ice',
+      height: 0.01,
+      bg: '#ffffff',
+      gridColor: 'rgba(20, 24, 32, 0.065)',
+      baseColor: '#cdeeff',
+      palette: ['#c5e9fc', '#d1f0ff', '#dbf4ff', '#c9ecfe'],
+      groutColor: 'rgba(130, 192, 224, 0.35)',
+      groutWidth: 1.0,
+      wallColor: '#98cde8',
+      wallBottomColor: '#7ebad9',
+      outlineColor: '#5c9ec2',
+      highlightColor: 'rgba(255, 255, 255, 0.65)',
+      textureType: 'ice',
+      defaultRockiness: 0.14,
+      defaultSmooth: 4,
+      noiseProfile: 'stone',
+      edgeDescription: 'Flat ground · Smooth ice',
+    },
     mesa: {
       key: 'mesa',
       name: 'Mesa',
@@ -489,6 +509,97 @@
     }
   }
 
+  /**
+   * Flat Ground Ice sheet: smooth frosted pale ice, glossy diagonal sheen, delicate frost cracks & glints
+   */
+  function drawIceSheetTile(ctx, size) {
+    const rand = global.TerrainNoise.mulberry32(5519);
+
+    // Subtle soft icy patches
+    const patchColors = [
+      'rgba(255, 255, 255, 0.34)',
+      'rgba(164, 218, 245, 0.24)',
+      'rgba(224, 247, 255, 0.32)',
+    ];
+    for (let i = 0; i < 48; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const rx = 20 + rand() * 38;
+      const ry = 14 + rand() * 26;
+      const rot = rand() * Math.PI;
+      const col = patchColors[Math.floor(rand() * patchColors.length)];
+      const oxs = [0], oys = [0];
+      const pad = Math.max(rx, ry) + 4;
+      if (x < pad) oxs.push(size);
+      if (x > size - pad) oxs.push(-size);
+      if (y < pad) oys.push(size);
+      if (y > size - pad) oys.push(-size);
+      for (const ox of oxs) {
+        for (const oy of oys) {
+          ctx.save();
+          ctx.translate(x + ox, y + oy);
+          ctx.rotate(rot);
+          ctx.fillStyle = col;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+    }
+
+    // Glossy diagonal skating-ice sheen streaks (100% seamless)
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.44)';
+    ctx.lineWidth = 18;
+    for (let d = -size; d <= size * 2; d += 128) {
+      ctx.beginPath();
+      ctx.moveTo(d, 0);
+      ctx.lineTo(d + size, size);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.62)';
+    ctx.lineWidth = 3.5;
+    for (let d = -size + 18; d <= size * 2; d += 128) {
+      ctx.beginPath();
+      ctx.moveTo(d, 0);
+      ctx.lineTo(d + size, size);
+      ctx.stroke();
+    }
+
+    // Delicate faint frost fracture lines
+    ctx.strokeStyle = 'rgba(116, 178, 212, 0.32)';
+    ctx.lineWidth = 1.05;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 24; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const a = rand() * Math.PI * 2;
+      const len = 12 + rand() * 24;
+      const x2 = x + Math.cos(a) * len;
+      const y2 = y + Math.sin(a) * len;
+      const a2 = a + (rand() - 0.5) * 1.1;
+      const x3 = x2 + Math.cos(a2) * (len * 0.65);
+      const y3 = y2 + Math.sin(a2) * (len * 0.65);
+      const pad = 44;
+      const oxs = [0], oys = [0];
+      if (x < pad) oxs.push(size);
+      if (x > size - pad) oxs.push(-size);
+      if (y < pad) oys.push(size);
+      if (y > size - pad) oys.push(-size);
+      for (const ox of oxs) {
+        for (const oy of oys) {
+          ctx.beginPath();
+          ctx.moveTo(x + ox, y + oy);
+          ctx.lineTo(x2 + ox, y2 + oy);
+          ctx.lineTo(x3 + ox, y3 + oy);
+          ctx.stroke();
+        }
+      }
+    }
+    ctx.restore();
+  }
+
   function getPatternTile(styleKey, enableDetails = true) {
     const cacheKey = `${styleKey}_${enableDetails ? 'd1' : 'd0'}`;
     if (tileCache.has(cacheKey)) return tileCache.get(cacheKey);
@@ -504,7 +615,8 @@
     ctx.fillRect(0, 0, size, size);
 
     if (enableDetails) {
-      if (style.textureType === 'voronoi') drawVoronoiLayer(ctx, style, 'stone');
+      if (style.textureType === 'ice') drawIceSheetTile(ctx, size);
+      else if (style.textureType === 'voronoi') drawVoronoiLayer(ctx, style, 'stone');
       else if (style.textureType === 'moss') drawMossTile(ctx, size);
       else if (style.textureType === 'mesa') drawMesaTile(ctx, size);
       else if (style.textureType === 'glacier') drawGlacierTile(ctx, style, size);

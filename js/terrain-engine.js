@@ -398,6 +398,8 @@
       if (pullK <= 0.05) return 0;
       const hA = global.TerrainVoronoi.STYLES[styleKeyA].height;
       const hB = global.TerrainVoronoi.STYLES[styleKeyB].height;
+      // Flat painted ground elements (like Ice at 0.01) never warp elevated cliffs
+      if (hA < 1 || hB < 1) return 0;
       const deltaH = Math.abs(hA - hB);
       const maxDeltaH = 12;
       if (deltaH >= maxDeltaH) return 0;
@@ -1875,22 +1877,16 @@
         this._renderGrid(ctx, viewW, viewH, camera, 'rgba(20, 24, 32, 0.07)');
       }
 
-      // 2. Ground drop shadow (z = 0)
+      // 2. Ground drop shadow (z = 0) — only elevated tiers (h > 0.2) cast shadows onto the floor!
       if (shadowAlpha > 0.005) {
         const groundShadows = [];
         for (let i = 0; i < order.length; i++) {
           const ly = this.layers[order[i]];
-          if (ly.topPath && boxesOverlap(ly.bbox, visBox, 40)) {
+          if (ly.topPath && this.getLayerHeight(order[i]) > 0.2 && boxesOverlap(ly.bbox, visBox, 40)) {
             groundShadows.push({ path: ly.topPath, yShift: 0 });
           }
         }
         this._renderShadowPass(ctx, viewW, viewH, camera, groundShadows, 4.5, 5.5, 5.5, shadowAlpha, null, 0);
-      }
-
-      // 2b. Ground-level liquid water (band 0: sits on floor z=0, occluded cleanly by taller walls!)
-      const waterSim = uiState.waterSim;
-      if (waterSim && waterSim.count > 0) {
-        waterSim.renderBand(ctx, viewW, viewH, camera, 0);
       }
 
       // 3. True 3D Sliced Elevation Bands (batched clipping + bbox overlap culling!)
@@ -1967,10 +1963,11 @@
               });
             }
 
-            const overlapBot = b > 0 ? 0.65 : 0;
+            const overlapBot = prevHeight > 0.2 ? 0.65 : 0;
             const topYShift = -currHeight;
             const botYShift = -prevHeight + overlapBot;
             const contactOutlines = [];
+            const isGroundBase = prevHeight <= 0.2;
 
             for (let c = 0; c < sliceChains.length; c++) {
               const sc = sliceChains[c];
@@ -2027,7 +2024,7 @@
                   ctx.stroke();
                 }
 
-                if (b === 0) {
+                if (isGroundBase) {
                   ctx.beginPath();
                   ctx.moveTo(pts[0].x, pts[0].y);
                   for (let j = 1; j < len; j++) ctx.lineTo(pts[j].x, pts[j].y);
@@ -2088,17 +2085,12 @@
 
           if (outlineW > 0.05) {
             ctx.strokeStyle = style.outlineColor;
-            ctx.lineWidth = currKey === 'moss' ? outlineW * 0.92 : outlineW;
+            ctx.lineWidth = currKey === 'ice' ? outlineW * 0.8 : currKey === 'moss' ? outlineW * 0.92 : outlineW;
             ctx.lineJoin = 'round';
             ctx.lineCap = 'round';
             ctx.stroke(currLayer.topPath);
           }
           ctx.restore();
-        }
-
-        // 3d. Elevated water flowing ON TOP of this tier (band b + 1)!
-        if (waterSim && waterSim.count > 0) {
-          waterSim.renderBand(ctx, viewW, viewH, camera, b + 1);
         }
 
         prevHeight = currHeight;
@@ -2402,7 +2394,7 @@
     // -------------------------------------------------------------------------
     // Export Helpers
     // -------------------------------------------------------------------------
-    exportPNG(viewW, viewH, camera, waterSim = null) {
+    exportPNG(viewW, viewH, camera) {
       const dpr = Math.min(2, window.devicePixelRatio || 2);
       const out = document.createElement('canvas');
       out.width = Math.round(viewW * dpr);
@@ -2412,7 +2404,7 @@
 
       const prevHandles = this.params.showHandles;
       this.params.showHandles = false;
-      this.render(ctx, viewW, viewH, camera, { tool: 'pan', showHoverPreview: false, waterSim });
+      this.render(ctx, viewW, viewH, camera, { tool: 'pan', showHoverPreview: false });
       this.params.showHandles = prevHandles;
 
       return out.toDataURL('image/png');
