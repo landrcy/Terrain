@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gladiator Bean — 3D Sprite Model</title>
+  <link rel="stylesheet" href="styles.css" />
+  <style>
+    #stage { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+    #stage.dragging { cursor: grabbing; }
+    .hud-top-center { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); z-index: 20; }
+    .hud-bottom-center.interactive { bottom: 18px; }
+    .hint { position: fixed; top: 72px; left: 50%; transform: translateX(-50%); z-index: 15; pointer-events: none; }
+    .hint-pill { padding: 6px 14px; font-size: 12px; color: var(--text-muted); font-weight: 500; }
+    .link-btn { text-decoration: none; display: inline-flex; align-items: center; }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <canvas id="stage"></canvas>
+
+    <!-- Animation mode -->
+    <div class="hud-top-center">
+      <div class="pill toolbar-pill" role="toolbar" aria-label="Animation">
+        <button class="tool-btn active" data-mode="idle" title="Idle (1)"><span>Idle</span></button>
+        <button class="tool-btn" data-mode="walk" title="Walk (2)"><span>Walk</span></button>
+        <button class="tool-btn" data-mode="thrust" title="Spear thrust (3)"><span>Thrust</span></button>
+      </div>
+    </div>
+
+    <div class="hint">
+      <div class="pill hint-pill">Drag to rotate &amp; tilt · Scroll to zoom</div>
+    </div>
+
+    <!-- Actions -->
+    <div class="hud-bottom-center interactive">
+      <div class="pill element-dock">
+        <button class="dock-btn active" id="btn-spin" title="Auto-rotate (R)"><span>Auto-rotate</span></button>
+        <button class="dock-btn" id="btn-png" title="Export a transparent PNG sprite"><span>Export PNG</span></button>
+        <button class="dock-btn" id="btn-sheet" title="Export an 8-direction sprite sheet"><span>8-way Sprite Sheet</span></button>
+        <a class="dock-btn link-btn" href="index.html" title="Back to Terrain Studio"><span>← Terrain Studio</span></a>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/gladiator.js"></script>
+  <script src="js/gladiator-view.js"></script>
+</body>
+</html>

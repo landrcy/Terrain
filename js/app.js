@@ -14,6 +14,7 @@
   const brandElementLabel = document.getElementById('brand-element-label');
 
   const engine = new global.TerrainEngine();
+  const sfx = new global.SoundFX();
 
   // Keys 1-7 ordered from flat ground Ice up to tallest Basalt
   const STYLE_KEYS_SHORTCUT = ['ice', 'mesa', 'moss', 'matte', 'stone', 'glacier', 'basalt'];
@@ -241,6 +242,7 @@
 
   canvas.addEventListener('pointerdown', (e) => {
     canvas.setPointerCapture(e.pointerId);
+    sfx.unlock();
     state.isDown = true;
     state.activeButton = e.button;
     state.pointerClient = { x: e.clientX, y: e.clientY, inside: true };
@@ -281,6 +283,7 @@
         document.getElementById('val-size').textContent = `${state.brushSize}px`;
         engine.setActiveStyle(hit.obj.styleKey);
         syncElementUI(hit.obj.styleKey);
+        sfx.pickup();
         canvas.style.cursor = 'grabbing';
       } else {
         state.selectedObjId = null;
@@ -292,6 +295,7 @@
     if (effectiveTool === 'brush') {
       engine.beginStroke('add', engine.params.activeStyle);
       engine.stampStrokeSegment(world.x, world.y, world.x, world.y, state.brushSize);
+      sfx.place(engine.params.activeStyle, state.brushSize / 70);
       requestRender();
       return;
     }
@@ -299,6 +303,7 @@
     if (effectiveTool === 'eraser') {
       engine.beginStroke('carve', engine.params.activeStyle);
       engine.stampStrokeSegment(world.x, world.y, world.x, world.y, state.brushSize);
+      sfx.carve(true);
       updateBrushCursor();
       requestRender();
       return;
@@ -307,6 +312,7 @@
     if (effectiveTool === 'smooth') {
       engine.pushHistory();
       engine.applySmoothBrush(world.x, world.y, state.brushSize * 1.35, 0.45);
+      sfx.smooth();
       requestRender();
       return;
     }
@@ -315,6 +321,7 @@
       // Shift ground footprint Y by +H so the blob's top face lands right under your cursor!
       const h = engine.getLayerHeight(engine.params.activeStyle);
       const obj = engine.addBlob(world.x, world.y + h, state.brushSize, engine.params.activeStyle, true);
+      sfx.place(engine.params.activeStyle, state.brushSize / 60);
       state.selectedObjId = obj.id;
       state.dragTarget = {
         obj,
@@ -338,6 +345,7 @@
         engine.params.activeStyle,
         true
       );
+      sfx.pickup();
       state.selectedObjId = obj.id;
       state.wallDraft = { x1: world.x, y1: world.y, x2: world.x, y2: world.y, h, obj };
       requestRender();
@@ -431,6 +439,8 @@
         // Skip tiny sub-2.5px micro-jitter on high-polling-rate mice
         if (stepDist < 2.5) return;
         engine.stampStrokeSegment(state.lastWorld.x, state.lastWorld.y, world.x, world.y, state.brushSize);
+        if (effectiveTool === 'brush') sfx.scrape(engine.params.activeStyle);
+        else sfx.carve(false);
       }
       state.lastWorld = world;
       requestRender();
@@ -440,6 +450,7 @@
     if (effectiveTool === 'smooth') {
       if (state.lastWorld && Math.hypot(world.x - state.lastWorld.x, world.y - state.lastWorld.y) < 4) return;
       engine.applySmoothBrush(world.x, world.y, state.brushSize * 1.35, 0.36);
+      sfx.smooth();
       state.lastWorld = world;
       requestRender();
     }
@@ -452,15 +463,26 @@
       if (!state.spaceHeld && state.tool !== 'pan') canvas.classList.remove('pan-mode');
     }
 
-    if (engine.strokeActive) engine.endStroke();
+    if (engine.strokeActive) {
+      const wasAdd = engine.strokeMode === 'add';
+      const strokeStyle = engine.strokeStyle;
+      engine.endStroke();
+      // Soft "settle" thud when you lift the brush after painting
+      if (wasAdd) sfx.place(strokeStyle, 0.4);
+    }
 
     if (state.dragTarget) {
+      if (state.tool === 'move') {
+        sfx.place(state.dragTarget.obj.styleKey, 0.5); // drop piece into place
+        canvas.style.cursor = 'grab';
+      } else {
+        state.selectedObjId = null;
+      }
       state.dragTarget = null;
-      if (state.tool === 'move') canvas.style.cursor = 'grab';
-      else state.selectedObjId = null;
     }
 
     if (state.wallDraft) {
+      sfx.place(state.wallDraft.obj.styleKey, 0.85);
       state.wallDraft = null;
       if (state.tool !== 'move') state.selectedObjId = null;
     }
@@ -524,6 +546,7 @@
   // ---------------------------------------------------------------------------
   window.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+    sfx.unlock();
 
     const key = e.key.toLowerCase();
 
@@ -609,16 +632,20 @@
   });
 
   document.getElementById('btn-undo').addEventListener('click', () => {
-    if (engine.undo()) requestRender();
+    sfx.unlock();
+    if (engine.undo()) { sfx.tick(); requestRender(); }
   });
   document.getElementById('btn-redo').addEventListener('click', () => {
-    if (engine.redo()) requestRender();
+    sfx.unlock();
+    if (engine.redo()) { sfx.tick(); requestRender(); }
   });
   document.getElementById('btn-ground-mesa').addEventListener('click', () => {
     engine.toggleGroundMesa(true);
     requestRender();
   });
   document.getElementById('btn-reset').addEventListener('click', () => {
+    sfx.unlock();
+    sfx.whoosh();
     state.selectedObjId = null;
     state.hoveredObjId = null;
     engine.clearAll(true);
@@ -632,6 +659,8 @@
     requestRender();
   });
   document.getElementById('btn-clear').addEventListener('click', () => {
+    sfx.unlock();
+    sfx.whoosh();
     state.selectedObjId = null;
     state.hoveredObjId = null;
     engine.clearAll(true);
@@ -753,6 +782,36 @@
     zoomAt(1 / 1.2, state.viewW * 0.5, state.viewH * 0.5);
   });
   document.getElementById('btn-zoom-reset').addEventListener('click', resetCamera);
+
+  // Sound controls (mute toggle in top bar + volume slider in Settings)
+  const btnSound = document.getElementById('btn-sound');
+  const sliderVolume = document.getElementById('slider-volume');
+  const ICON_ON =
+    '<path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a9 9 0 0 1 0 14"/>';
+  const ICON_OFF =
+    '<path d="M11 5 6 9H2v6h4l5 4V5z"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/>';
+
+  function updateSoundUI() {
+    btnSound.querySelector('svg').innerHTML = sfx.enabled ? ICON_ON : ICON_OFF;
+    btnSound.classList.toggle('active', sfx.enabled);
+    btnSound.title = sfx.enabled ? 'Sound effects on (click to mute)' : 'Sound effects muted (click to unmute)';
+    sliderVolume.value = Math.round(sfx.volume * 100);
+    document.getElementById('val-volume').textContent = `${Math.round(sfx.volume * 100)}%`;
+  }
+
+  btnSound.addEventListener('click', () => {
+    sfx.unlock();
+    sfx.setEnabled(!sfx.enabled);
+    updateSoundUI();
+    if (sfx.enabled) sfx.place(engine.params.activeStyle, 0.8); // preview current material
+  });
+  sliderVolume.addEventListener('input', (e) => {
+    sfx.unlock();
+    sfx.setVolume(Number(e.target.value) / 100);
+    updateSoundUI();
+  });
+  sliderVolume.addEventListener('change', () => sfx.place(engine.params.activeStyle, 0.8));
+  updateSoundUI();
 
   window.addEventListener('resize', resizeCanvas);
 
