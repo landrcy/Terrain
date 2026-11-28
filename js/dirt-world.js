@@ -109,10 +109,11 @@
     return { ySquash, wallFactor };
   }
 
-  function sampleDirtHeight(wx, wy) {
+  function sampleDirtHeight(wx, wy, heatVal) {
     const g = state.noise;
     const w = state.warpNoise;
     const b = state.biomeNoise;
+    const heat = heatVal !== undefined ? heatVal : sampleHeat(wx, wy);
 
     const warpX = w.sample(wx * 0.00105 + 13.4, wy * 0.00105 - 7.9) * 190;
     const warpY = w.sample(wx * 0.00105 - 29.1, wy * 0.00105 + 41.6) * 190;
@@ -127,7 +128,31 @@
     // Bigger, grander mountain ridges pushing dense cores up through Basalt -> Spiky Basalt -> Snow!
     const ridge = (1.0 - Math.abs(g.sample(px * 0.0015 + 88.2, py * 0.0015 - 64.5))) * 0.72 * mountainMask;
 
-    return continent * 0.44 + n1 + n2 + n3 + ridge;
+    let h = continent * 0.44 + n1 + n2 + n3 + ridge;
+
+    // Distinct Desert (+3..+5) terrain shape: sweeping elongated wind-carved sand dunes & wide flat basins
+    const tDesert = smoothstep(2.2, 3.1, heat);
+    if (tDesert > 0.001) {
+      // Anisotropic stretched dune waves (long sweeping ridges instead of round grass hills)
+      const duneWave = g.sample(px * 0.00055 + py * 0.00145, py * 0.00045 - px * 0.00095);
+      const duneCrest = (1.0 - Math.abs(duneWave)) * 0.34 - 0.17;
+      const desertH = continent * 0.38 + n1 * 0.55 + duneCrest - 0.14 + ridge * 0.72;
+      h = h + (desertH - h) * tDesert;
+    }
+
+    // Distinct Mesa (+2) terrain shape: flat-topped canyon plateaus & sharper terrace drops
+    const tMesa = smoothstep(1.25, 1.85, heat) * (1.0 - smoothstep(2.25, 2.85, heat));
+    if (tMesa > 0.001 && h < 0.24) {
+      // Soft plateau terracing pushes mid-slopes into bold flat-topped mesa steps
+      const stepScale = 5.2;
+      const s = h * stepScale;
+      const floored = Math.floor(s);
+      const frac = s - floored;
+      const terraced = (floored + smoothstep(0.18, 0.82, frac)) / stepScale;
+      h = h + (terraced - h) * (tMesa * 0.72);
+    }
+
+    return h;
   }
 
   /** Clean, bold, angular rocky/spiky facets (lower frequency so edges are sculptural, not messy static!) */
@@ -339,11 +364,11 @@
 
   /** Smoothly blended cliff wall/lip/outline colors for heat-driven ground biomes */
   function getHeatWallColors(heat, tierLevel) {
-    // Base palettes [wall, lip, out] for Dark Forest (-2..), Grass (-1..+1), Mesa (+2), Desert (+3..+5)
-    const darkForest = [[42, 62, 34],   [64, 92, 50],   [20, 32, 16]];
-    const grass      = [[82, 108, 48],  [114, 148, 68], [38, 52, 22]];
-    const mesa       = [[156, 88, 56],  [192, 114, 76], [78, 40, 24]];
-    const desert     = [[186, 128, 86], [216, 158, 112],[96, 62, 38]];
+    // Distinct palettes [wall, lip, out]: Dark Forest (-2..), Grass (-1..+1), Mesa (+2), Desert (+3..+5)
+    const darkForest = [[38, 58, 32],   [60, 88, 48],   [18, 28, 15]];
+    const grass      = [[80, 108, 46],  [114, 150, 66], [36, 52, 20]];
+    const mesa       = [[154, 72, 44],  [202, 108, 68], [76, 32, 18]];
+    const desert     = [[194, 134, 86], [228, 168, 114],[104, 66, 38]];
 
     const tGrass  = smoothstep(-1.75, -1.25, heat);
     const tMesa   = smoothstep(1.25, 1.75, heat);
@@ -394,42 +419,47 @@
           const n1 = tn.sample(wx * 0.0095, wy * 0.0095);
           const n2 = tn.sample(wx * 0.028 + 19.3, wy * 0.028 - 31.7) * 0.45;
           const n3 = tn.sample(wx * 0.095 - 7.1, wy * 0.095 + 14.2);
-          // Soft wind-blown sand ripples for Desert
-          const ripple = Math.sin(wx * 0.045 + wy * 0.022 + n1 * 2.6) * 0.5;
+          // Crisp wind-blown sand ripples for Desert
+          const ripple = Math.sin(wx * 0.055 + wy * 0.020 + n1 * 2.4) * 0.65
+                       + Math.sin(wx * 0.11 + wy * 0.04 + n2 * 1.8) * 0.25;
+          // Horizontal terracotta sedimentary strata bands for Mesa
+          const strata = Math.sin(wy * 0.052 + n1 * 3.1) * 0.7 + Math.sin(wy * 0.12 - n2 * 2.0) * 0.3;
 
           const tGrass  = smoothstep(-1.75, -1.25, heat);
           const tMesa   = smoothstep(1.25, 1.75, heat);
           const tDesert = smoothstep(2.25, 2.75, heat);
+          const tMesaOnly = tMesa * (1.0 - tDesert);
           const tCold   = smoothstep(-2.4, -3.6, heat);
 
           // Dark Forest (-2) -> cool pine tint (-3..-5)
-          let r = 56 - tCold * 8;
-          let gv = 94 - tCold * 4;
-          let b = 50 + tCold * 12;
+          let r = 52 - tCold * 8;
+          let gv = 90 - tCold * 4;
+          let b = 46 + tCold * 12;
 
-          // -> Grass (-1..+1)
+          // -> Grass (-1..+1): vibrant sunlit meadow green
           r  += (112 - r)  * tGrass;
-          gv += (164 - gv) * tGrass;
-          b  += (72  - b)  * tGrass;
+          gv += (166 - gv) * tGrass;
+          b  += (68  - b)  * tGrass;
 
-          // -> Mesa (+2): warm reddish terracotta
+          // -> Mesa (+2): bold red-ochre terracotta canyon rock
           r  += (198 - r)  * tMesa;
-          gv += (120 - gv) * tMesa;
-          b  += (80  - b)  * tMesa;
+          gv += (104 - gv) * tMesa;
+          b  += (64  - b)  * tMesa;
 
-          // -> Desert (+3..+5): warm sand with a tiny bit more red + sandy brightness
-          r  += (226 - r)  * tDesert;
-          gv += (168 - gv) * tDesert;
+          // -> Desert (+3..+5): bright warm slightly-reddish sand
+          r  += (234 - r)  * tDesert;
+          gv += (174 - gv) * tDesert;
           b  += (118 - b)  * tDesert;
 
           const shade = n1 * 0.72 + n2 + shadeBias;
-          const sandRipple = ripple * 9 * tDesert;
-          const grain = n3 * (8 + 5 * tDesert);
+          const sandRipple = ripple * 13 * tDesert;
+          const mesaBand = strata * 16 * tMesaOnly;
+          const grain = n3 * (8 + 7 * tDesert + 4 * tMesaOnly);
 
           const o = row + px * 4;
-          data[o]     = Math.max(0, Math.min(255, (r  + shade * 20 + sandRipple + grain) | 0));
-          data[o + 1] = Math.max(0, Math.min(255, (gv + shade * 18 + sandRipple * 0.85 + grain * 0.9) | 0));
-          data[o + 2] = Math.max(0, Math.min(255, (b  + shade * 13 + sandRipple * 0.65 + grain * 0.75) | 0));
+          data[o]     = Math.max(0, Math.min(255, (r  + shade * 20 + sandRipple + mesaBand * 1.15 + grain) | 0));
+          data[o + 1] = Math.max(0, Math.min(255, (gv + shade * 18 + sandRipple * 0.84 + mesaBand * 0.65 + grain * 0.88) | 0));
+          data[o + 2] = Math.max(0, Math.min(255, (b  + shade * 13 + sandRipple * 0.60 + mesaBand * 0.42 + grain * 0.72) | 0));
           data[o + 3] = 255;
         }
       }
@@ -675,8 +705,8 @@
       const row = gy * gridW;
       for (let gx = 0; gx < gridW; gx++) {
         const wx = baseX + gx * CELL;
-        const v = sampleDirtHeight(wx, wy);
         const hv = sampleHeat(wx, wy);
+        const v = sampleDirtHeight(wx, wy, hv);
         scratchH[row + gx] = v;
         scratchHeat[row + gx] = hv;
         if (v > maxVal) maxVal = v;
