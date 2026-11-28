@@ -1973,16 +1973,16 @@
 
               const cv = cArr ? cArr[i] : 0;
               if (useRaisedHills) {
-                const hn = (hArr ? hArr[i] : 0) + cv * 0.42;
-                // 3 smoothly rising 3D positive clump / hill tiers inset inside the plateau
-                h1Arr[i] = smax(d + 7.5, (thresh1 - hn) * 44, 15);
-                h2Arr[i] = smax(d + 15.5, (thresh2 - hn) * 44, 13);
-                h3Arr[i] = smax(d + 23.5, (thresh3 - hn) * 44, 11);
+                // Grow brush (+cv) directly raises smooth 3D positive clumps (1, 2, 3 layers UP!)
+                const hn = (hArr ? hArr[i] : 0) + cv * 0.65;
+                h1Arr[i] = smax(d + 5.5, (thresh1 - hn) * 44, 14);
+                h2Arr[i] = smax(d + 12.5, (thresh2 - hn) * 44, 12);
+                h3Arr[i] = smax(d + 19.5, (thresh3 - hn) * 44, 10);
               }
               if (hasClumps) {
-                // 2-layer MAX negative clumps (indented recessed basins at cv <= -0.45 and cv <= -1.25!)
-                s1Arr[i] = smax(d + 7.5, (cv + 0.45) * 44, 14);
-                s2Arr[i] = smax(d + 15.5, (cv + 1.25) * 44, 12);
+                // Shrink brush (-cv) carves 3D negative clumps: Layer -1 at cv <= -0.35, Layer -2 at cv <= -1.15 (MAX 2 layers down!)
+                s1Arr[i] = smax(d + 5.5, (cv + 0.35) * 44, 12);
+                s2Arr[i] = smax(d + 12.5, (cv + 1.15) * 44, 10);
               }
             }
             if (useSmoothHills) hillsToRebuild.add(ck);

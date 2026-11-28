@@ -223,6 +223,8 @@
       (state.tool === 'brush' ||
         state.tool === 'eraser' ||
         state.tool === 'smooth' ||
+        state.tool === 'grow' ||
+        state.tool === 'shrink' ||
         state.tool === 'pillar' ||
         state.tool === 'wall');
 
@@ -349,7 +351,7 @@
 
     if (effectiveTool === 'grow' || effectiveTool === 'shrink') {
       engine.pushHistory();
-      engine.applyClumpBrush(world.x, world.y, state.brushSize * 1.45, effectiveTool === 'grow' ? 1 : -1, 0.42);
+      engine.applyClumpBrush(world.x, world.y, state.brushSize * 1.55, effectiveTool === 'grow' ? 1 : -1, 0.85);
       if (effectiveTool === 'grow') sfx.place(engine.params.activeStyle, 0.6);
       else sfx.carve(true);
       requestRender();
@@ -494,7 +496,7 @@
       requestRender();
     } else if (effectiveTool === 'grow' || effectiveTool === 'shrink') {
       if (state.lastWorld && Math.hypot(world.x - state.lastWorld.x, world.y - state.lastWorld.y) < 5) return;
-      engine.applyClumpBrush(world.x, world.y, state.brushSize * 1.45, effectiveTool === 'grow' ? 1 : -1, 0.30);
+      engine.applyClumpBrush(world.x, world.y, state.brushSize * 1.55, effectiveTool === 'grow' ? 1 : -1, 0.48);
       state.lastWorld = world;
       requestRender();
     }
@@ -643,6 +645,8 @@
       case 'p': setTool('pillar'); break;
       case 'e': setTool('eraser'); break;
       case 's': setTool('smooth'); break;
+      case 'g': setTool('grow'); break;
+      case 'k': setTool('shrink'); break;
       case 'h': setTool('pan'); break;
       case '[': setBrushSize(state.brushSize - 4); break;
       case ']': setBrushSize(state.brushSize + 4); break;
