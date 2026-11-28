@@ -341,7 +341,8 @@
     const effHeat = getEffectiveHeat(baseHeat, v);
     const waterLvl = getWaterLevel(baseHeat, moist);
     if (v < waterLvl) {
-      return { level: -4, name: 'Water', heat: effHeat, moist, isWater: true };
+      const isIce = baseHeat <= -2.1;
+      return { level: -4, name: isIce ? 'Frozen Lake' : 'Water', heat: effHeat, moist, isWater: true, isIce };
     }
     let level = -4;
     let name = getGroundBiomeName(baseHeat, moist);
@@ -879,6 +880,119 @@
     if (cur !== field) field.set(cur.subarray(0, W * H));
   }
 
+  function hexHash2D(q, r) {
+    let h = (q * 374761393 + r * 668265263 + state.seed * 1442695041) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+  }
+
+  /**
+   * World-space hexagonal ice plates over cold lakes & seas (heat <= -1.9).
+   * Floating broken hex floes near -2 heat, interlocking frozen hex sheet at -3..-5!
+   */
+  function drawFrozenLakeHexes(g, worldX, worldY) {
+    const R = 21;                     // World-space hex radius (~42px across)
+    const SQRT3 = 1.7320508;
+    const dx = R * SQRT3;             // Horizontal spacing between hex centers
+    const dy = R * 1.5;               // Vertical row spacing
+    const pad = R * 1.5;
+
+    const rowMin = Math.floor((worldY - pad) / dy);
+    const rowMax = Math.ceil((worldY + TILE_WORLD + pad) / dy);
+
+    g.save();
+    g.lineJoin = 'round';
+    for (let row = rowMin; row <= rowMax; row++) {
+      const hy = row * dy;
+      const rowOff = (row & 1) ? dx * 0.5 : 0;
+      const colMin = Math.floor((worldX - pad - rowOff) / dx);
+      const colMax = Math.ceil((worldX + TILE_WORLD + pad - rowOff) / dx);
+
+      for (let col = colMin; col <= colMax; col++) {
+        const hx = col * dx + rowOff;
+        const heat = sampleHeat(hx, hy);
+        if (heat > -1.9) continue;
+
+        const moist = sampleMoisture(hx, hy);
+        const elev = sampleDirtHeight(hx, hy, heat);
+        const waterLvl = getWaterLevel(heat, moist);
+        if (elev >= waterLvl - 0.008) continue;
+
+        // Smooth freeze density: sparse floating hex floes at -2.0, solid interlocking hex sheet at -3.5..-5
+        const coldness = Math.max(0, Math.min(1, (-1.9 - heat) / 1.5));
+        const rnd = hexHash2D(col, row);
+        // Subtle organic cluster bias so ice floes group naturally instead of static noise
+        const cluster = state.texNoise.sample(hx * 0.014, hy * 0.014) * 0.24;
+        if (rnd > coldness * 1.08 + cluster) continue;
+
+        const rnd2 = hexHash2D(col + 31, row - 17);
+        const scale = (0.78 + coldness * 0.17) * (0.93 + rnd2 * 0.09);
+        const r = R * scale;
+        const thick = 2.6 + coldness * 1.8;
+
+        // Compute 6 pointy-top hexagon vertices
+        const vx = new Float32Array(6);
+        const vy = new Float32Array(6);
+        for (let i = 0; i < 6; i++) {
+          const ang = (Math.PI / 3) * i - Math.PI / 6;
+          vx[i] = hx + Math.cos(ang) * r;
+          vy[i] = hy + Math.sin(ang) * r;
+        }
+
+        // 1. Submerged 3D ice slab thickness rim (shifted down)
+        g.beginPath();
+        g.moveTo(vx[0], vy[0] + thick);
+        for (let i = 1; i < 6; i++) g.lineTo(vx[i], vy[i] + thick);
+        g.closePath();
+        g.fillStyle = 'rgba(64, 146, 186, 0.72)';
+        g.fill();
+
+        // 2. Frosted translucent top ice face (subtle per-hex facet shade, water blobs glow slightly beneath!)
+        const facet = (rnd2 - 0.5) * 18;
+        const ir = Math.min(255, (208 + coldness * 28 + facet) | 0);
+        const ig = Math.min(255, (238 + coldness * 14 + facet * 0.7) | 0);
+        const ib = Math.min(255, (252 + facet * 0.3) | 0);
+        const alpha = (0.72 + coldness * 0.16).toFixed(2);
+
+        g.beginPath();
+        g.moveTo(vx[0], vy[0]);
+        for (let i = 1; i < 6; i++) g.lineTo(vx[i], vy[i]);
+        g.closePath();
+        g.fillStyle = `rgba(${ir},${ig},${ib},${alpha})`;
+        g.fill();
+
+        // 3. Subtle diagonal frost specular glint across top-left of the hexagon
+        g.beginPath();
+        g.moveTo(hx - r * 0.42, hy - r * 0.18);
+        g.lineTo(hx + r * 0.12, hy - r * 0.54);
+        g.lineTo(hx + r * 0.30, hy - r * 0.36);
+        g.lineTo(hx - r * 0.24, hy + r * 0.02);
+        g.closePath();
+        g.fillStyle = 'rgba(255, 255, 255, 0.32)';
+        g.fill();
+
+        // 4. Top-left sunlit bevel highlight edge (vertices 3 -> 4 -> 5)
+        g.beginPath();
+        g.moveTo(vx[3], vy[3]);
+        g.lineTo(vx[4], vy[4]);
+        g.lineTo(vx[5], vy[5]);
+        g.strokeStyle = 'rgba(255, 255, 255, 0.78)';
+        g.lineWidth = 1.4;
+        g.stroke();
+
+        // 5. Crisp icy-blue hexagonal outline
+        g.beginPath();
+        g.moveTo(vx[0], vy[0]);
+        for (let i = 1; i < 6; i++) g.lineTo(vx[i], vy[i]);
+        g.closePath();
+        g.strokeStyle = 'rgba(66, 132, 172, 0.62)';
+        g.lineWidth = 1.1;
+        g.stroke();
+      }
+    }
+    g.restore();
+  }
+
   /** O(1) lookup of Voronoi cell-center height (so basalt/stone cliffs finish whole polygonal blocks!) */
   function sampleVoronoiCellHeight(lookup, wx, wy) {
     const sz = lookup.size;
@@ -956,6 +1070,11 @@
     g.translate(-worldX, -worldY);
     // Base -4 floor (fills low basins with translucent water so animated ocean waves shine through!)
     drawSeamlessNoiseSurface(g, 'ground', worldX, worldY, 0, -0.10, gridInfoBase);
+
+    // Frozen Lake Hexagonal Ice Plates (forms over cold water where heat <= -1.9, seamless across chunks!)
+    if (gridInfoBase.foundWater && minEffHeat <= -1.8) {
+      drawFrozenLakeHexes(g, worldX, worldY);
+    }
 
     // Lazily sample Stone / Basalt Voronoi cell-center fields ONLY if this chunk reaches mountains!
     const needStone = maxVal > 0.14;
@@ -1750,7 +1869,7 @@
       const sign = info.level > 0 ? '+' : '';
       const hSign = info.heat >= 0 ? '+' : '';
       const mPct = Math.round(info.moist * 100);
-      elCoords.textContent = `X ${wx} · Y ${wy} · ${info.isWater ? 'Water' : `${sign}${info.level} ${info.name}`} · Heat ${hSign}${info.heat.toFixed(1)} · Moist ${mPct}%`;
+      elCoords.textContent = `X ${wx} · Y ${wy} · ${info.isWater ? info.name : `${sign}${info.level} ${info.name}`} · Heat ${hSign}${info.heat.toFixed(1)} · Moist ${mPct}%`;
     }
 
     requestAnimationFrame(loop);
@@ -1920,6 +2039,10 @@
     }
 
     if (v < waterLvl) {
+      // Frozen lakes sit right above the water plane in 3D so the 2D hex ice texture shines crisply!
+      if (baseHeat <= -2.1) {
+        return { y: 4.3, level: -4, wallR: 0.42, wallG: 0.72, wallB: 0.86 };
+      }
       const depth = Math.min(1, (waterLvl - v) / 0.25);
       return { y: 3.0 - depth * 18, level: -4, wallR: 0.42, wallG: 0.46, wallB: 0.38 };
     }
