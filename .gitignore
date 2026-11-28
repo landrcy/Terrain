@@ -1,1 +1,4 @@
 cpp/*.exe
+
+rust-wasm/target/
+rust-native/target/

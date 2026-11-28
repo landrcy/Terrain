@@ -22,6 +22,14 @@
       height: 100%;
       cursor: crosshair;
     }
+    #gl-units {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 2;
+    }
     canvas.panning { cursor: grabbing; }
 
     /* Floating Top Toolbar Pill */
@@ -271,6 +279,7 @@
 
   <div class="banner" id="banner">BLUE WINS!</div>
   <canvas id="stage"></canvas>
+  <canvas id="gl-units"></canvas>
   <div class="hint" id="hint">Left side = Blue • Right side = Red • Right-click: Delete • Space: Fight / Reset • Middle-drag: Pan</div>
 
   <script src="js/noise.js"></script>
@@ -280,6 +289,8 @@
     (() => {
       const canvas = document.getElementById('stage');
       const ctx = canvas.getContext('2d');
+      const glCanvas = document.getElementById('gl-units');
+      const gl = glCanvas.getContext('webgl2', { alpha: true, antialias: true, premultipliedAlpha: true });
       const hint = document.getElementById('hint');
       const scoreBlueEl = document.getElementById('score-blue');
       const scoreRedEl = document.getElementById('score-red');
@@ -404,6 +415,9 @@
         canvas.width = Math.round(W * DPR);
         canvas.height = Math.round(H * DPR);
         ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+        glCanvas.width = canvas.width;
+        glCanvas.height = canvas.height;
+        if (gl) gl.viewport(0, 0, glCanvas.width, glCanvas.height);
         if (prevW === 0) {
           camera.x = W * 0.5;
           camera.y = H * 0.5;
@@ -624,6 +638,30 @@
           }
         }
       }
+
+      // -----------------------------------------------------------------------
+      // 2b. Rust -> WebAssembly Zero-GC Separation Physics Accelerator (sfx/sim_wasm.wasm)
+      // -----------------------------------------------------------------------
+      let wasmSim = null;
+      (async () => {
+        try {
+          const res = await fetch('sfx/sim_wasm.wasm');
+          if (!res.ok) return;
+          const bytes = await res.arrayBuffer();
+          const { instance } = await WebAssembly.instantiate(bytes, {});
+          const exp = instance.exports;
+          const mem = exp.memory.buffer;
+          wasmSim = {
+            solve: exp.solve_separation,
+            posX: new Float32Array(mem, exp.get_pos_x_ptr(), 16384),
+            posY: new Float32Array(mem, exp.get_pos_y_ptr(), 16384),
+            rad:  new Float32Array(mem, exp.get_rad_ptr(), 16384),
+          };
+          console.log('[Rust WASM] Zero-GC separation solver active!');
+        } catch (e) {
+          console.warn('[Rust WASM] Fallback to JS separation:', e);
+        }
+      })();
 
       // -----------------------------------------------------------------------
       // 3. Offscreen Unit Sprite Cache (1 drawImage blit instead of 25 vector paths per guy!)
@@ -1013,6 +1051,193 @@
         spriteCache.set(key, c);
         return c;
       }
+
+      // -----------------------------------------------------------------------
+      // 4. WebGL2 Hardware-Instanced Sprite Renderer (1 single GPU draw call for 10,000+ units!)
+      // -----------------------------------------------------------------------
+      const GLInstanced = (() => {
+        if (!gl) return null;
+
+        const ATLAS_COLS = 8;
+        const ATLAS_ROWS = 8;
+        const TILE_PX = 256;
+        const ATLAS_SIZE = ATLAS_COLS * TILE_PX; // 2048x2048
+        const atlasCanvas = document.createElement('canvas');
+        atlasCanvas.width = ATLAS_SIZE;
+        atlasCanvas.height = ATLAS_SIZE;
+        const atlasCtx = atlasCanvas.getContext('2d');
+        const tileMap = new Map();
+        let nextTile = 0;
+        let atlasDirty = false;
+
+        const tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, ATLAS_SIZE, ATLAS_SIZE, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+
+        const vsSrc = `#version 300 es
+        precision highp float;
+        layout(location = 0) in vec2 aQuad;
+        layout(location = 1) in vec4 aPosScale;   // x, y, sx, sy
+        layout(location = 2) in vec4 aRotUv;      // rot, u0, v0, uvStep
+        uniform vec2 uViewport;
+        uniform vec2 uCamPos;
+        uniform vec2 uCamScale;
+        out vec2 vUv;
+        void main() {
+          vec2 local = (aQuad - vec2(${(SPRITE_OX / SPRITE_W).toFixed(4)}, ${(SPRITE_OY / SPRITE_H).toFixed(4)})) * vec2(${SPRITE_W.toFixed(1)}, ${SPRITE_H.toFixed(1)});
+          local *= aPosScale.zw;
+          float c = cos(aRotUv.x), s = sin(aRotUv.x);
+          vec2 rotLocal = vec2(local.x * c - local.y * s, local.x * s + local.y * c);
+          vec2 world = aPosScale.xy + rotLocal;
+          vec2 screen = world * uCamScale + uCamPos;
+          vec2 clip = (screen / uViewport) * 2.0 - 1.0;
+          clip.y = -clip.y;
+          gl_Position = vec4(clip, 0.0, 1.0);
+          vUv = vec2(aRotUv.y, aRotUv.z) + aQuad * aRotUv.w;
+        }`;
+
+        const fsSrc = `#version 300 es
+        precision mediump float;
+        uniform sampler2D uAtlas;
+        in vec2 vUv;
+        out vec4 outColor;
+        void main() {
+          vec4 c = texture(uAtlas, vUv);
+          if (c.a < 0.02) discard;
+          outColor = c;
+        }`;
+
+        function compile(type, src) {
+          const sh = gl.createShader(type);
+          gl.shaderSource(sh, src);
+          gl.compileShader(sh);
+          return sh;
+        }
+        const prog = gl.createProgram();
+        gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
+        gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+        gl.linkProgram(prog);
+
+        const uViewport = gl.getUniformLocation(prog, 'uViewport');
+        const uCamPos = gl.getUniformLocation(prog, 'uCamPos');
+        const uCamScale = gl.getUniformLocation(prog, 'uCamScale');
+
+        const vao = gl.createVertexArray();
+        gl.bindVertexArray(vao);
+
+        const quadBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0,0, 1,0, 0,1, 0,1, 1,0, 1,1]), gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+        const MAX_INST = 16384;
+        const instData = new Float32Array(MAX_INST * 8);
+        const instBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, instData.byteLength, gl.DYNAMIC_DRAW);
+
+        gl.enableVertexAttribArray(1);
+        gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 32, 0);
+        gl.vertexAttribDivisor(1, 1);
+
+        gl.enableVertexAttribArray(2);
+        gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 32, 16);
+        gl.vertexAttribDivisor(2, 1);
+
+        gl.bindVertexArray(null);
+
+        function getTileUV(team, unitType, isFlash, rpgLoaded) {
+          const key = `${team}|${unitType}|${isFlash ? 1 : 0}|${unitType === 'rpg' ? (rpgLoaded ? 1 : 0) : 0}`;
+          let uv = tileMap.get(key);
+          if (uv) return uv;
+          const idx = nextTile++;
+          if (idx >= ATLAS_COLS * ATLAS_ROWS) return tileMap.values().next().value;
+          const col = idx % ATLAS_COLS;
+          const row = (idx - col) / ATLAS_COLS;
+          const sp = getUnitSprite(team, unitType, isFlash, rpgLoaded, true);
+          atlasCtx.clearRect(col * TILE_PX, row * TILE_PX, TILE_PX, TILE_PX);
+          atlasCtx.drawImage(sp, col * TILE_PX, row * TILE_PX, TILE_PX, TILE_PX);
+          atlasDirty = true;
+          uv = [col / ATLAS_COLS, row / ATLAS_ROWS, 1 / ATLAS_COLS];
+          tileMap.set(key, uv);
+          return uv;
+        }
+
+        function clear() {
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+        }
+
+        function renderGuys(list, renderCam, ySquash, visMinX, visMaxX, visMinY, visMaxY) {
+          let count = 0;
+          for (let i = 0; i < list.length && count < MAX_INST; i++) {
+            const g = list[i];
+            if (g.x < visMinX || g.x > visMaxX || g.y < visMinY || g.y > visMaxY) continue;
+
+            const leapArc = g.leapActive ? 4 * g.leapT * (1 - g.leapT) : 0;
+            const arc = g.moving ? 4 * g.hopPhase * (1 - g.hopPhase) : 0;
+            const airY = g.leapActive ? (46 * leapArc) : (g.hopHeight * arc);
+            const sway = g.leapActive ? 0 : (arc * 6.5 * g.hopSide);
+            const tilt = g.leapActive
+              ? (0.45 * leapArc * (g.facing >= 0 ? 1 : -1))
+              : (arc * 0.22 * g.hopSide);
+            const lungeArc = g.lungeT > 0 ? Math.sin(g.lungeT * Math.PI) : 0;
+
+            let sx = 1, sy = 1;
+            if (g.moving) {
+              const t = g.hopPhase;
+              if (t < 0.16) { const p = 1 - t / 0.16; sx = 1 + 0.16 * p; sy = 1 - 0.14 * p; }
+              else if (t > 0.84) { const p = (t - 0.84) / 0.16; sx = 1 + 0.15 * p; sy = 1 - 0.13 * p; }
+              else { sx = 0.90; sy = 1.12; }
+            } else {
+              sx = 1 + g.landSquash * 0.18;
+              sy = 1 - g.landSquash * 0.15;
+            }
+
+            const uv = getTileUV(g.team, g.unitType, g.hitFlash > 0, g.attackCooldown < 1.0);
+            const off = count * 8;
+            instData[off]     = g.x + sway + g.lungeDx * lungeArc * 11;
+            instData[off + 1] = g.y - airY + g.lungeDy * lungeArc * 8;
+            instData[off + 2] = sx * g.scale * g.facingBlend;
+            instData[off + 3] = sy * g.scale;
+            instData[off + 4] = tilt + lungeArc * 0.25 * (g.lungeDx >= 0 ? 1 : -1);
+            instData[off + 5] = uv[0];
+            instData[off + 6] = uv[1];
+            instData[off + 7] = uv[2];
+            count++;
+          }
+
+          clear();
+          if (count === 0) return;
+
+          if (atlasDirty) {
+            gl.bindTexture(gl.TEXTURE_2D, tex);
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, atlasCanvas);
+            atlasDirty = false;
+          }
+
+          gl.enable(gl.BLEND);
+          gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+          gl.useProgram(prog);
+          gl.uniform2f(uViewport, W, H);
+          gl.uniform2f(uCamPos, renderCam.x, renderCam.y);
+          gl.uniform2f(uCamScale, renderCam.zoom, renderCam.zoom * ySquash);
+
+          gl.bindVertexArray(vao);
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, instData.subarray(0, count * 8));
+          gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
+          gl.bindVertexArray(null);
+        }
+
+        return { clear, renderGuys };
+      })();
 
       // -----------------------------------------------------------------------
       // Basalt Wall Visual SDF Sampling & Collision Push-Out
@@ -1789,8 +2014,8 @@
             const kbMult = target.unitType === 'giant' ? 0.22 : 1.0;
             target.hp -= (44 + Math.random() * 14) * falloff;
             target.hitFlash = 1.0;
-            target.vx += ux * 360 * falloff * kbMult;
-            target.vy += uy * 260 * falloff * kbMult;
+            target.vx += ux * 540 * falloff * kbMult;
+            target.vy += uy * 400 * falloff * kbMult;
             if (target.hp <= 0) {
               deadSet.add(target);
               spawnPuffs(target.x, target.y - 14, target.unitType === 'giant' ? 14 : 7, target.team);
@@ -1899,8 +2124,8 @@
             const kbMult = target.unitType === 'giant' ? 0.2 : 1.0;
             target.hp -= (64 + Math.random() * 16) * falloff;
             target.hitFlash = 1.0;
-            target.vx += ux * 310 * falloff * kbMult;
-            target.vy += uy * 230 * falloff * kbMult;
+            target.vx += ux * 480 * falloff * kbMult;
+            target.vy += uy * 360 * falloff * kbMult;
             if (target.hp <= 0) {
               deadSet.add(target);
               spawnPuffs(target.x, target.y - 14, target.unitType === 'giant' ? 14 : 7, target.team);
@@ -2656,7 +2881,7 @@
                       : (20 + Math.random() * 10);
                     nearest.hp -= dmg;
                     nearest.hitFlash = 1.0;
-                    const kb = (isShield ? 210 : isZombie ? 90 : isHobbit ? 75 : 155) * (nearest.unitType === 'giant' ? 0.12 : 1.0);
+                    const kb = (isShield ? 360 : isZombie ? 165 : isHobbit ? 140 : 260) * (nearest.unitType === 'giant' ? 0.14 : 1.0);
                     nearest.vx += ux * kb;
                     nearest.vy += uy * (kb * 0.78);
                     SFX.hit(isShield);
@@ -2942,43 +3167,54 @@
           updateScores();
         }
 
-        // Firm O(N) Spatial-Hash Unit-to-Unit Collision (prevents 300 guys stacking in the same spot!)
+        // Firm O(N) Unit-to-Unit Collision — powered by Rust WASM when loaded (zero GC!), JS fallback otherwise!
         frameCounter++;
-        const sepPasses = guys.length <= 900 ? 2 : 1;
-        for (let pass = 0; pass < sepPasses; pass++) {
-          for (let i = 0; i < guys.length; i++) {
-            const a = guys[i];
-            const radA = a.unitType === 'giant' ? 38 : a.unitType === 'hobbit' ? 10 : 12;
-            let checks = 0;
-            forEachGuyInRadius(a.x, a.y, radA + 16, (b) => {
-              if (b.id <= a.id) return;
-              const radB = b.unitType === 'giant' ? 38 : b.unitType === 'hobbit' ? 10 : 12;
-              const minD = radA + radB;
-              let dx = b.x - a.x;
-              let dy = (b.y - a.y) * 1.3;
-              let d = Math.hypot(dx, dy);
-              if (d < minD) {
-                let ux, uy;
-                if (d > 0.001) {
-                  ux = dx / d;
-                  uy = dy / d;
-                } else {
-                  const ang = (a.id * 1.618 + b.id) % (Math.PI * 2);
-                  ux = Math.cos(ang);
-                  uy = Math.sin(ang);
+        const sepPasses = guys.length <= 1400 ? 2 : 1;
+        if (wasmSim && guys.length > 1) {
+          const n = Math.min(guys.length, 16384);
+          const wx = wasmSim.posX, wy = wasmSim.posY, wr = wasmSim.rad;
+          for (let i = 0; i < n; i++) {
+            const g = guys[i];
+            wx[i] = g.x;
+            wy[i] = g.y;
+            wr[i] = g.unitType === 'giant' ? 38 : g.unitType === 'hobbit' ? 10 : 12;
+          }
+          wasmSim.solve(n, sepPasses);
+          for (let i = 0; i < n; i++) {
+            const g = guys[i];
+            g.x = wx[i];
+            g.y = wy[i];
+            pushOutOfBasalt(g, GUY_WALL_RADIUS);
+          }
+        } else {
+          for (let pass = 0; pass < sepPasses; pass++) {
+            for (let i = 0; i < guys.length; i++) {
+              const a = guys[i];
+              const radA = a.unitType === 'giant' ? 38 : a.unitType === 'hobbit' ? 10 : 12;
+              let checks = 0;
+              forEachGuyInRadius(a.x, a.y, radA + 16, (b) => {
+                if (b.id <= a.id) return;
+                const radB = b.unitType === 'giant' ? 38 : b.unitType === 'hobbit' ? 10 : 12;
+                const minD = radA + radB;
+                let dx = b.x - a.x;
+                let dy = (b.y - a.y) * 1.3;
+                let d = Math.hypot(dx, dy);
+                if (d < minD) {
+                  let ux, uy;
+                  if (d > 0.001) { ux = dx / d; uy = dy / d; }
+                  else { const ang = (a.id * 1.618 + b.id) % (Math.PI * 2); ux = Math.cos(ang); uy = Math.sin(ang); }
+                  const overlap = (minD - d) * 0.56;
+                  const wA = a.unitType === 'giant' && b.unitType !== 'giant' ? 0.15 : 0.5;
+                  const wB = 1 - wA;
+                  a.x -= ux * overlap * (wA * 2);
+                  a.y -= (uy * overlap * (wA * 2)) / 1.3;
+                  b.x += ux * overlap * (wB * 2);
+                  b.y += (uy * overlap * (wB * 2)) / 1.3;
                 }
-                const overlap = (minD - d) * 0.48;
-                // Giants are heavy — small guys get pushed out more than the Giant!
-                const wA = a.unitType === 'giant' && b.unitType !== 'giant' ? 0.15 : 0.5;
-                const wB = 1 - wA;
-                a.x -= ux * overlap * (wA * 2);
-                a.y -= (uy * overlap * (wA * 2)) / 1.3;
-                b.x += ux * overlap * (wB * 2);
-                b.y += (uy * overlap * (wB * 2)) / 1.3;
-              }
-              if (++checks >= 14) return true;
-            });
-            if (pass === sepPasses - 1) pushOutOfBasalt(a, GUY_WALL_RADIUS);
+                if (++checks >= 16) return true;
+              });
+              if (pass === sepPasses - 1) pushOutOfBasalt(a, GUY_WALL_RADIUS);
+            }
           }
         }
 
@@ -3084,20 +3320,25 @@
           ctx.fill();
         }
 
-        // Frustum-culled Y-sorted rendering + mega-crowd LOD (>550 units = 1 drawImage per guy!)
-        const megaCrowd = guys.length > 550;
+        // Frustum-culled Y-sorted rendering: uses WebGL2 Hardware Instancing (>200 units = 1 GPU draw call!)
+        const useWebGL2 = Boolean(GLInstanced && guys.length > 200);
         const visMinX = (-renderCam.x) / renderCam.zoom - 90;
         const visMaxX = (W - renderCam.x) / renderCam.zoom + 90;
         const visMinY = (-renderCam.y) / (renderCam.zoom * ySquash) - 120;
         const visMaxY = (H - renderCam.y) / (renderCam.zoom * ySquash) + 220;
 
-        if (!megaCrowd || (frameCounter & 1) === 0) {
+        if (!useWebGL2 || (frameCounter & 1) === 0) {
           guys.sort((a, b) => a.y - b.y);
         }
-        for (let i = 0; i < guys.length; i++) {
-          const g = guys[i];
-          if (g.x < visMinX || g.x > visMaxX || g.y < visMinY || g.y > visMaxY) continue;
-          drawGuy(g, megaCrowd);
+        if (useWebGL2) {
+          GLInstanced.renderGuys(guys, renderCam, ySquash, visMinX, visMaxX, visMinY, visMaxY);
+        } else {
+          if (GLInstanced) GLInstanced.clear();
+          for (let i = 0; i < guys.length; i++) {
+            const g = guys[i];
+            if (g.x < visMinX || g.x > visMaxX || g.y < visMinY || g.y > visMaxY) continue;
+            drawGuy(g, false);
+          }
         }
 
         // Super simple arcing team-colored lines — stretches dynamically when moving faster!

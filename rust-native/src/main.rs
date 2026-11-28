@@ -1,0 +1,1211 @@
+use macroquad::prelude::*;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Team {
+    Blue = 0,
+    Red = 1,
+    Zombie = 2,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UnitType {
+    Melee = 0,
+    Archer = 1,
+    Shield = 2,
+    Gun = 3,
+    Giant = 4,
+    Rpg = 5,
+    Hobbit = 6,
+    Zombie = 7,
+    Sniper = 8,
+}
+
+impl UnitType {
+    fn label(self) -> &'static str {
+        match self {
+            UnitType::Melee => "1:Fighter",
+            UnitType::Archer => "2:Bow",
+            UnitType::Shield => "3:Shield",
+            UnitType::Gun => "4:Gun",
+            UnitType::Giant => "5:Giant",
+            UnitType::Rpg => "6:RPG",
+            UnitType::Hobbit => "7:Hobbit",
+            UnitType::Zombie => "8:Zombie",
+            UnitType::Sniper => "9:Sniper",
+        }
+    }
+    fn all() -> [UnitType; 9] {
+        [
+            UnitType::Melee,
+            UnitType::Archer,
+            UnitType::Shield,
+            UnitType::Gun,
+            UnitType::Giant,
+            UnitType::Rpg,
+            UnitType::Hobbit,
+            UnitType::Zombie,
+            UnitType::Sniper,
+        ]
+    }
+}
+
+fn team_color(t: Team) -> Color {
+    match t {
+        Team::Blue => Color::from_rgba(59, 130, 246, 255),
+        Team::Red => Color::from_rgba(239, 68, 68, 255),
+        Team::Zombie => Color::from_rgba(34, 197, 94, 255),
+    }
+}
+
+fn team_dark(t: Team) -> Color {
+    match t {
+        Team::Blue => Color::from_rgba(29, 78, 216, 255),
+        Team::Red => Color::from_rgba(153, 27, 27, 255),
+        Team::Zombie => Color::from_rgba(21, 128, 61, 255),
+    }
+}
+
+struct Guy {
+    id: u32,
+    team: Team,
+    ut: UnitType,
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    move_vx: f32,
+    move_vy: f32,
+    scale: f32,
+    speed: f32,
+    facing: f32,
+    hp: f32,
+    max_hp: f32,
+    attack_cd: f32,
+    hop_phase: f32,
+    hop_freq: f32,
+    hop_side: f32,
+    hop_height: f32,
+    moving: bool,
+    hit_flash: f32,
+    muzzle_flash: f32,
+    lunge_t: f32,
+    lunge_dx: f32,
+    lunge_dy: f32,
+    leap_active: bool,
+    leap_t: f32,
+    leap_dur: f32,
+    leap_vx: f32,
+    leap_vy: f32,
+    leap_cd: f32,
+    target_idx: Option<usize>,
+    retarget_t: f32,
+    alive: bool,
+}
+
+struct SavedGuy {
+    x: f32,
+    y: f32,
+    team: Team,
+    ut: UnitType,
+}
+
+struct Arrow {
+    team: Team,
+    col: Color,
+    x: f32,
+    y: f32,
+    z: f32,
+    vx: f32,
+    vy: f32,
+    vz: f32,
+    grav: f32,
+}
+
+struct StuckArrow {
+    x: f32,
+    y: f32,
+    ang: f32,
+    col: Color,
+}
+
+struct Bullet {
+    team: Team,
+    is_sniper: bool,
+    rem_dmg: f32,
+    hit_ids: Vec<u32>,
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    life: f32,
+}
+
+struct Rocket {
+    team: Team,
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    life: f32,
+}
+
+struct PaintDrop {
+    x: f32,
+    y: f32,
+    z: f32,
+    vx: f32,
+    vy: f32,
+    vz: f32,
+    r: f32,
+    col: Color,
+}
+
+struct PaintSplat {
+    x: f32,
+    y: f32,
+    r: f32,
+    col: Color,
+}
+
+struct Shockwave {
+    x: f32,
+    y: f32,
+    max_r: f32,
+    t: f32,
+    dur: f32,
+    col: Color,
+}
+
+struct Puff {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    r: f32,
+    col: Color,
+    t: f32,
+    dur: f32,
+}
+
+// Fast open-addressed linked-list spatial hash grid (zero per-frame heap allocations!)
+const GRID_BUCKETS: usize = 16384;
+const GRID_MASK: usize = GRID_BUCKETS - 1;
+const CELL_SIZE: f32 = 38.0;
+
+struct SpatialGrid {
+    head: Vec<i32>,
+    next: Vec<i32>,
+}
+
+impl SpatialGrid {
+    fn new() -> Self {
+        Self {
+            head: vec![-1; GRID_BUCKETS],
+            next: Vec::with_capacity(8192),
+        }
+    }
+    #[inline(always)]
+    fn hash(cx: i32, cy: i32) -> usize {
+        ((cx.wrapping_mul(73856093) ^ cy.wrapping_mul(19349663)) as usize) & GRID_MASK
+    }
+    fn rebuild(&mut self, guys: &[Guy]) {
+        self.head.fill(-1);
+        self.next.resize(guys.len(), -1);
+        for (i, g) in guys.iter().enumerate() {
+            if !g.alive {
+                continue;
+            }
+            let cx = (g.x / CELL_SIZE).floor() as i32;
+            let cy = (g.y / CELL_SIZE).floor() as i32;
+            let b = Self::hash(cx, cy);
+            self.next[i] = self.head[b];
+            self.head[b] = i as i32;
+        }
+    }
+}
+
+fn make_guy(id: u32, wx: f32, wy: f32, force_team: Option<Team>, ut: UnitType) -> Guy {
+    let team = if ut == UnitType::Zombie {
+        Team::Zombie
+    } else {
+        force_team.unwrap_or(if wx < 0.0 { Team::Blue } else { Team::Red })
+    };
+    let (scale, speed, hp, hop_freq, hop_height) = match ut {
+        UnitType::Giant => (1.54, 136.0, 1400.0, 2.1, 34.0),
+        UnitType::Shield => (0.335, 152.0, 260.0, 4.8, 12.0),
+        UnitType::Rpg => (0.308, 158.0, 90.0, 6.0, 15.0),
+        UnitType::Sniper => (0.308, 155.0, 75.0, 6.0, 15.0),
+        UnitType::Archer | UnitType::Gun => (0.308, 176.0, 80.0, 6.0, 15.0),
+        UnitType::Hobbit => (0.277, 232.0, 42.0, 7.2, 13.0),
+        UnitType::Zombie => (0.285, 305.0, 50.0, 8.6, 14.0),
+        UnitType::Melee => (0.308, 204.0, 100.0, 6.0, 15.0),
+    };
+    Guy {
+        id,
+        team,
+        ut,
+        x: wx,
+        y: wy,
+        vx: 0.0,
+        vy: 0.0,
+        move_vx: 0.0,
+        move_vy: 0.0,
+        scale,
+        speed: speed + rand::gen_range(-8.0, 12.0),
+        facing: if team == Team::Blue { 1.0 } else { -1.0 },
+        hp,
+        max_hp: hp,
+        attack_cd: rand::gen_range(0.0, 0.35),
+        hop_phase: rand::gen_range(0.0, 1.0),
+        hop_freq,
+        hop_side: if rand::gen_range(0, 2) == 0 { 1.0 } else { -1.0 },
+        hop_height,
+        moving: false,
+        hit_flash: 0.0,
+        muzzle_flash: 0.0,
+        lunge_t: 0.0,
+        lunge_dx: 0.0,
+        lunge_dy: 0.0,
+        leap_active: false,
+        leap_t: 0.0,
+        leap_dur: 0.3,
+        leap_vx: 0.0,
+        leap_vy: 0.0,
+        leap_cd: rand::gen_range(0.0, 0.3),
+        target_idx: None,
+        retarget_t: rand::gen_range(0.0, 0.16),
+        alive: true,
+    }
+}
+
+fn draw_guy(g: &Guy) {
+    let is_hobbit = g.ut == UnitType::Hobbit;
+    let leap_arc = if g.leap_active {
+        4.0 * g.leap_t * (1.0 - g.leap_t)
+    } else {
+        0.0
+    };
+    let arc = if g.moving {
+        4.0 * g.hop_phase * (1.0 - g.hop_phase)
+    } else {
+        0.0
+    };
+    let air_y = if g.leap_active {
+        46.0 * leap_arc
+    } else {
+        g.hop_height * arc
+    };
+    let sway = if g.leap_active {
+        0.0
+    } else {
+        arc * 6.5 * g.hop_side
+    };
+    let lunge_arc = if g.lunge_t > 0.0 {
+        (g.lunge_t * std::f32::consts::PI).sin()
+    } else {
+        0.0
+    };
+
+    let dx = g.x + sway + g.lunge_dx * lunge_arc * 11.0;
+    let dy = g.y - air_y + g.lunge_dy * lunge_arc * 8.0;
+    let s = g.scale;
+    let f = g.facing;
+
+    let is_flash = g.hit_flash > 0.0;
+    let col = if is_flash { WHITE } else { team_color(g.team) };
+    let dark = if is_flash { WHITE } else { team_dark(g.team) };
+
+    let head_y = if is_hobbit { -102.0 } else { -136.0 };
+
+    // Legs
+    draw_line(dx - 12.0 * s * f, dy - 36.0 * s, dx - 15.0 * s * f, dy - 2.0 * s, 7.5 * s, col);
+    draw_line(dx + 12.0 * s * f, dy - 36.0 * s, dx + 9.0 * s * f, dy - 2.0 * s, 7.5 * s, col);
+
+    // Arms & Weapons
+    let arm_y = if is_hobbit { -78.0 } else { -100.0 };
+    draw_line(dx - 13.0 * s * f, dy + arm_y * s, dx - 40.0 * s * f, dy + (arm_y + 36.0) * s, 7.2 * s, col);
+
+    match g.ut {
+        UnitType::Archer => {
+            let bx = dx + 38.0 * s * f;
+            let by = dy - 126.0 * s;
+            draw_line(dx + 13.0 * s * f, dy - 100.0 * s, bx, by, 7.2 * s, col);
+            draw_line(bx - 22.0 * s * f, by - 30.0 * s, bx + 20.0 * s * f, by + 26.0 * s, 6.5 * s, col);
+        }
+        UnitType::Gun => {
+            let gx = dx + 46.0 * s * f;
+            let gy = dy - 96.0 * s;
+            draw_line(dx + 13.0 * s * f, dy - 100.0 * s, gx, gy, 7.2 * s, col);
+            let gun_col = if is_flash { WHITE } else { Color::from_rgba(20, 22, 26, 255) };
+            draw_line(gx, gy - 4.0 * s, gx + 28.0 * s * f, gy - 4.0 * s, 11.0 * s, gun_col);
+            draw_line(gx + 2.0 * s * f, gy, gx, gy + 14.0 * s, 9.0 * s, gun_col);
+            if g.muzzle_flash > 0.0 {
+                draw_circle(gx + 36.0 * s * f, gy - 4.0 * s, 14.0 * s * g.muzzle_flash, Color::from_rgba(250, 204, 21, 240));
+            }
+        }
+        UnitType::Sniper => {
+            let gx = dx + 44.0 * s * f;
+            let gy = dy - 98.0 * s;
+            draw_line(dx + 13.0 * s * f, dy - 100.0 * s, gx, gy, 7.0 * s, col);
+            let gun_col = if is_flash { WHITE } else { Color::from_rgba(18, 20, 24, 255) };
+            draw_line(gx - 38.0 * s * f, gy - 2.0 * s, gx + 68.0 * s * f, gy - 2.0 * s, 8.5 * s, gun_col);
+            draw_line(gx - 8.0 * s * f, gy - 14.0 * s, gx + 24.0 * s * f, gy - 14.0 * s, 7.0 * s, gun_col);
+            if g.muzzle_flash > 0.0 {
+                draw_circle(gx + 74.0 * s * f, gy - 2.0 * s, 18.0 * s * g.muzzle_flash, Color::from_rgba(254, 249, 195, 245));
+            }
+        }
+        UnitType::Rpg => {
+            let rx = dx + 14.0 * s * f;
+            let ry = dy - 120.0 * s;
+            draw_line(dx + 13.0 * s * f, dy - 100.0 * s, rx + 18.0 * s * f, ry + 8.0 * s, 7.0 * s, col);
+            let tube = if is_flash { WHITE } else { Color::from_rgba(36, 40, 48, 255) };
+            let green = if is_flash { WHITE } else { Color::from_rgba(63, 125, 58, 255) };
+            draw_line(rx - 38.0 * s * f, ry, rx + 38.0 * s * f, ry, 14.0 * s, tube);
+            if g.attack_cd < 1.0 {
+                draw_circle(rx + 50.0 * s * f, ry, 11.0 * s, green);
+            }
+        }
+        _ => {
+            draw_line(dx + 13.0 * s * f, dy + arm_y * s, dx + 40.0 * s * f, dy + (arm_y + 36.0) * s, 7.2 * s, col);
+        }
+    }
+
+    // Stacked balls
+    draw_circle(dx, dy - 58.0 * s, 30.0 * s, col);
+    if !is_hobbit {
+        draw_circle(dx, dy - 98.0 * s, 18.0 * s, col);
+    }
+    draw_circle(dx + 1.0 * s * f, dy + head_y * s, 27.0 * s, col);
+    // Nose nub
+    draw_line(dx + 20.0 * s * f, dy + (head_y + 3.0) * s, dx + 36.0 * s * f, dy + (head_y + 3.5) * s, 12.0 * s, col);
+
+    // One big simple eye
+    let ex = dx + 4.0 * s * f;
+    let ey = dy + (head_y - 2.0) * s;
+    draw_circle(ex, ey, 14.5 * s, WHITE);
+    draw_circle(ex + 4.5 * s * f, ey, 7.0 * s, if is_flash { WHITE } else { Color::from_rgba(17, 17, 20, 255) });
+
+    // 2-Color Helmet & Shield for Shield Tank
+    if g.ut == UnitType::Shield {
+        draw_circle(dx, dy + (head_y - 16.0) * s, 21.0 * s, dark);
+        draw_rectangle(dx + 26.0 * s * f - if f < 0.0 { 26.0 * s } else { 0.0 }, dy - 114.0 * s, 26.0 * s, 68.0 * s, dark);
+        draw_rectangle(dx + 30.0 * s * f - if f < 0.0 { 18.0 * s } else { 0.0 }, dy - 106.0 * s, 18.0 * s, 52.0 * s, col);
+    }
+}
+
+fn window_conf() -> Conf {
+    Conf {
+        window_title: "Little Guys Battle Simulator (Native Rust)".to_owned(),
+        window_width: 1280,
+        window_height: 800,
+        high_dpi: true,
+        ..Default::default()
+    }
+}
+
+#[macroquad::main(window_conf)]
+async fn main() {
+    let mut guys: Vec<Guy> = Vec::with_capacity(8192);
+    let mut saved: Vec<SavedGuy> = Vec::new();
+    let mut arrows: Vec<Arrow> = Vec::new();
+    let mut stuck_arrows: Vec<StuckArrow> = Vec::new();
+    let mut bullets: Vec<Bullet> = Vec::new();
+    let mut rockets: Vec<Rocket> = Vec::new();
+    let mut paint_drops: Vec<PaintDrop> = Vec::new();
+    let mut paint_splats: Vec<PaintSplat> = Vec::new();
+    let mut shockwaves: Vec<Shockwave> = Vec::new();
+    let mut puffs: Vec<Puff> = Vec::new();
+    let mut grid = SpatialGrid::new();
+
+    let mut next_id: u32 = 1;
+    let mut active_unit = UnitType::Melee;
+    let mut brush_size: f32 = 24.0;
+    let mut battle_active = false;
+    let mut cam_x: f32 = 0.0;
+    let mut cam_y: f32 = 0.0;
+    let mut cam_zoom: f32 = 1.0;
+    let mut screen_shake: f32 = 0.0;
+    let mut pan_last: Option<Vec2> = None;
+
+    // Seed starter 5v5
+    for i in 0..5 {
+        guys.push(make_guy(next_id, -190.0 - (i % 2) as f32 * 34.0, (i as f32 - 2.0) * 36.0, Some(Team::Blue), UnitType::Melee));
+        next_id += 1;
+        guys.push(make_guy(next_id, 190.0 + (i % 2) as f32 * 34.0, (i as f32 - 2.0) * 36.0, Some(Team::Red), UnitType::Melee));
+        next_id += 1;
+    }
+
+    let mut blue_list: Vec<usize> = Vec::new();
+    let mut red_list: Vec<usize> = Vec::new();
+    let mut zombie_list: Vec<usize> = Vec::new();
+
+    loop {
+        let dt = get_frame_time().min(0.04);
+        let sw = screen_width();
+        let sh = screen_height();
+
+        // Keyboard shortcuts
+        if is_key_pressed(KeyCode::Key1) { active_unit = UnitType::Melee; }
+        if is_key_pressed(KeyCode::Key2) { active_unit = UnitType::Archer; }
+        if is_key_pressed(KeyCode::Key3) { active_unit = UnitType::Shield; }
+        if is_key_pressed(KeyCode::Key4) { active_unit = UnitType::Gun; }
+        if is_key_pressed(KeyCode::Key5) { active_unit = UnitType::Giant; }
+        if is_key_pressed(KeyCode::Key6) { active_unit = UnitType::Rpg; }
+        if is_key_pressed(KeyCode::Key7) { active_unit = UnitType::Hobbit; }
+        if is_key_pressed(KeyCode::Key8) { active_unit = UnitType::Zombie; }
+        if is_key_pressed(KeyCode::Key9) { active_unit = UnitType::Sniper; }
+        if is_key_pressed(KeyCode::LeftBracket) { brush_size = (brush_size - 16.0).max(16.0); }
+        if is_key_pressed(KeyCode::RightBracket) { brush_size = (brush_size + 16.0).min(240.0); }
+
+        if is_key_pressed(KeyCode::Space) {
+            if battle_active || !saved.is_empty() {
+                battle_active = false;
+                arrows.clear();
+                stuck_arrows.clear();
+                bullets.clear();
+                rockets.clear();
+                paint_drops.clear();
+                paint_splats.clear();
+                shockwaves.clear();
+                puffs.clear();
+                if !saved.is_empty() {
+                    guys.clear();
+                    for sg in &saved {
+                        guys.push(make_guy(next_id, sg.x, sg.y, Some(sg.team), sg.ut));
+                        next_id += 1;
+                    }
+                    saved.clear();
+                }
+            } else {
+                saved = guys.iter().map(|g| SavedGuy { x: g.x, y: g.y, team: g.team, ut: g.ut }).collect();
+                battle_active = true;
+            }
+        }
+        if is_key_pressed(KeyCode::C) {
+            battle_active = false;
+            guys.clear();
+            saved.clear();
+            arrows.clear();
+            stuck_arrows.clear();
+            bullets.clear();
+            rockets.clear();
+            paint_drops.clear();
+            paint_splats.clear();
+            shockwaves.clear();
+            puffs.clear();
+        }
+
+        // Camera zoom & middle-drag pan
+        let (_, wheel_y) = mouse_wheel();
+        if wheel_y.abs() > 0.01 {
+            let factor = if wheel_y > 0.0 { 1.12 } else { 1.0 / 1.12 };
+            cam_zoom = (cam_zoom * factor).clamp(0.15, 3.5);
+        }
+        let mpos = vec2(mouse_position().0, mouse_position().1);
+        if is_mouse_button_down(MouseButton::Middle) {
+            if let Some(prev) = pan_last {
+                cam_x -= (mpos.x - prev.x) / cam_zoom;
+                cam_y -= (mpos.y - prev.y) / cam_zoom;
+            }
+            pan_last = Some(mpos);
+        } else {
+            pan_last = None;
+        }
+
+        let world_mouse = vec2(
+            (mpos.x - sw * 0.5) / cam_zoom + cam_x,
+            (mpos.y - sh * 0.5) / cam_zoom + cam_y,
+        );
+
+        // Spawn / Delete on arena (below top toolbar)
+        if mpos.y > 52.0 {
+            if is_mouse_button_down(MouseButton::Left) {
+                let spacing = if active_unit == UnitType::Giant { 78.0 } else if active_unit == UnitType::Hobbit || active_unit == UnitType::Zombie { 21.0 } else { 25.0 };
+                let r = brush_size;
+                if r <= 24.0 {
+                    let occupied = guys.iter().any(|g| g.alive && (g.x - world_mouse.x).hypot(g.y - world_mouse.y) < spacing);
+                    if !occupied {
+                        if !battle_active { saved.clear(); }
+                        guys.push(make_guy(next_id, world_mouse.x, world_mouse.y, None, active_unit));
+                        next_id += 1;
+                    }
+                } else {
+                    let gx0 = ((world_mouse.x - r) / spacing).floor() * spacing;
+                    let gx1 = ((world_mouse.x + r) / spacing).ceil() * spacing;
+                    let gy0 = ((world_mouse.y - r) / spacing).floor() * spacing;
+                    let gy1 = ((world_mouse.y + r) / spacing).ceil() * spacing;
+                    let mut py = gy0;
+                    while py <= gy1 {
+                        let mut px = gx0;
+                        while px <= gx1 {
+                            let jx = px + rand::gen_range(-spacing * 0.2, spacing * 0.2);
+                            let jy = py + rand::gen_range(-spacing * 0.2, spacing * 0.2);
+                            if (jx - world_mouse.x).hypot(jy - world_mouse.y) <= r {
+                                let occupied = guys.iter().any(|g| g.alive && (g.x - jx).hypot(g.y - jy) < spacing * 0.9);
+                                if !occupied {
+                                    if !battle_active { saved.clear(); }
+                                    guys.push(make_guy(next_id, jx, jy, None, active_unit));
+                                    next_id += 1;
+                                }
+                            }
+                            px += spacing;
+                        }
+                        py += spacing;
+                    }
+                }
+            } else if is_mouse_button_down(MouseButton::Right) {
+                let del_r = brush_size.max(32.0);
+                guys.retain(|g| (g.x - world_mouse.x).hypot(g.y - 20.0 - world_mouse.y) > del_r);
+                if !battle_active { saved.clear(); }
+            }
+        }
+
+        // Rebuild spatial grid & team lists
+        grid.rebuild(&guys);
+        blue_list.clear();
+        red_list.clear();
+        zombie_list.clear();
+        for (i, g) in guys.iter().enumerate() {
+            if !g.alive { continue; }
+            match g.team {
+                Team::Blue => blue_list.push(i),
+                Team::Red => red_list.push(i),
+                Team::Zombie => zombie_list.push(i),
+            }
+        }
+
+        if screen_shake > 0.0 {
+            screen_shake = (screen_shake - dt * 26.0).max(0.0);
+        }
+
+        // Simulation step
+        let n = guys.len();
+        if battle_active {
+            for i in 0..n {
+                if !guys[i].alive { continue; }
+                let prev_x = guys[i].x;
+                let prev_y = guys[i].y;
+
+                guys[i].hit_flash = (guys[i].hit_flash - dt * 7.0).max(0.0);
+                guys[i].muzzle_flash = (guys[i].muzzle_flash - dt * 9.5).max(0.0);
+                guys[i].lunge_t = (guys[i].lunge_t - dt * 5.5).max(0.0);
+                guys[i].attack_cd = (guys[i].attack_cd - dt).max(0.0);
+                guys[i].leap_cd = (guys[i].leap_cd - dt).max(0.0);
+
+                // Knockback velocity
+                let vx = guys[i].vx;
+                let vy = guys[i].vy;
+                if vx.abs() > 0.5 || vy.abs() > 0.5 {
+                    guys[i].x += vx * dt;
+                    guys[i].y += vy * dt;
+                    let damp = 0.04_f32.powf(dt);
+                    guys[i].vx *= damp;
+                    guys[i].vy *= damp;
+                }
+
+                // Target selection (O(1) spatial grid + 12-sample fallback)
+                guys[i].retarget_t -= dt;
+                let my_team = guys[i].team;
+                let mut need_target = guys[i].retarget_t <= 0.0;
+                if let Some(ti) = guys[i].target_idx {
+                    if ti >= n || !guys[ti].alive || guys[ti].team == my_team {
+                        need_target = true;
+                    }
+                } else {
+                    need_target = true;
+                }
+
+                if need_target {
+                    guys[i].retarget_t = rand::gen_range(0.14, 0.24);
+                    let gx = guys[i].x;
+                    let gy = guys[i].y;
+                    let cx0 = (gx / CELL_SIZE).floor() as i32;
+                    let cy0 = (gy / CELL_SIZE).floor() as i32;
+                    let mut best_ti: Option<usize> = None;
+                    let mut best_score = f32::INFINITY;
+                    let mut checks = 0;
+
+                    'near: for dy_c in -2..=2 {
+                        for dx_c in -2..=2 {
+                            let mut cur = grid.head[SpatialGrid::hash(cx0 + dx_c, cy0 + dy_c)];
+                            while cur != -1 {
+                                let j = cur as usize;
+                                cur = grid.next[j];
+                                if guys[j].alive && guys[j].team != my_team {
+                                    let d = (guys[j].x - gx).hypot(guys[j].y - gy);
+                                    let score = d + rand::gen_range(0.0, 36.0);
+                                    if score < best_score {
+                                        best_score = score;
+                                        best_ti = Some(j);
+                                    }
+                                    checks += 1;
+                                    if checks >= 20 { break 'near; }
+                                }
+                            }
+                        }
+                    }
+
+                    if best_ti.is_none() {
+                        let enemy_lists: [&Vec<usize>; 2] = match my_team {
+                            Team::Blue => [&red_list, &zombie_list],
+                            Team::Red => [&blue_list, &zombie_list],
+                            Team::Zombie => [&blue_list, &red_list],
+                        };
+                        let mut best_d = f32::INFINITY;
+                        for list in enemy_lists {
+                            if list.is_empty() { continue; }
+                            let samples = list.len().min(12);
+                            for s_idx in 0..samples {
+                                let j = if list.len() <= 12 { list[s_idx] } else { list[rand::gen_range(0, list.len())] };
+                                if guys[j].alive {
+                                    let d = (guys[j].x - gx).hypot(guys[j].y - gy);
+                                    if d < best_d { best_d = d; best_ti = Some(j); }
+                                }
+                            }
+                        }
+                    }
+                    guys[i].target_idx = best_ti;
+                }
+
+                if let Some(ti) = guys[i].target_idx {
+                    let tx = guys[ti].x;
+                    let ty = guys[ti].y;
+                    let t_ut = guys[ti].ut;
+                    let t_mvx = guys[ti].move_vx;
+                    let t_mvy = guys[ti].move_vy;
+                    let dx = tx - guys[i].x;
+                    let dy = ty - guys[i].y;
+                    let dist = dx.hypot(dy);
+                    if dx.abs() > 2.0 { guys[i].facing = if dx >= 0.0 { 1.0 } else { -1.0 }; }
+
+                    let ut = guys[i].ut;
+                    let hp_mult = 0.70 + 0.30 * (guys[i].hp / guys[i].max_hp).clamp(0.0, 1.0);
+                    let giant_bonus = if t_ut == UnitType::Giant { 42.0 } else { 0.0 };
+
+                    if ut == UnitType::Hobbit && guys[i].leap_active {
+                        guys[i].x += guys[i].leap_vx * dt;
+                        guys[i].y += guys[i].leap_vy * dt;
+                        guys[i].leap_t += dt / guys[i].leap_dur;
+                        guys[i].moving = false;
+                        if dist <= 26.0 + giant_bonus || guys[i].leap_t >= 1.0 {
+                            guys[i].leap_active = false;
+                            guys[i].leap_t = 0.0;
+                            if dist <= 34.0 + giant_bonus {
+                                let inv = if dist > 0.001 { 1.0 / dist } else { 1.0 };
+                                let ux = dx * inv; let uy = dy * inv;
+                                guys[ti].hp -= rand::gen_range(8.0, 13.0);
+                                guys[ti].hit_flash = 1.0;
+                                let kb = 140.0 * if t_ut == UnitType::Giant { 0.08 } else { 1.0 };
+                                guys[ti].vx += ux * kb;
+                                guys[ti].vy += uy * kb * 0.75;
+                                guys[i].vx -= ux * 65.0;
+                                guys[i].vy -= uy * 50.0;
+                                if guys[ti].hp <= 0.0 { guys[ti].alive = false; }
+                            }
+                        }
+                    } else if ut == UnitType::Hobbit && dist > 34.0 + giant_bonus && dist <= 125.0 + giant_bonus && guys[i].leap_cd <= 0.0 {
+                        let dur = (dist / 360.0).clamp(0.24, 0.38);
+                        guys[i].leap_active = true;
+                        guys[i].leap_t = 0.0;
+                        guys[i].leap_dur = dur;
+                        guys[i].leap_vx = dx / dur;
+                        guys[i].leap_vy = dy / dur;
+                        guys[i].leap_cd = rand::gen_range(0.85, 1.2);
+                    } else if ut == UnitType::Giant {
+                        if dist > 42.0 + giant_bonus {
+                            let inv = 1.0 / dist.max(0.001);
+                            guys[i].x += dx * inv * guys[i].speed * hp_mult * dt;
+                            guys[i].y += dy * inv * guys[i].speed * hp_mult * dt;
+                        }
+                        guys[i].moving = true;
+                        guys[i].hop_phase += dt * guys[i].hop_freq * hp_mult;
+                        if guys[i].hop_phase >= 1.0 {
+                            guys[i].hop_phase -= guys[i].hop_phase.floor();
+                            guys[i].hop_side *= -1.0;
+                            let gx = guys[i].x; let gy = guys[i].y;
+                            let gteam = guys[i].team;
+                            shockwaves.push(Shockwave { x: gx, y: gy, max_r: 130.0, t: 0.0, dur: 0.36, col: team_color(gteam) });
+                            screen_shake = (screen_shake + 5.5).min(10.0);
+                            let cx0 = (gx / CELL_SIZE).floor() as i32;
+                            let cy0 = (gy / CELL_SIZE).floor() as i32;
+                            for dy_c in -4..=4 {
+                                for dx_c in -4..=4 {
+                                    let mut cur = grid.head[SpatialGrid::hash(cx0 + dx_c, cy0 + dy_c)];
+                                    while cur != -1 {
+                                        let j = cur as usize;
+                                        cur = grid.next[j];
+                                        if guys[j].alive && guys[j].team != gteam {
+                                            let ddx = guys[j].x - gx;
+                                            let ddy = guys[j].y - gy;
+                                            let dd = ddx.hypot(ddy);
+                                            let hit_r = 130.0 + if guys[j].ut == UnitType::Giant { 40.0 } else { 0.0 };
+                                            if dd <= hit_r {
+                                                let fall = (1.0 - dd / hit_r).max(0.45);
+                                                let inv = 1.0 / dd.max(0.001);
+                                                let kb_m = if guys[j].ut == UnitType::Giant { 0.2 } else { 1.0 };
+                                                guys[j].hp -= rand::gen_range(44.0, 58.0) * fall;
+                                                guys[j].hit_flash = 1.0;
+                                                guys[j].vx += ddx * inv * 540.0 * fall * kb_m;
+                                                guys[j].vy += ddy * inv * 400.0 * fall * kb_m;
+                                                if guys[j].hp <= 0.0 { guys[j].alive = false; }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        let range = match ut {
+                            UnitType::Sniper => 720.0,
+                            UnitType::Archer => 520.0,
+                            UnitType::Rpg => 450.0,
+                            UnitType::Gun => 380.0,
+                            _ => 27.0 + giant_bonus,
+                        };
+                        if dist <= range {
+                            guys[i].moving = false;
+                            guys[i].hop_phase = 0.0;
+                            if guys[i].attack_cd <= 0.0 {
+                                let inv = 1.0 / dist.max(0.001);
+                                let ux = dx * inv; let uy = dy * inv;
+                                match ut {
+                                    UnitType::Archer => {
+                                        guys[i].attack_cd = rand::gen_range(0.85, 1.10);
+                                        let sx = guys[i].x + guys[i].facing * 12.0;
+                                        let sy = guys[i].y;
+                                        let ft = (0.48 + dist / 420.0).clamp(0.58, 1.42);
+                                        let px = tx + t_mvx * ft * 0.38;
+                                        let py = ty + t_mvy * ft * 0.38;
+                                        let ang = rand::gen_range(0.0, std::f32::consts::TAU);
+                                        let sr = rand::gen_range(0.0_f32, 1.0).powf(0.7) * 64.0;
+                                        let lx = px + ang.cos() * sr;
+                                        let ly = py + ang.sin() * sr * 0.72;
+                                        let grav = 1150.0;
+                                        let vz = (0.5 * grav * ft * ft - 36.0) / ft;
+                                        arrows.push(Arrow { team: my_team, col: team_color(my_team), x: sx, y: sy, z: 36.0, vx: (lx - sx) / ft, vy: (ly - sy) / ft, vz, grav });
+                                    }
+                                    UnitType::Gun => {
+                                        guys[i].attack_cd = rand::gen_range(0.95, 1.20);
+                                        guys[i].muzzle_flash = 1.0;
+                                        let sx = guys[i].x + guys[i].facing * 22.0;
+                                        let sy = guys[i].y - 26.0;
+                                        let ang = (ty - 22.0 - sy).atan2(tx - sx) + rand::gen_range(-0.05, 0.05);
+                                        bullets.push(Bullet { team: my_team, is_sniper: false, rem_dmg: rand::gen_range(36.0, 46.0), hit_ids: Vec::new(), x: sx, y: sy, vx: ang.cos() * 1280.0, vy: ang.sin() * 1280.0, life: ((dist + 75.0) / 1280.0).min(0.65) });
+                                    }
+                                    UnitType::Sniper => {
+                                        guys[i].attack_cd = rand::gen_range(3.4, 4.0);
+                                        guys[i].muzzle_flash = 1.2;
+                                        let sx = guys[i].x + guys[i].facing * 36.0;
+                                        let sy = guys[i].y - 31.0;
+                                        let ang = (ty - 22.0 - sy).atan2(tx - sx) + rand::gen_range(-0.008, 0.008);
+                                        bullets.push(Bullet { team: my_team, is_sniper: true, rem_dmg: 800.0, hit_ids: Vec::new(), x: sx, y: sy, vx: ang.cos() * 2150.0, vy: ang.sin() * 2150.0, life: 2.5 });
+                                    }
+                                    UnitType::Rpg => {
+                                        guys[i].attack_cd = rand::gen_range(3.45, 4.10);
+                                        let sx = guys[i].x + guys[i].facing * 24.0;
+                                        let sy = guys[i].y - 34.0;
+                                        let ang = (ty - 22.0 - sy).atan2(tx - sx) + rand::gen_range(-0.04, 0.04);
+                                        rockets.push(Rocket { team: my_team, x: sx, y: sy, vx: ang.cos() * 520.0, vy: ang.sin() * 520.0, life: 1.45 });
+                                    }
+                                    _ => {
+                                        guys[i].lunge_t = 1.0;
+                                        guys[i].lunge_dx = ux;
+                                        guys[i].lunge_dy = uy;
+                                        let (cd, dmg, kb) = match ut {
+                                            UnitType::Zombie => (rand::gen_range(0.22, 0.30), rand::gen_range(9.0, 13.5), 165.0),
+                                            UnitType::Shield => (rand::gen_range(0.48, 0.64), rand::gen_range(16.0, 24.0), 360.0),
+                                            UnitType::Hobbit => (rand::gen_range(0.34, 0.48), rand::gen_range(7.0, 12.0), 140.0),
+                                            _ => (rand::gen_range(0.36, 0.50), rand::gen_range(20.0, 30.0), 260.0),
+                                        };
+                                        guys[i].attack_cd = cd;
+                                        guys[ti].hp -= dmg;
+                                        guys[ti].hit_flash = 1.0;
+                                        let kb_m = if t_ut == UnitType::Giant { 0.14 } else { 1.0 };
+                                        guys[ti].vx += ux * kb * kb_m;
+                                        guys[ti].vy += uy * kb * 0.78 * kb_m;
+                                        if guys[ti].hp <= 0.0 {
+                                            if ut == UnitType::Zombie {
+                                                // Infect into green Zombie!
+                                                guys[ti].team = Team::Zombie;
+                                                guys[ti].ut = UnitType::Zombie;
+                                                guys[ti].scale = 0.285;
+                                                guys[ti].speed = 305.0;
+                                                guys[ti].hp = 50.0;
+                                                guys[ti].max_hp = 50.0;
+                                                guys[ti].hop_freq = 8.6;
+                                                guys[ti].hit_flash = 1.0;
+                                            } else {
+                                                guys[ti].alive = false;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            let inv = 1.0 / dist.max(0.001);
+                            guys[i].x += dx * inv * guys[i].speed * hp_mult * dt;
+                            guys[i].y += dy * inv * guys[i].speed * hp_mult * dt;
+                            guys[i].moving = true;
+                            guys[i].hop_phase += dt * guys[i].hop_freq * hp_mult;
+                            if guys[i].hop_phase >= 1.0 {
+                                guys[i].hop_phase -= guys[i].hop_phase.floor();
+                                guys[i].hop_side *= -1.0;
+                            }
+                        }
+                    }
+                }
+
+                if dt > 0.001 {
+                    let ivx = (guys[i].x - prev_x) / dt;
+                    let ivy = (guys[i].y - prev_y) / dt;
+                    guys[i].move_vx += (ivx - guys[i].move_vx) * (dt * 8.0).min(1.0);
+                    guys[i].move_vy += (ivy - guys[i].move_vy) * (dt * 8.0).min(1.0);
+                }
+            }
+        }
+
+        // Update arrows
+        let mut i = arrows.len();
+        while i > 0 {
+            i -= 1;
+            arrows[i].x += arrows[i].vx * dt;
+            arrows[i].y += arrows[i].vy * dt;
+            arrows[i].vz -= arrows[i].grav * dt;
+            arrows[i].z += arrows[i].vz * dt;
+            let mut hit = false;
+            if arrows[i].z < 210.0 && arrows[i].z > -4.0 {
+                let ax = arrows[i].x; let ay = arrows[i].y; let az = arrows[i].z; let ateam = arrows[i].team;
+                let cx0 = (ax / CELL_SIZE).floor() as i32;
+                let cy0 = (ay / CELL_SIZE).floor() as i32;
+                'ah: for dy_c in -2..=2 {
+                    for dx_c in -2..=2 {
+                        let mut cur = grid.head[SpatialGrid::hash(cx0 + dx_c, cy0 + dy_c)];
+                        while cur != -1 {
+                            let j = cur as usize;
+                            cur = grid.next[j];
+                            if guys[j].alive && guys[j].team != ateam {
+                                let is_g = guys[j].ut == UnitType::Giant;
+                                if az < (if is_g { 210.0 } else { 42.0 }) && (guys[j].x - ax).hypot(guys[j].y - ay) < (if is_g { 56.0 } else { 18.0 }) {
+                                    let dm = if guys[j].ut == UnitType::Shield { 0.32 } else { 1.0 };
+                                    guys[j].hp -= rand::gen_range(24.0, 32.0) * dm;
+                                    guys[j].hit_flash = 1.0;
+                                    if guys[j].hp <= 0.0 { guys[j].alive = false; }
+                                    hit = true;
+                                    break 'ah;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if hit {
+                arrows.swap_remove(i);
+            } else if arrows[i].z <= 0.0 {
+                let ang = (arrows[i].vy - arrows[i].vz).atan2(arrows[i].vx);
+                stuck_arrows.push(StuckArrow { x: arrows[i].x, y: arrows[i].y, ang, col: arrows[i].col });
+                if stuck_arrows.len() > 1500 { stuck_arrows.remove(0); }
+                arrows.swap_remove(i);
+            }
+        }
+
+        // Update bullets (Gun + Overflow-Piercing Sniper!)
+        let mut i = bullets.len();
+        while i > 0 {
+            i -= 1;
+            let subs = if bullets[i].is_sniper { 5 } else { 3 };
+            let sdt = dt / subs as f32;
+            let mut rem = false;
+            for _ in 0..subs {
+                if rem { break; }
+                bullets[i].x += bullets[i].vx * sdt;
+                bullets[i].y += bullets[i].vy * sdt;
+                bullets[i].life -= sdt;
+                let bx = bullets[i].x; let by = bullets[i].y; let bteam = bullets[i].team;
+                let cx0 = (bx / CELL_SIZE).floor() as i32;
+                let cy0 = ((by + 22.0) / CELL_SIZE).floor() as i32;
+                'bh: for dy_c in -2..=2 {
+                    for dx_c in -2..=2 {
+                        let mut cur = grid.head[SpatialGrid::hash(cx0 + dx_c, cy0 + dy_c)];
+                        while cur != -1 {
+                            let j = cur as usize;
+                            cur = grid.next[j];
+                            if guys[j].alive && guys[j].team != bteam && !bullets[i].hit_ids.contains(&guys[j].id) {
+                                let is_g = guys[j].ut == UnitType::Giant;
+                                let hcy = guys[j].y - if is_g { 95.0 } else { 22.0 };
+                                if (guys[j].x - bx).hypot(hcy - by) < (if is_g { 58.0 } else { 16.0 }) {
+                                    let spd = bullets[i].vx.hypot(bullets[i].vy).max(1.0);
+                                    let ux = bullets[i].vx / spd; let uy = bullets[i].vy / spd;
+                                    if bullets[i].is_sniper {
+                                        bullets[i].hit_ids.push(guys[j].id);
+                                        let dealt = guys[j].hp.min(bullets[i].rem_dmg);
+                                        guys[j].hp -= dealt;
+                                        bullets[i].rem_dmg -= dealt;
+                                        guys[j].hit_flash = 1.0;
+                                        let kbm = if is_g { 0.16 } else { 1.0 };
+                                        guys[j].vx += ux * 420.0 * kbm;
+                                        guys[j].vy += uy * 300.0 * kbm;
+                                        if guys[j].hp <= 0.0 { guys[j].alive = false; }
+                                        if bullets[i].rem_dmg <= 0.5 { rem = true; break 'bh; }
+                                    } else {
+                                        let dm = if guys[j].ut == UnitType::Shield { 0.45 } else { 1.0 };
+                                        guys[j].hp -= bullets[i].rem_dmg * dm;
+                                        guys[j].hit_flash = 1.0;
+                                        guys[j].vx += ux * 280.0;
+                                        guys[j].vy += uy * 210.0;
+                                        if guys[j].hp <= 0.0 { guys[j].alive = false; }
+                                        rem = true;
+                                        break 'bh;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !rem && bullets[i].life <= 0.0 {
+                    rem = true;
+                }
+            }
+            if rem { bullets.swap_remove(i); }
+        }
+
+        // Update RPG rockets -> paint droplet explosions!
+        let mut i = rockets.len();
+        while i > 0 {
+            i -= 1;
+            rockets[i].x += rockets[i].vx * dt;
+            rockets[i].y += rockets[i].vy * dt;
+            rockets[i].life -= dt;
+            let rx = rockets[i].x; let ry = rockets[i].y; let rteam = rockets[i].team;
+            let mut boom = rockets[i].life <= 0.0;
+            if !boom {
+                let cx0 = (rx / CELL_SIZE).floor() as i32;
+                let cy0 = ((ry + 22.0) / CELL_SIZE).floor() as i32;
+                'rh: for dy_c in -2..=2 {
+                    for dx_c in -2..=2 {
+                        let mut cur = grid.head[SpatialGrid::hash(cx0 + dx_c, cy0 + dy_c)];
+                        while cur != -1 {
+                            let j = cur as usize;
+                            cur = grid.next[j];
+                            if guys[j].alive && guys[j].team != rteam {
+                                let is_g = guys[j].ut == UnitType::Giant;
+                                if (guys[j].x - rx).hypot(guys[j].y - (if is_g { 95.0 } else { 22.0 }) - ry) < (if is_g { 62.0 } else { 21.0 }) {
+                                    boom = true;
+                                    break 'rh;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if boom {
+                let col = team_color(rteam);
+                shockwaves.push(Shockwave { x: rx, y: ry + 18.0, max_r: 86.0, t: 0.0, dur: 0.28, col });
+                paint_splats.push(PaintSplat { x: rx, y: ry + 18.0, r: 18.0, col });
+                for _ in 0..20 {
+                    let ang = rand::gen_range(0.0, std::f32::consts::TAU);
+                    let spd = rand::gen_range(45.0, 210.0);
+                    paint_drops.push(PaintDrop { x: rx, y: ry + 18.0, z: 12.0, vx: ang.cos() * spd, vy: ang.sin() * spd * 0.72, vz: rand::gen_range(140.0, 340.0), r: rand::gen_range(3.0, 7.0), col });
+                }
+                let cx0 = (rx / CELL_SIZE).floor() as i32;
+                let cy0 = ((ry + 18.0) / CELL_SIZE).floor() as i32;
+                for dy_c in -3..=3 {
+                    for dx_c in -3..=3 {
+                        let mut cur = grid.head[SpatialGrid::hash(cx0 + dx_c, cy0 + dy_c)];
+                        while cur != -1 {
+                            let j = cur as usize;
+                            cur = grid.next[j];
+                            if guys[j].alive && guys[j].team != rteam {
+                                let ddx = guys[j].x - rx; let ddy = guys[j].y - (ry + 18.0);
+                                let dd = ddx.hypot(ddy);
+                                if dd <= 105.0 {
+                                    let fall = (1.0 - dd / 105.0).max(0.4);
+                                    let inv = 1.0 / dd.max(0.001);
+                                    guys[j].hp -= rand::gen_range(64.0, 80.0) * fall;
+                                    guys[j].hit_flash = 1.0;
+                                    guys[j].vx += ddx * inv * 480.0 * fall;
+                                    guys[j].vy += ddy * inv * 360.0 * fall;
+                                    if guys[j].hp <= 0.0 { guys[j].alive = false; }
+                                }
+                            }
+                        }
+                    }
+                }
+                rockets.swap_remove(i);
+            }
+        }
+
+        // Update paint drops -> paint the tan floor!
+        let mut i = paint_drops.len();
+        while i > 0 {
+            i -= 1;
+            paint_drops[i].x += paint_drops[i].vx * dt;
+            paint_drops[i].y += paint_drops[i].vy * dt;
+            paint_drops[i].vz -= 680.0 * dt;
+            paint_drops[i].z += paint_drops[i].vz * dt;
+            if paint_drops[i].z <= 0.0 {
+                paint_splats.push(PaintSplat { x: paint_drops[i].x, y: paint_drops[i].y, r: paint_drops[i].r * 1.9, col: paint_drops[i].col });
+                if paint_splats.len() > 2500 { paint_splats.remove(0); }
+                paint_drops.swap_remove(i);
+            }
+        }
+
+        // Remove dead guys
+        guys.retain(|g| g.alive);
+
+        // Native Rust zero-GC spatial-hash separation (2 firm passes!)
+        grid.rebuild(&guys);
+        let n_alive = guys.len();
+        for _ in 0..2 {
+            for i in 0..n_alive {
+                let ra = if guys[i].ut == UnitType::Giant { 38.0 } else if guys[i].ut == UnitType::Hobbit { 10.0 } else { 12.0 };
+                let cx0 = (guys[i].x / CELL_SIZE).floor() as i32;
+                let cy0 = (guys[i].y / CELL_SIZE).floor() as i32;
+                let mut checks = 0;
+                'sep: for dy_c in -1..=1 {
+                    for dx_c in -1..=1 {
+                        let mut cur = grid.head[SpatialGrid::hash(cx0 + dx_c, cy0 + dy_c)];
+                        while cur != -1 {
+                            let j = cur as usize;
+                            cur = grid.next[j];
+                            if j <= i { continue; }
+                            let rb = if guys[j].ut == UnitType::Giant { 38.0 } else if guys[j].ut == UnitType::Hobbit { 10.0 } else { 12.0 };
+                            let min_d = ra + rb;
+                            let dx = guys[j].x - guys[i].x;
+                            let dy = (guys[j].y - guys[i].y) * 1.3;
+                            let d2 = dx * dx + dy * dy;
+                            if d2 < min_d * min_d {
+                                let (ux, uy, d) = if d2 > 0.0001 {
+                                    let dist = d2.sqrt();
+                                    (dx / dist, dy / dist, dist)
+                                } else {
+                                    let ang = (i as f32 * 1.618 + j as f32) % std::f32::consts::TAU;
+                                    (ang.cos(), ang.sin(), 0.0)
+                                };
+                                let ov = (min_d - d) * 0.56;
+                                guys[i].x -= ux * ov;
+                                guys[i].y -= uy * ov / 1.3;
+                                guys[j].x += ux * ov;
+                                guys[j].y += uy * ov / 1.3;
+                            }
+                            checks += 1;
+                            if checks >= 16 { break 'sep; }
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- RENDER ---
+        clear_background(Color::from_rgba(230, 213, 184, 255)); // Warm tan arena!
+
+        let sx = if screen_shake > 0.0 { rand::gen_range(-screen_shake, screen_shake) } else { 0.0 };
+        let sy = if screen_shake > 0.0 { rand::gen_range(-screen_shake, screen_shake) } else { 0.0 };
+        set_camera(&Camera2D {
+            target: vec2(cam_x + sx, cam_y + sy),
+            zoom: vec2(2.0 * cam_zoom / sw, -2.0 * cam_zoom / sh),
+            ..Default::default()
+        });
+
+        // Center dividing line
+        draw_line(0.0, cam_y - 2000.0, 0.0, cam_y + 2000.0, 2.5 / cam_zoom, Color::from_rgba(15, 23, 42, 65));
+
+        // Paint splatters on tan floor
+        for sp in &paint_splats {
+            draw_ellipse(sp.x, sp.y, sp.r, sp.r * 0.66, 0.0, sp.col);
+        }
+
+        // Stuck arrows (25% buried + tiny 90%-transparent implant circle)
+        for sa in &stuck_arrows {
+            draw_ellipse(sa.x, sa.y, 4.2, 2.2, 0.0, Color::from_rgba(20, 18, 15, 26));
+            draw_line(sa.x, sa.y, sa.x - sa.ang.cos() * 11.2, sa.y - sa.ang.sin() * 11.2, 2.4, sa.col);
+        }
+
+        // Shockwaves
+        let mut i = shockwaves.len();
+        while i > 0 {
+            i -= 1;
+            shockwaves[i].t += dt / shockwaves[i].dur;
+            if shockwaves[i].t >= 1.0 { shockwaves.swap_remove(i); continue; }
+            let t = shockwaves[i].t;
+            let rad = 18.0 + (1.0 - (1.0 - t).powi(3)) * (shockwaves[i].max_r - 18.0);
+            let mut c = shockwaves[i].col;
+            c.a = 0.68 * (1.0 - t);
+            draw_ellipse_lines(shockwaves[i].x, shockwaves[i].y, rad, rad * 0.62, 0.0, 4.5, c);
+        }
+
+        // Y-sort & draw guys
+        guys.sort_unstable_by(|a, b| a.y.total_cmp(&b.y));
+        for g in &guys {
+            draw_guy(g);
+        }
+
+        // Flying arrows (velocity-stretched)
+        for a in &arrows {
+            let vy = a.vy - a.vz;
+            let spd = a.vx.hypot(vy);
+            let ang = vy.atan2(a.vx);
+            let hl = 4.5 + (spd * 0.019).min(18.0);
+            draw_line(a.x - ang.cos() * hl, a.y - a.z - ang.sin() * hl, a.x + ang.cos() * hl, a.y - a.z + ang.sin() * hl, 2.6, a.col);
+        }
+
+        // Flying bullets
+        for b in &bullets {
+            let ang = b.vy.atan2(b.vx);
+            let tail = if b.is_sniper { 42.0 } else { 16.0 };
+            draw_line(b.x - ang.cos() * tail, b.y - ang.sin() * tail, b.x + ang.cos() * 5.0, b.y + ang.sin() * 5.0, if b.is_sniper { 4.2 } else { 3.2 }, Color::from_rgba(250, 204, 21, 255));
+        }
+
+        // Flying rockets
+        for r in &rockets {
+            let ang = r.vy.atan2(r.vx);
+            draw_line(r.x - ang.cos() * 14.0, r.y - ang.sin() * 14.0, r.x + ang.cos() * 4.0, r.y + ang.sin() * 4.0, 5.0, BLACK);
+            draw_circle(r.x + ang.cos() * 8.0, r.y + ang.sin() * 8.0, 5.0, Color::from_rgba(63, 125, 58, 255));
+        }
+
+        // Flying 1-color stretched paint drops
+        for d in &paint_drops {
+            let vy = d.vy - d.vz;
+            let spd = d.vx.hypot(vy);
+            let ang = vy.atan2(d.vx);
+            let tail = d.r * (1.3 + (spd * 0.012).min(5.2));
+            draw_circle(d.x, d.y - d.z, d.r, d.col);
+            draw_line(d.x, d.y - d.z, d.x - ang.cos() * tail, d.y - d.z - ang.sin() * tail, d.r * 1.2, d.col);
+        }
+
+        // Brush preview circle
+        if brush_size > 24.0 && mpos.y > 52.0 {
+            let bc = if active_unit == UnitType::Zombie { team_color(Team::Zombie) } else if world_mouse.x < 0.0 { team_color(Team::Blue) } else { team_color(Team::Red) };
+            draw_circle_lines(world_mouse.x, world_mouse.y, brush_size, 2.0 / cam_zoom, bc);
+        }
+
+        // --- SCREEN-SPACE HUD ---
+        set_default_camera();
+        draw_rectangle(0.0, 0.0, sw, 46.0, Color::from_rgba(255, 255, 255, 232));
+        let mut bx = 10.0;
+        for u in UnitType::all() {
+            let active = active_unit == u;
+            let bw = 82.0;
+            if active {
+                draw_rectangle(bx, 7.0, bw, 32.0, Color::from_rgba(20, 22, 26, 255));
+            }
+            if is_mouse_button_pressed(MouseButton::Left) && mpos.x >= bx && mpos.x <= bx + bw && mpos.y >= 7.0 && mpos.y <= 39.0 {
+                active_unit = u;
+            }
+            draw_text(u.label(), bx + 6.0, 28.0, 17.0, if active { WHITE } else { Color::from_rgba(40, 46, 56, 255) });
+            bx += bw + 4.0;
+        }
+
+        let status = format!(
+            "Blue: {}  Red: {}  Z: {}  |  Brush: {:.0} ([/])  |  {}  |  FPS: {}",
+            blue_list.len(),
+            red_list.len(),
+            zombie_list.len(),
+            brush_size,
+            if battle_active { "FIGHTING (Space:Reset)" } else { "SETUP (Space:Fight)" },
+            get_fps()
+        );
+        draw_text(&status, bx + 12.0, 28.0, 18.0, Color::from_rgba(20, 22, 26, 255));
+
+        next_frame().await;
+    }
+}
