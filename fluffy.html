@@ -81,19 +81,19 @@
       const guy = {
         x: 0,
         y: 0,
-        scale: 0.44,       // Cute small character scale!
+        scale: 0.308,      // 30% smaller cute little guy!
         speed: 220,        // Constant movement rate (world px/sec)
         facing: 1,         // +1 right, -1 left
         facingBlend: 1,
         targetX: null,
         targetY: null,
 
-        // Rapid cartoony hopping (3 jumps/sec = 0.333s per jump)
+        // Rapid cartoony hopping (6 jumps/sec = 2x faster!)
         moving: false,
         hopPhase: 0,       // 0..1 within current jump
-        hopFreq: 3.0,      // 3 jumps per second!
+        hopFreq: 6.0,      // 6 jumps per second!
         hopSide: 1,        // Alternates +1 (right lean) and -1 (left lean) each jump — single direction per jump!
-        hopHeight: 22,     // Snappy little hop height in world px
+        hopHeight: 15,     // Snappy little hop height in world px
         landSquash: 0,
 
         time: 0,
@@ -239,7 +239,7 @@
 
         // Single clean direction per jump (no multi-direction midair wiggle!):
         // Smoothly leans & arcs out to ONE side (hopSide) and lands cleanly back in the middle!
-        const singleArcSway = arc * 9.5 * guy.hopSide;
+        const singleArcSway = arc * 6.5 * guy.hopSide;
         const singleArcTilt = arc * 0.22 * guy.hopSide;
 
         // Snappy cartoony squash & stretch
@@ -295,59 +295,49 @@
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
 
-        // --- Simple noodle legs + cute flat-bottomed feet ---
-        const legLift = arc * 10;
-        const legSwing = arc * 8 * guy.hopSide;
-
+        // --- Simple static noodle legs + cute flat-bottomed feet (no walk animation) ---
         ctx.lineWidth = 7.2;
         // Back/left leg
         ctx.beginPath();
         ctx.moveTo(-12, -36);
-        ctx.bezierCurveTo(-10 + legSwing * 0.4, -18, -14 + legSwing, -8 - legLift * 0.6, -16 + legSwing, -3 - legLift);
+        ctx.bezierCurveTo(-10, -18, -14, -8, -16, -3);
         ctx.stroke();
         ctx.lineWidth = 7.6;
         ctx.beginPath();
-        ctx.moveTo(-17 + legSwing, -2 - legLift);
-        ctx.lineTo(-4 + legSwing, -2 - legLift);
+        ctx.moveTo(-17, -2);
+        ctx.lineTo(-4, -2);
         ctx.stroke();
 
         // Front/right leg
         ctx.lineWidth = 7.2;
         ctx.beginPath();
         ctx.moveTo(12, -36);
-        ctx.bezierCurveTo(14 - legSwing * 0.4, -18, 12 - legSwing, -8 - legLift * 0.6, 8 - legSwing, -3 - legLift);
+        ctx.bezierCurveTo(14, -18, 12, -8, 8, -3);
         ctx.stroke();
         ctx.lineWidth = 7.6;
         ctx.beginPath();
-        ctx.moveTo(7 - legSwing, -2 - legLift);
-        ctx.lineTo(20 - legSwing, -2 - legLift);
+        ctx.moveTo(7, -2);
+        ctx.lineTo(20, -2);
         ctx.stroke();
 
-        // --- Simple noodle arms + round ball hands ---
-        const armUp = arc * 32;
-        const armIdle = Math.sin(guy.time * 3.2) * 2.0;
-
+        // --- Simple static noodle arms + round ball hands (no walk animation) ---
         ctx.lineWidth = 7.2;
         // Left arm
-        const lHandX = -45 - arc * 4;
-        const lHandY = -62 - armUp + armIdle;
         ctx.beginPath();
         ctx.moveTo(-13, -100);
-        ctx.bezierCurveTo(-36, -94 - armUp * 0.35, -46, -80 - armUp * 0.75, lHandX, lHandY);
+        ctx.bezierCurveTo(-36, -94, -46, -80, -45, -62);
         ctx.stroke();
         ctx.beginPath();
-        ctx.arc(lHandX, lHandY + 2, 7.0, 0, Math.PI * 2);
+        ctx.arc(-45, -60, 7.0, 0, Math.PI * 2);
         ctx.fill();
 
         // Right arm
-        const rHandX = 45 + arc * 4;
-        const rHandY = -62 - armUp - armIdle;
         ctx.beginPath();
         ctx.moveTo(13, -100);
-        ctx.bezierCurveTo(36, -94 - armUp * 0.35, 46, -80 - armUp * 0.75, rHandX, rHandY);
+        ctx.bezierCurveTo(36, -94, 46, -80, 45, -62);
         ctx.stroke();
         ctx.beginPath();
-        ctx.arc(rHandX, rHandY + 2, 7.0, 0, Math.PI * 2);
+        ctx.arc(45, -60, 7.0, 0, Math.PI * 2);
         ctx.fill();
 
         // --- 3 Smooth Stacked All-Black Balls (no fuzz!) ---
