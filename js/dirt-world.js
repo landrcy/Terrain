@@ -38,34 +38,37 @@
   //   +4 = Basalt       (jagged volcanic basalt)
   //   +5 = Spiky Basalt (higher, bold spiky volcanic spires)
   //   +6 = Snow         (soft, smooth alpine snow caps)
-  // Evenly-spaced elevation tiers (~0.09-0.12 apart) with generous margins so layers never squish together,
-  // extending all the way to 1.38 so huge Snow plateaus keep layering up through the middle!
+  // Evenly-spaced elevation tiers (~0.09-0.12 apart):
+  //   snap = 0.0 -> silky smooth contours (Mesa, Sandy Dirt, Dirt, Forest Dirt, Snow)
+  //   snap = 0.45 -> loose stone-block hugging (Low Mountain)
+  //   snap = 0.78 -> stronger stone-block edges (Mountain)
+  //   snap = 1.00 -> strict whole-block Voronoi basalt edges (Basalt & Spiky Basalt!)
   const TIERS = [
-    { level: -1, name: 'Sandy Dirt',   tex: 'sandy',  thresh: -0.45, h: 8,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 246, 228, 0.02)', wall: '#9c784f', lip: '#bd976a', out: '#4f3a23' },
-    { level: -1, name: 'Sandy Dirt',   tex: 'sandy',  thresh: -0.33, h: 7,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 248, 232, 0.06)', wall: '#8f6d46', lip: '#c49f72', out: '#4a351f' },
+    { level: -1, name: 'Sandy Dirt',   tex: 'sandy',  thresh: -0.45, h: 8,  snap: 0.00, spike: 0.00, smooth: 2, topTint: 'rgba(255, 246, 228, 0.02)', wall: '#9c784f', lip: '#bd976a', out: '#4f3a23' },
+    { level: -1, name: 'Sandy Dirt',   tex: 'sandy',  thresh: -0.33, h: 7,  snap: 0.00, spike: 0.00, smooth: 2, topTint: 'rgba(255, 248, 232, 0.06)', wall: '#8f6d46', lip: '#c49f72', out: '#4a351f' },
 
-    { level:  0, name: 'Dirt',         tex: 'dirt',   thresh: -0.22, h: 9,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 240, 218, 0.00)', wall: '#6e4d30', lip: '#85603e', out: '#3b2514' },
-    { level:  0, name: 'Dirt',         tex: 'dirt',   thresh: -0.09, h: 8,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 244, 224, 0.05)', wall: '#644429', lip: '#8c6746', out: '#362112' },
+    { level:  0, name: 'Dirt',         tex: 'dirt',   thresh: -0.22, h: 9,  snap: 0.00, spike: 0.00, smooth: 2, topTint: 'rgba(255, 240, 218, 0.00)', wall: '#6e4d30', lip: '#85603e', out: '#3b2514' },
+    { level:  0, name: 'Dirt',         tex: 'dirt',   thresh: -0.09, h: 8,  snap: 0.00, spike: 0.00, smooth: 2, topTint: 'rgba(255, 244, 224, 0.05)', wall: '#644429', lip: '#8c6746', out: '#362112' },
 
-    { level:  1, name: 'Forest Dirt',  tex: 'forest', thresh:  0.04, h: 9,  rock: 0.000, smooth: 2, topTint: 'rgba(20, 14, 8, 0.02)',     wall: '#4d3521', lip: '#63462d', out: '#291a0e' },
-    { level:  1, name: 'Forest Dirt',  tex: 'forest', thresh:  0.15, h: 8,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 246, 232, 0.06)', wall: '#442e1c', lip: '#6c4e34', out: '#24160b' },
+    { level:  1, name: 'Forest Dirt',  tex: 'forest', thresh:  0.04, h: 9,  snap: 0.00, spike: 0.00, smooth: 2, topTint: 'rgba(20, 14, 8, 0.02)',     wall: '#4d3521', lip: '#63462d', out: '#291a0e' },
+    { level:  1, name: 'Forest Dirt',  tex: 'forest', thresh:  0.15, h: 8,  snap: 0.00, spike: 0.00, smooth: 2, topTint: 'rgba(255, 246, 232, 0.06)', wall: '#442e1c', lip: '#6c4e34', out: '#24160b' },
 
-    { level:  2, name: 'Low Mountain', tex: 'stone',  thresh:  0.26, h: 15, rock: 0.016, smooth: 1, topTint: 'rgba(255, 255, 255, 0.01)', wall: '#565553', lip: '#6e6d6b', out: '#2c2b2a' },
-    { level:  2, name: 'Low Mountain', tex: 'stone',  thresh:  0.36, h: 13, rock: 0.020, smooth: 1, topTint: 'rgba(255, 255, 255, 0.07)', wall: '#4c4b49', lip: '#767573', out: '#262524' },
+    { level:  2, name: 'Low Mountain', tex: 'stone',  thresh:  0.26, h: 15, snap: 0.45, spike: 0.00, smooth: 1, topTint: 'rgba(255, 255, 255, 0.01)', wall: '#565553', lip: '#6e6d6b', out: '#2c2b2a' },
+    { level:  2, name: 'Low Mountain', tex: 'stone',  thresh:  0.36, h: 13, snap: 0.55, spike: 0.00, smooth: 1, topTint: 'rgba(255, 255, 255, 0.07)', wall: '#4c4b49', lip: '#767573', out: '#262524' },
 
-    { level:  3, name: 'Mountain',     tex: 'stone',  thresh:  0.46, h: 17, rock: 0.030, smooth: 1, topTint: 'rgba(16, 18, 24, 0.25)',    wall: '#3a3b40', lip: '#4e5057', out: '#1a1b20' },
-    { level:  3, name: 'Mountain',     tex: 'stone',  thresh:  0.56, h: 14, rock: 0.036, smooth: 1, topTint: 'rgba(14, 16, 22, 0.32)',    wall: '#313237', lip: '#474951', out: '#16171c' },
+    { level:  3, name: 'Mountain',     tex: 'stone',  thresh:  0.46, h: 17, snap: 0.78, spike: 0.00, smooth: 0, topTint: 'rgba(16, 18, 24, 0.25)',    wall: '#3a3b40', lip: '#4e5057', out: '#1a1b20' },
+    { level:  3, name: 'Mountain',     tex: 'stone',  thresh:  0.56, h: 14, snap: 0.85, spike: 0.00, smooth: 0, topTint: 'rgba(14, 16, 22, 0.32)',    wall: '#313237', lip: '#474951', out: '#16171c' },
 
-    { level:  4, name: 'Basalt',       tex: 'basalt', thresh:  0.66, h: 19, rock: 0.052, smooth: 0, topTint: 'rgba(10, 12, 18, 0.06)',    wall: '#22242c', lip: '#343743', out: '#0d0e12' },
-    { level:  4, name: 'Basalt',       tex: 'basalt', thresh:  0.75, h: 16, rock: 0.062, smooth: 0, topTint: 'rgba(255, 255, 255, 0.05)', wall: '#1b1d25', lip: '#2f323f', out: '#0a0b0f' },
+    { level:  4, name: 'Basalt',       tex: 'basalt', thresh:  0.66, h: 19, snap: 1.00, spike: 0.02, smooth: 0, topTint: 'rgba(10, 12, 18, 0.06)',    wall: '#22242c', lip: '#343743', out: '#0d0e12' },
+    { level:  4, name: 'Basalt',       tex: 'basalt', thresh:  0.75, h: 16, snap: 1.00, spike: 0.03, smooth: 0, topTint: 'rgba(255, 255, 255, 0.05)', wall: '#1b1d25', lip: '#2f323f', out: '#0a0b0f' },
 
-    { level:  5, name: 'Spiky Basalt', tex: 'basalt', thresh:  0.84, h: 22, rock: 0.084, smooth: 0, topTint: 'rgba(6, 8, 14, 0.14)',      wall: '#181a21', lip: '#2a2d39', out: '#08090c' },
-    { level:  5, name: 'Spiky Basalt', tex: 'basalt', thresh:  0.93, h: 18, rock: 0.096, smooth: 0, topTint: 'rgba(255, 255, 255, 0.06)', wall: '#12141a', lip: '#242732', out: '#06070a' },
+    { level:  5, name: 'Spiky Basalt', tex: 'basalt', thresh:  0.84, h: 22, snap: 1.00, spike: 0.045, smooth: 0, topTint: 'rgba(6, 8, 14, 0.14)',     wall: '#181a21', lip: '#2a2d39', out: '#08090c' },
+    { level:  5, name: 'Spiky Basalt', tex: 'basalt', thresh:  0.93, h: 18, snap: 1.00, spike: 0.055, smooth: 0, topTint: 'rgba(255, 255, 255, 0.06)', wall: '#12141a', lip: '#242732', out: '#06070a' },
 
-    { level:  6, name: 'Snow',         tex: 'snow',   thresh:  1.02, h: 12, rock: 0.000, smooth: 2, topTint: 'rgba(202, 226, 244, 0.16)', wall: '#9ab8d2', lip: '#cce2f4', out: '#4f718b' },
-    { level:  6, name: 'Snow',         tex: 'snow',   thresh:  1.14, h: 11, rock: 0.000, smooth: 2, topTint: 'rgba(226, 242, 254, 0.18)', wall: '#adc9df', lip: '#dfeffb', out: '#5a7e98' },
-    { level:  6, name: 'Snow',         tex: 'snow',   thresh:  1.26, h: 10, rock: 0.000, smooth: 2, topTint: 'rgba(244, 250, 255, 0.22)', wall: '#c0d8eb', lip: '#eef7fd', out: '#658aa4' },
-    { level:  6, name: 'Snow',         tex: 'snow',   thresh:  1.38, h: 9,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 255, 255, 0.28)', wall: '#d4e6f5', lip: '#f8fcff', out: '#7196b0' },
+    { level:  6, name: 'Snow',         tex: 'snow',   thresh:  1.02, h: 12, snap: 0.00, spike: 0.00, smooth: 2, topTint: 'rgba(202, 226, 244, 0.16)', wall: '#9ab8d2', lip: '#cce2f4', out: '#4f718b' },
+    { level:  6, name: 'Snow',         tex: 'snow',   thresh:  1.14, h: 11, snap: 0.00, spike: 0.00, smooth: 2, topTint: 'rgba(226, 242, 254, 0.18)', wall: '#adc9df', lip: '#dfeffb', out: '#5a7e98' },
+    { level:  6, name: 'Snow',         tex: 'snow',   thresh:  1.26, h: 10, snap: 0.00, spike: 0.00, smooth: 2, topTint: 'rgba(244, 250, 255, 0.22)', wall: '#c0d8eb', lip: '#eef7fd', out: '#658aa4' },
+    { level:  6, name: 'Snow',         tex: 'snow',   thresh:  1.38, h: 9,  snap: 0.00, spike: 0.00, smooth: 2, topTint: 'rgba(255, 255, 255, 0.28)', wall: '#d4e6f5', lip: '#f8fcff', out: '#7196b0' },
   ];
 
   const state = {
@@ -151,7 +154,7 @@
   // ---------------------------------------------------------------------------
   // Fast Rectangular Marching Squares -> Closed/Open Polygons + Optional Chaikin
   // ---------------------------------------------------------------------------
-  function extractLoops(hField, rField, thresh, rockAmp, smoothPasses, baseX, baseY, W, H) {
+  function extractLoops(field, thresh, smoothPasses, baseX, baseY, W, H) {
     const edgeMap = new Map();
     const edgeId = (ex, ey, dir) => ((ey + 1024) * 4096 + (ex + 1024)) * 2 + dir;
 
@@ -171,11 +174,10 @@
       const row0 = gy * W;
       const row1 = row0 + W;
       for (let gx = 0; gx < W - 1; gx++) {
-        const i0 = row0 + gx, i1 = i0 + 1, i2 = row1 + gx + 1, i3 = row1 + gx;
-        const v0 = thresh - (hField[i0] + rField[i0] * rockAmp);
-        const v1 = thresh - (hField[i1] + rField[i1] * rockAmp);
-        const v2 = thresh - (hField[i2] + rField[i2] * rockAmp);
-        const v3 = thresh - (hField[i3] + rField[i3] * rockAmp);
+        const v0 = thresh - field[row0 + gx];
+        const v1 = thresh - field[row0 + gx + 1];
+        const v2 = thresh - field[row1 + gx + 1];
+        const v3 = thresh - field[row1 + gx];
 
         const mask = (v0 < 0 ? 8 : 0) | (v1 < 0 ? 4 : 0) | (v2 < 0 ? 2 : 0) | (v3 < 0 ? 1 : 0);
         if (mask === 0 || mask === 15) continue;
@@ -364,7 +366,21 @@
   }
 
   let scratchH = new Float32Array(128 * 128);
-  let scratchR = new Float32Array(128 * 128);
+  let scratchStoneH = new Float32Array(128 * 128);
+  let scratchBasaltH = new Float32Array(128 * 128);
+  let scratchBasaltSpike = new Float32Array(128 * 128);
+  let scratchTierH = new Float32Array(128 * 128);
+
+  /** O(1) lookup of Voronoi cell-center height (so basalt/stone cliffs finish whole polygonal blocks!) */
+  function sampleVoronoiCellHeight(lookup, wx, wy) {
+    const sz = lookup.size;
+    const tx = ((wx | 0) % sz + sz) % sz;
+    const ty = ((wy | 0) % sz + sz) % sz;
+    const idx = (ty * sz + tx) * 2;
+    const cx = wx + lookup.offsets[idx];
+    const cy = wy + lookup.offsets[idx + 1];
+    return { h: sampleDirtHeight(cx, cy), cx, cy };
+  }
 
   function bakeChunk(cx, cy) {
     const c = document.createElement('canvas');
@@ -382,9 +398,13 @@
     const padBot = Math.max(PAD_SIDE + 2, Math.ceil((totalMaxH + 28) / CELL));
     const gridW = GRID + PAD_SIDE * 2;
     const gridH = GRID + padTop + padBot;
-    if (scratchH.length < gridW * gridH) {
-      scratchH = new Float32Array(gridW * gridH);
-      scratchR = new Float32Array(gridW * gridH);
+    const gridLen = gridW * gridH;
+    if (scratchH.length < gridLen) {
+      scratchH = new Float32Array(gridLen);
+      scratchStoneH = new Float32Array(gridLen);
+      scratchBasaltH = new Float32Array(gridLen);
+      scratchBasaltSpike = new Float32Array(gridLen);
+      scratchTierH = new Float32Array(gridLen);
     }
 
     const worldX = cx * TILE_WORLD;
@@ -400,41 +420,88 @@
     g.translate(-worldX, -worldY);
     drawSeamlessNoiseSurface(g, 'mesa', worldX, worldY, 0);
 
-    // Sample heightfield + rock jitter ONCE on the compact asymmetric grid
+    // Sample smooth base heightfield ONCE on the compact asymmetric grid
     let maxVal = -9;
     for (let gy = 0; gy < gridH; gy++) {
       const wy = baseY + gy * CELL;
       const row = gy * gridW;
       for (let gx = 0; gx < gridW; gx++) {
-        const wx = baseX + gx * CELL;
-        const v = sampleDirtHeight(wx, wy);
+        const v = sampleDirtHeight(baseX + gx * CELL, wy);
         scratchH[row + gx] = v;
         if (v > maxVal) maxVal = v;
-        // Only pay for rock jitter where terrain can reach Low Mountain (+1) or higher!
-        scratchR[row + gx] = v > 0.04 ? sampleRockJitter(wx, wy) : 0;
+      }
+    }
+
+    // Lazily sample Stone / Basalt Voronoi cell-center fields ONLY if this chunk reaches mountains!
+    const needStone = maxVal > 0.14;
+    const needBasalt = maxVal > 0.54;
+    if (needStone) {
+      const stoneLookup = state.cellLookups.stone;
+      for (let gy = 0; gy < gridH; gy++) {
+        const wy = baseY + gy * CELL;
+        const row = gy * gridW;
+        for (let gx = 0; gx < gridW; gx++) {
+          const idx = row + gx;
+          if (scratchH[idx] > 0.10) {
+            scratchStoneH[idx] = sampleVoronoiCellHeight(stoneLookup, baseX + gx * CELL, wy).h;
+          } else {
+            scratchStoneH[idx] = scratchH[idx];
+          }
+        }
+      }
+    }
+    if (needBasalt) {
+      const basaltLookup = state.cellLookups.basalt;
+      for (let gy = 0; gy < gridH; gy++) {
+        const wy = baseY + gy * CELL;
+        const row = gy * gridW;
+        for (let gx = 0; gx < gridW; gx++) {
+          const idx = row + gx;
+          if (scratchH[idx] > 0.50) {
+            const res = sampleVoronoiCellHeight(basaltLookup, baseX + gx * CELL, wy);
+            scratchBasaltH[idx] = res.h;
+            // Per-cell deterministic spike so whole basalt columns jut out cleanly without cutting a block!
+            scratchBasaltSpike[idx] = state.rockNoise.sample(res.cx * 0.04, res.cy * 0.04);
+          } else {
+            scratchBasaltH[idx] = scratchH[idx];
+            scratchBasaltSpike[idx] = 0;
+          }
+        }
       }
     }
 
     const outW = state.outlineWidth;
     const minB = baseX, maxB = baseX + (gridW - 1) * CELL;
     const minBy = baseY, maxBy = baseY + (gridH - 1) * CELL;
+    const midGx = PAD_SIDE + (GRID >> 1);
+    const midGy = padTop + (GRID >> 1);
+    const midIdx = midGy * gridW + midGx;
+    const centerX = baseX + midGx * CELL;
+    const centerY = baseY + midGy * CELL;
 
     let prevH = 0;
     for (let t = 0; t < TIERS.length; t++) {
       const tier = TIERS[t];
-      // Early out once chunk's highest point + max possible rock jitter is below this tier
-      if (maxVal + tier.rock * 1.25 < tier.thresh) break;
+      if (maxVal + 0.10 < tier.thresh) break;
 
       const stepH = tier.h * hMult;
       const topH = prevH + stepH;
 
-      const loops = extractLoops(scratchH, scratchR, tier.thresh, tier.rock, tier.smooth, baseX, baseY, gridW, gridH);
-      const midGx = PAD_SIDE + (GRID >> 1);
-      const midGy = padTop + (GRID >> 1);
-      const midIdx = midGy * gridW + midGx;
-      const centerVal = scratchH[midIdx] + scratchR[midIdx] * tier.rock;
-      const centerX = baseX + midGx * CELL;
-      const centerY = baseY + midGy * CELL;
+      // Pick or blend the exact field for this tier (smooth vs loose stone blocks vs strict basalt blocks!)
+      let activeField = scratchH;
+      if (tier.snap > 0) {
+        const cellSrc = tier.tex === 'basalt' ? scratchBasaltH : scratchStoneH;
+        const snap = tier.snap;
+        const invSnap = 1 - snap;
+        const spike = tier.spike;
+        for (let i = 0; i < gridLen; i++) {
+          scratchTierH[i] = scratchH[i] * invSnap + cellSrc[i] * snap + (spike > 0 ? scratchBasaltSpike[i] * spike : 0);
+        }
+        activeField = scratchTierH;
+      }
+
+      const loops = extractLoops(activeField, tier.thresh, tier.smooth, baseX, baseY, gridW, gridH);
+      const centerVal = activeField[midIdx];
       const closedPolys = buildClosedPolygons(loops, centerVal, centerX, centerY, tier.thresh, minB, maxB, minBy, maxBy);
       if (closedPolys.length === 0) {
         prevH = topH;
@@ -846,6 +913,10 @@
   state.tiles = {
     stone: global.TerrainVoronoi.getPatternTile('stone', true),
     basalt: global.TerrainVoronoi.getPatternTile('basalt', true),
+  };
+  state.cellLookups = {
+    stone: global.TerrainVoronoi.getCellCenterLookup('stone'),
+    basalt: global.TerrainVoronoi.getCellCenterLookup('basalt'),
   };
   initNoise(state.seed);
   resize();

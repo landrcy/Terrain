@@ -316,7 +316,99 @@
   }
 
   const voronoiGeomCache = {};
+  const voronoiCenterMapCache = {};
   const tileCache = new Map();
+
+  /**
+   * Build a 512x512 O(1) lookup table mapping every pixel (x, y) in the Voronoi tile
+   * to the (dx, dy) offset to its owning polygonal cell's centroid.
+   * Lets terrain edges snap cleanly along exact Stone / Basalt texture blocks!
+   */
+  function getCellCenterLookup(variant = 'stone') {
+    if (voronoiCenterMapCache[variant]) return voronoiCenterMapCache[variant];
+    const geom = getVoronoiGeometry(variant);
+    const size = geom.tileSize;
+    const cells = geom.cells;
+
+    // Precompute centroid of each Voronoi cell
+    const cxArr = new Float32Array(cells.length);
+    const cyArr = new Float32Array(cells.length);
+    for (let i = 0; i < cells.length; i++) {
+      const poly = cells[i].poly;
+      let sx = 0, sy = 0;
+      for (let j = 0; j < poly.length; j++) { sx += poly[j].x; sy += poly[j].y; }
+      cxArr[i] = sx / Math.max(1, poly.length);
+      cyArr[i] = sy / Math.max(1, poly.length);
+    }
+
+    // Rasterize cell IDs (1-indexed encoded in RGB) onto a 512x512 offscreen canvas (runs once, ~3ms)
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const g = c.getContext('2d');
+    g.imageSmoothingEnabled = false;
+    g.fillStyle = '#000000';
+    g.fillRect(0, 0, size, size);
+
+    for (let i = 0; i < cells.length; i++) {
+      const poly = cells[i].poly;
+      if (poly.length < 3) continue;
+      const id = i + 1;
+      const r = (id >> 8) & 255;
+      const gr = id & 255;
+      g.fillStyle = `rgb(${r},${gr},0)`;
+
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (let j = 0; j < poly.length; j++) {
+        if (poly[j].x < minX) minX = poly[j].x;
+        if (poly[j].x > maxX) maxX = poly[j].x;
+        if (poly[j].y < minY) minY = poly[j].y;
+        if (poly[j].y > maxY) maxY = poly[j].y;
+      }
+      const oxList = [0];
+      if (minX < 0) oxList.push(size);
+      if (maxX > size) oxList.push(-size);
+      const oyList = [0];
+      if (minY < 0) oyList.push(size);
+      if (maxY > size) oyList.push(-size);
+
+      for (let a = 0; a < oxList.length; a++) {
+        for (let b = 0; b < oyList.length; b++) {
+          const ox = oxList[a], oy = oyList[b];
+          g.beginPath();
+          g.moveTo(poly[0].x + ox, poly[0].y + oy);
+          for (let j = 1; j < poly.length; j++) g.lineTo(poly[j].x + ox, poly[j].y + oy);
+          g.closePath();
+          g.fill();
+        }
+      }
+    }
+
+    const img = g.getImageData(0, 0, size, size).data;
+    const offsets = new Int16Array(size * size * 2);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const p = (y * size + x) * 4;
+        const id = (img[p] << 8) | img[p + 1];
+        if (id > 0 && id <= cells.length) {
+          let dx = cxArr[id - 1] - x;
+          let dy = cyArr[id - 1] - y;
+          // Shortest wrapped toroidal delta
+          if (dx > size * 0.5) dx -= size;
+          else if (dx < -size * 0.5) dx += size;
+          if (dy > size * 0.5) dy -= size;
+          else if (dy < -size * 0.5) dy += size;
+          const outIdx = (y * size + x) * 2;
+          offsets[outIdx] = Math.round(dx);
+          offsets[outIdx + 1] = Math.round(dy);
+        }
+      }
+    }
+
+    const result = { size, offsets };
+    voronoiCenterMapCache[variant] = result;
+    return result;
+  }
 
   function getVoronoiGeometry(variant = 'stone') {
     if (!voronoiGeomCache[variant]) {
@@ -1079,6 +1171,7 @@
     STYLES,
     getPatternTile,
     getCookieEdgeTile,
+    getCellCenterLookup,
     buildSvgPattern,
   };
 })(window);
