@@ -197,7 +197,13 @@
       </svg>
       <span>Giant</span>
     </button>
-    <button class="tool-btn" data-tool="basalt" title="Left-drag: Paint Basalt • Right-drag: Erase Basalt • [ / ] Size (6)">
+    <button class="tool-btn" data-tool="rpg" title="Left-click/drag: Spawn Paint RPG Guy • Right-click: Delete (6)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M2 13h14l5-2.5L16 8H2v5z"/><path d="M7 13v5M12 13v4"/>
+      </svg>
+      <span>RPG</span>
+    </button>
+    <button class="tool-btn" data-tool="basalt" title="Left-drag: Paint Basalt • Right-drag: Erase Basalt • [ / ] Size (7)">
       <span class="basalt-chip"></span>
       <span>Basalt</span>
     </button>
@@ -337,12 +343,57 @@
           osc.stop(t + 0.27);
         }
 
+        // Punchy watery paint-explosion boom for RPG!
+        function playPaintBoom() {
+          if (muted) return;
+          const now = performance.now();
+          if (now - lastPlayed.hit < 80) return;
+          lastPlayed.hit = now;
+          const c = ensure();
+          if (!c) return;
+          const t = c.currentTime;
+
+          // Deep thump
+          const osc = c.createOscillator();
+          const gain = c.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(140, t);
+          osc.frequency.exponentialRampToValueAtTime(34, t + 0.22);
+          gain.gain.setValueAtTime(0.36, t);
+          gain.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
+          osc.connect(gain);
+          gain.connect(c.destination);
+          osc.start(t);
+          osc.stop(t + 0.26);
+
+          // Splashy filtered noise burst
+          const bufLen = Math.floor(c.sampleRate * 0.24);
+          const buf = c.createBuffer(1, bufLen, c.sampleRate);
+          const data = buf.getChannelData(0);
+          for (let i = 0; i < bufLen; i++) data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufLen * 0.35));
+          const noise = c.createBufferSource();
+          noise.buffer = buf;
+          const filt = c.createBiquadFilter();
+          filt.type = 'bandpass';
+          filt.frequency.setValueAtTime(1100, t);
+          filt.frequency.exponentialRampToValueAtTime(320, t + 0.22);
+          filt.Q.value = 1.4;
+          const ng = c.createGain();
+          ng.gain.setValueAtTime(0.32, t);
+          ng.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+          noise.connect(filt);
+          filt.connect(ng);
+          ng.connect(c.destination);
+          noise.start(t);
+        }
+
         return {
           unlock: ensure,
           gun: () => playSample('gun', 0.28, 65, 0.94, 1.10),
           bow: () => playSample('bow', 0.34, 55, 0.90, 1.12),
           hit: playSoftHit,
           stomp: playStomp,
+          paintBoom: playPaintBoom,
           toggleMute: () => {
             muted = !muted;
             btnMute.textContent = muted ? '🔇' : '🔊';
@@ -388,7 +439,7 @@
         };
       }
 
-      let activeTool = 'spawn'; // 'spawn' | 'archer' | 'shield' | 'gun' | 'giant' | 'basalt'
+      let activeTool = 'spawn'; // 'spawn' | 'archer' | 'shield' | 'gun' | 'giant' | 'rpg' | 'basalt'
       let basaltBrushSize = 46;
       let spaceHeld = false;
       let battleActive = false;
@@ -398,7 +449,7 @@
       function setTool(tool) {
         activeTool = tool;
         toolBtns.forEach((b) => b.classList.toggle('active', b.dataset.tool === tool));
-        if (tool === 'spawn' || tool === 'archer' || tool === 'shield' || tool === 'gun' || tool === 'giant') {
+        if (tool === 'spawn' || tool === 'archer' || tool === 'shield' || tool === 'gun' || tool === 'giant' || tool === 'rpg') {
           hint.textContent = 'Left side = Blue • Right side = Red • Right-click: Delete • Space: Fight / Reset • Middle-drag: Pan';
           canvas.style.cursor = 'crosshair';
         } else {
@@ -439,7 +490,10 @@
       const arrows = [];       // Flying arcing bow lines
       const stuckArrows = [];  // Simple lines stuck into the ground at an angle!
       const bullets = [];      // Super fast yellow gun bullets!
-      const shockwaves = [];   // Giant stomp AOE shockwave rings!
+      const rockets = [];      // Flying RPG rockets!
+      const paintDrops = [];   // Flying liquid paint droplets from RPG explosions!
+      const paintSplats = [];  // Permanent team-colored paint splatters on the tan ground!
+      const shockwaves = [];   // Giant stomp & RPG shockwave rings!
       const debris = [];       // Shattered pieces & eye bits that settle into a puddle on the floor!
 
       // -----------------------------------------------------------------------
@@ -795,6 +849,9 @@
         arrows.length = 0;
         stuckArrows.length = 0;
         bullets.length = 0;
+        rockets.length = 0;
+        paintDrops.length = 0;
+        paintSplats.length = 0;
         shockwaves.length = 0;
         screenShake = 0;
         if (savedFormation && savedFormation.length > 0) {
@@ -819,6 +876,9 @@
         arrows.length = 0;
         stuckArrows.length = 0;
         bullets.length = 0;
+        rockets.length = 0;
+        paintDrops.length = 0;
+        paintSplats.length = 0;
         shockwaves.length = 0;
         screenShake = 0;
         savedFormation = null;
@@ -839,6 +899,7 @@
         const isShield = unitType === 'shield';
         const isGun = unitType === 'gun';
         const isGiant = unitType === 'giant';
+        const isRpg = unitType === 'rpg';
         const g = {
           id: nextId++,
           team,
@@ -850,15 +911,15 @@
           moveVx: 0,
           moveVy: 0,
           scale: isGiant ? 1.54 : isShield ? 0.335 : 0.308, // Giant is 5x bigger!
-          speed: isGiant ? (132 + Math.random() * 10) : isShield ? (145 + Math.random() * 14) : (isArcher || isGun) ? (168 + Math.random() * 18) : (195 + Math.random() * 22),
+          speed: isGiant ? (132 + Math.random() * 10) : isShield ? (145 + Math.random() * 14) : isRpg ? (152 + Math.random() * 14) : (isArcher || isGun) ? (168 + Math.random() * 18) : (195 + Math.random() * 22),
           facing: team === 'blue' ? 1 : -1,
           facingBlend: team === 'blue' ? 1 : -1,
 
           // Combat stats
-          hp: isGiant ? 1400 : isShield ? 260 : (isArcher || isGun) ? 80 : 100,
-          maxHp: isGiant ? 1400 : isShield ? 260 : (isArcher || isGun) ? 80 : 100,
+          hp: isGiant ? 1400 : isShield ? 260 : isRpg ? 90 : (isArcher || isGun) ? 80 : 100,
+          maxHp: isGiant ? 1400 : isShield ? 260 : isRpg ? 90 : (isArcher || isGun) ? 80 : 100,
           crackVariant: Math.floor(Math.random() * 4),
-          attackCooldown: Math.random() * 0.25,
+          attackCooldown: isRpg ? (0.4 + Math.random() * 0.4) : (Math.random() * 0.25),
           lungeT: 0,
           lungeDx: 0,
           lungeDy: 0,
@@ -893,7 +954,8 @@
         const unitType = activeTool === 'archer' ? 'archer'
           : activeTool === 'shield' ? 'shield'
           : activeTool === 'gun' ? 'gun'
-          : activeTool === 'giant' ? 'giant' : 'melee';
+          : activeTool === 'giant' ? 'giant'
+          : activeTool === 'rpg' ? 'rpg' : 'melee';
         createGuy(wx, wy, null, unitType);
         return true;
       }
@@ -1077,6 +1139,118 @@
         }
       }
 
+      // Paint splat helper: creates an organic liquid paint splatter on the tan arena floor!
+      function addPaintSplat(x, y, baseR, col) {
+        if (isBlocked(x, y, 2)) return;
+        const blobs = [{ dx: 0, dy: 0, rx: baseR, ry: baseR * 0.66 }];
+        const extra = 2 + Math.floor(Math.random() * 3);
+        for (let i = 0; i < extra; i++) {
+          const ang = Math.random() * Math.PI * 2;
+          const dist = baseR * (0.65 + Math.random() * 0.95);
+          const br = baseR * (0.22 + Math.random() * 0.36);
+          blobs.push({
+            dx: Math.cos(ang) * dist,
+            dy: Math.sin(ang) * dist * 0.68,
+            rx: br,
+            ry: br * 0.68,
+          });
+        }
+        paintSplats.push({ x, y, col, blobs });
+        if (paintSplats.length > 520) paintSplats.shift();
+      }
+
+      function fireRocket(shooter, target) {
+        const sx = shooter.x + shooter.facing * 24;
+        const sy = shooter.y - 34;
+        const spread = (Math.random() - 0.5) * 0.08;
+        const ang = Math.atan2((target.y - 22) - sy, target.x - sx) + spread;
+        const spd = 520;
+        const dist = Math.hypot(target.x - sx, target.y - sy);
+        rockets.push({
+          team: shooter.team,
+          x: sx,
+          y: sy,
+          vx: Math.cos(ang) * spd,
+          vy: Math.sin(ang) * spd,
+          life: Math.min(1.25, (dist + 40) / spd),
+          smokeT: 0,
+        });
+        // Backblast smoke puff behind the RPG launcher!
+        puffs.push({
+          x: shooter.x - shooter.facing * 20,
+          y: shooter.y - 32,
+          vx: -shooter.facing * 65,
+          vy: -12,
+          r: 5.5,
+          col: 'rgba(180, 180, 188, ',
+          t: 0,
+          dur: 0.36,
+        });
+        SFX.gun();
+      }
+
+      // Team-colored Paint Explosion: bursts liquid paint droplets that arc and paint the ground!
+      function explodeRocket(wx, wy, team, deadSet) {
+        const AOE_R = 96;
+        const tc = TEAM_COLORS[team];
+        const colMain = `rgb(${tc.hi[0]}, ${tc.hi[1]}, ${tc.hi[2]})`;
+        const colLight = `rgba(${Math.min(255, tc.hi[0] + 55)}, ${Math.min(255, tc.hi[1] + 55)}, ${Math.min(255, tc.hi[2] + 55)}, 0.85)`;
+
+        shockwaves.push({
+          x: wx,
+          y: wy,
+          maxR: AOE_R * 0.85,
+          t: 0,
+          dur: 0.28,
+          col: `rgba(${tc.hi[0]}, ${tc.hi[1]}, ${tc.hi[2]}, `,
+        });
+        addPaintSplat(wx, wy, 16 + Math.random() * 8, colMain);
+        screenShake = Math.min(10, screenShake + 4.5);
+        SFX.paintBoom();
+
+        // Launch 22 arcing paint/water droplets outward that splatter and paint the tan floor on landing!
+        for (let i = 0; i < 22; i++) {
+          const ang = Math.random() * Math.PI * 2;
+          const spd = 45 + Math.random() * 210;
+          paintDrops.push({
+            x: wx + (Math.random() - 0.5) * 10,
+            y: wy + (Math.random() - 0.5) * 6,
+            z: 8 + Math.random() * 14,
+            vx: Math.cos(ang) * spd,
+            vy: Math.sin(ang) * spd * 0.72,
+            vz: 140 + Math.random() * 210,
+            r: 3.0 + Math.random() * 4.2,
+            col: colMain,
+            sheen: colLight,
+          });
+        }
+
+        // AOE blast damage + knockback to enemies
+        for (let j = 0; j < guys.length; j++) {
+          const target = guys[j];
+          if (target.team === team || deadSet.has(target)) continue;
+          const dx = target.x - wx;
+          const dy = target.y - wy;
+          const dist = Math.hypot(dx, dy);
+          const hitR = AOE_R + (target.unitType === 'giant' ? 38 : 0);
+          if (dist <= hitR) {
+            const falloff = Math.max(0.4, 1 - dist / hitR);
+            const inv = dist > 0.001 ? 1 / dist : 1;
+            const ux = dx * inv, uy = dy * inv;
+            const kbMult = target.unitType === 'giant' ? 0.2 : 1.0;
+            target.hp -= (64 + Math.random() * 16) * falloff;
+            target.hitFlash = 1.0;
+            target.vx += ux * 310 * falloff * kbMult;
+            target.vy += uy * 230 * falloff * kbMult;
+            if (target.hp <= 0) {
+              deadSet.add(target);
+              spawnPuffs(target.x, target.y - 14, target.unitType === 'giant' ? 14 : 7, target.team);
+              spawnShatterPuddle(target.x, target.y, target.team, ux * 220, uy * 160);
+            }
+          }
+        }
+      }
+
       // Shatter a defeated guy into a puddle of broken pieces + their little eyeball on the floor!
       function spawnShatterPuddle(wx, wy, team, impulseX = 0, impulseY = 0) {
         const tc = TEAM_COLORS[team];
@@ -1182,6 +1356,8 @@
         } else if (e.key === '5') {
           setTool('giant');
         } else if (e.key === '6') {
+          setTool('rpg');
+        } else if (e.key === '7') {
           setTool('basalt');
         } else if (e.key === 'm' || e.key === 'M') {
           SFX.toggleMute();
@@ -1227,7 +1403,7 @@
 
         if (pointer.rightDown) {
           deleteGuyAt(w.x, w.y);
-        } else if (pointer.leftDown && (activeTool === 'spawn' || activeTool === 'archer' || activeTool === 'shield' || activeTool === 'gun' || activeTool === 'giant')) {
+        } else if (pointer.leftDown && (activeTool === 'spawn' || activeTool === 'archer' || activeTool === 'shield' || activeTool === 'gun' || activeTool === 'giant' || activeTool === 'rpg')) {
           trySpawnAt(w.x, w.y);
         }
       });
@@ -1587,6 +1763,72 @@
           // Restore body color for stacked balls
           ctx.strokeStyle = bodyColor;
           ctx.fillStyle = bodyColor;
+        } else if (guy.unitType === 'rpg') {
+          // Both arms reach up to hold the 3-color RPG launcher on his shoulder!
+          ctx.beginPath();
+          ctx.moveTo(-13, -100);
+          ctx.quadraticCurveTo(-2, -108, 6, -110);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(7, -110, 6.8, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.moveTo(13, -100);
+          ctx.quadraticCurveTo(26, -106, 30, -110);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(31, -110, 6.8, 0, Math.PI * 2);
+          ctx.fill();
+
+          // 3-Color RPG Launcher: 2 shades of black (#242830 tube + #0c0e12 grips/exhaust) + 1 army green (#3f7d3a warhead)!
+          ctx.save();
+          ctx.translate(14, -120);
+          const isFlash = guy.hitFlash > 0;
+          const blkTube = isFlash ? '#ffffff' : '#242830';   // Shade 1 of black (dark charcoal)
+          const blkDeep = isFlash ? '#ffffff' : '#0b0d11';   // Shade 2 of black (deep jet black)
+          const rpgGreen = isFlash ? '#ffffff' : '#3f7d3a';  // 1 Green for the RPG warhead!
+
+          // Rear flared exhaust cone (deep black)
+          ctx.fillStyle = blkDeep;
+          ctx.beginPath();
+          ctx.moveTo(-46, -11);
+          ctx.lineTo(-34, -7);
+          ctx.lineTo(-34, 7);
+          ctx.lineTo(-46, 11);
+          ctx.closePath();
+          ctx.fill();
+
+          // Main launcher tube (dark charcoal black)
+          ctx.fillStyle = blkTube;
+          ctx.beginPath();
+          ctx.roundRect(-36, -7.5, 76, 15, 3);
+          ctx.fill();
+
+          // Grips, collar rings, & iron sight (deep jet black)
+          ctx.fillStyle = blkDeep;
+          ctx.fillRect(-10, 7, 8, 13);
+          ctx.fillRect(14, 7, 8, 13);
+          ctx.fillRect(-20, -8.5, 6, 17);
+          ctx.fillRect(28, -8.5, 8, 17);
+          ctx.fillRect(20, -14, 4, 7);
+
+          // Olive-green RPG warhead sticking out the front (reappears as reload finishes!)
+          if (guy.attackCooldown < 1.0) {
+            ctx.fillStyle = rpgGreen;
+            ctx.beginPath();
+            ctx.moveTo(39, -5);
+            ctx.lineTo(52, -11.5);
+            ctx.lineTo(74, 0);
+            ctx.lineTo(52, 11.5);
+            ctx.lineTo(39, 5);
+            ctx.closePath();
+            ctx.fill();
+          }
+          ctx.restore();
+
+          ctx.strokeStyle = bodyColor;
+          ctx.fillStyle = bodyColor;
         } else {
           // Standard melee arms
           ctx.beginPath();
@@ -1828,7 +2070,7 @@
         lastTime = now;
 
         // Zero-cooldown non-overlapping hold-spawn!
-        if (pointer.leftDown && (activeTool === 'spawn' || activeTool === 'archer' || activeTool === 'shield' || activeTool === 'gun' || activeTool === 'giant') && !pointer.panning) {
+        if (pointer.leftDown && (activeTool === 'spawn' || activeTool === 'archer' || activeTool === 'shield' || activeTool === 'gun' || activeTool === 'giant' || activeTool === 'rpg') && !pointer.panning) {
           trySpawnAt(pointer.wx, pointer.wy);
         }
         if (screenShake > 0) screenShake = Math.max(0, screenShake - dt * 26);
@@ -1880,11 +2122,12 @@
 
               const isArcher = g.unitType === 'archer';
               const isGun = g.unitType === 'gun';
+              const isRpg = g.unitType === 'rpg';
               const isGiant = g.unitType === 'giant';
               const targetGiantBonus = nearest.unitType === 'giant' ? 42 : 0;
-              const ATTACK_RANGE = isArcher ? 520 : isGun ? 380 : isGiant ? (85 + targetGiantBonus) : (27 + targetGiantBonus);
+              const ATTACK_RANGE = isArcher ? 520 : isRpg ? 450 : isGun ? 380 : isGiant ? (85 + targetGiantBonus) : (27 + targetGiantBonus);
               const canShoot = (isArcher && bestDist <= ATTACK_RANGE) ||
-                (isGun && bestDist <= ATTACK_RANGE && hasLineOfSight(g.x, g.y, nearest.x, nearest.y, GUY_WALL_RADIUS));
+                ((isGun || isRpg) && bestDist <= ATTACK_RANGE && hasLineOfSight(g.x, g.y, nearest.x, nearest.y, GUY_WALL_RADIUS));
 
               if (isGiant) {
                 // Giant ALWAYS runs straight at enemies and stomps on every stride (shockwave AOE)!
@@ -1910,7 +2153,7 @@
                   g.landSquash = 0.9;
                   triggerGiantStomp(g, deadSet);
                 }
-              } else if ((!isArcher && !isGun && bestDist <= ATTACK_RANGE) || canShoot) {
+              } else if ((!isArcher && !isGun && !isRpg && bestDist <= ATTACK_RANGE) || canShoot) {
                 // Close enough -> ATTACK!
                 g.moving = false;
                 g.hopPhase = 0;
@@ -1929,6 +2172,12 @@
                     g.lungeDx = -ux * 0.5;
                     g.lungeDy = -uy * 0.4;
                     fireBullet(g, nearest);
+                  } else if (isRpg) {
+                    g.attackCooldown = 2.3 + Math.random() * 0.45;
+                    g.lungeT = 0.9;
+                    g.lungeDx = -ux * 0.85; // big RPG kickback!
+                    g.lungeDy = -uy * 0.65;
+                    fireRocket(g, nearest);
                   } else {
                     g.lungeT = 1.0;
                     g.lungeDx = ux;
@@ -2134,6 +2383,65 @@
           if (removed) bullets.splice(i, 1);
         }
 
+        // Update flying RPG rockets -> explode into team-colored paint droplets!
+        for (let i = rockets.length - 1; i >= 0; i--) {
+          const r = rockets[i];
+          r.x += r.vx * dt;
+          r.y += r.vy * dt;
+          r.life -= dt;
+          r.smokeT -= dt;
+          if (r.smokeT <= 0) {
+            r.smokeT = 0.032;
+            puffs.push({
+              x: r.x,
+              y: r.y,
+              vx: (Math.random() - 0.5) * 16,
+              vy: -10 - Math.random() * 10,
+              r: 3.4,
+              col: 'rgba(195, 195, 202, ',
+              t: 0,
+              dur: 0.26,
+            });
+          }
+
+          let boom = false;
+          if (isBlocked(r.x, r.y + 18, 4)) {
+            explodeRocket(r.x, r.y + 18, r.team, deadSet);
+            boom = true;
+          } else {
+            for (let j = 0; j < guys.length; j++) {
+              const target = guys[j];
+              if (target.team === r.team || deadSet.has(target)) continue;
+              const isG = target.unitType === 'giant';
+              const hitR = isG ? 60 : 20;
+              const hitCy = target.y - (isG ? 95 : 22);
+              if (Math.hypot(target.x - r.x, hitCy - r.y) < hitR) {
+                explodeRocket(target.x, target.y, r.team, deadSet);
+                boom = true;
+                break;
+              }
+            }
+          }
+          if (!boom && r.life <= 0) {
+            explodeRocket(r.x, r.y + 20, r.team, deadSet);
+            boom = true;
+          }
+          if (boom) rockets.splice(i, 1);
+        }
+
+        // Update arcing liquid paint droplets -> paint the tan floor on landing!
+        for (let i = paintDrops.length - 1; i >= 0; i--) {
+          const d = paintDrops[i];
+          d.x += d.vx * dt;
+          d.y += d.vy * dt;
+          d.vz -= 680 * dt;
+          d.z += d.vz * dt;
+          if (d.z <= 0) {
+            addPaintSplat(d.x, d.y, d.r * 2.0, d.col);
+            paintDrops.splice(i, 1);
+          }
+        }
+
         // Remove defeated guys
         if (deadSet.size > 0) {
           for (let i = guys.length - 1; i >= 0; i--) {
@@ -2179,6 +2487,18 @@
         ctx.scale(renderCam.zoom, renderCam.zoom * ySquash);
 
         drawCenterDivider();
+
+        // Permanent team-colored paint splatters painted onto the tan floor by RPG explosions!
+        for (let i = 0; i < paintSplats.length; i++) {
+          const sp = paintSplats[i];
+          ctx.fillStyle = sp.col;
+          for (let b = 0; b < sp.blobs.length; b++) {
+            const bl = sp.blobs[b];
+            ctx.beginPath();
+            ctx.ellipse(sp.x + bl.dx, sp.y + bl.dy, bl.rx, bl.ry, 0, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
 
         // Giant stomp shockwave AOE rings on the arena floor!
         for (let i = shockwaves.length - 1; i >= 0; i--) {
@@ -2332,6 +2652,52 @@
           ctx.moveTo(b.x - cx * 3, b.y - cy * 3);
           ctx.lineTo(b.x + cx * 5, b.y + cy * 5);
           ctx.stroke();
+        }
+
+        // Flying olive-green + black RPG rockets!
+        for (let i = 0; i < rockets.length; i++) {
+          const r = rockets[i];
+          const ang = Math.atan2(r.vy, r.vx);
+          ctx.save();
+          ctx.translate(r.x, r.y);
+          ctx.rotate(ang);
+          // Black tail shaft & fins
+          ctx.fillStyle = '#0b0d11';
+          ctx.fillRect(-14, -2, 12, 4);
+          ctx.fillRect(-15, -4.5, 4, 9);
+          // Army-green warhead nose
+          ctx.fillStyle = '#3f7d3a';
+          ctx.beginPath();
+          ctx.moveTo(-2, -3);
+          ctx.lineTo(5, -5.2);
+          ctx.lineTo(13, 0);
+          ctx.lineTo(5, 5.2);
+          ctx.lineTo(-2, 3);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // Flying liquid paint/water droplets arcing out of RPG explosions!
+        for (let i = 0; i < paintDrops.length; i++) {
+          const d = paintDrops[i];
+          const visVy = d.vy - d.vz;
+          const visSpd = Math.hypot(d.vx, visVy);
+          const ang = Math.atan2(visVy, d.vx);
+          const stretch = 1 + Math.min(1.6, visSpd * 0.0032);
+          ctx.save();
+          ctx.translate(d.x, d.y - d.z);
+          ctx.rotate(ang);
+          ctx.fillStyle = d.col;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, d.r * stretch, d.r * 0.78, 0, 0, Math.PI * 2);
+          ctx.fill();
+          // Glossy wet liquid highlight dot
+          ctx.fillStyle = d.sheen;
+          ctx.beginPath();
+          ctx.ellipse(d.r * 0.25, -d.r * 0.22, d.r * 0.35, d.r * 0.2, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
         }
 
         // Basalt brush cursor circle
