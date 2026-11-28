@@ -343,7 +343,7 @@
         let ctxA = null;
         let muted = false;
         const buffers = { gun: null, bow: null, stomp: null, rpgLaunch: null, rpgBoom: null };
-        const lastPlayed = { gun: 0, bow: 0, hit: 0, stomp: 0, rpgLaunch: 0, rpgBoom: 0 };
+        const lastPlayed = { gun: 0, bow: 0, hit: 0, stomp: 0, rpgLaunch: 0, rpgBoom: 0, jericho: 0 };
 
         function ensure() {
           if (!ctxA) {
@@ -412,6 +412,49 @@
           osc.stop(t + 0.095);
         }
 
+        // Crisp high-speed Jericho micro-missile whizz (real bow whoosh pitched up + Doppler whistle sweep!)
+        function playJerichoWhizz() {
+          if (muted) return;
+          const now = performance.now();
+          if (now - lastPlayed.jericho < 95) return;
+          lastPlayed.jericho = now;
+          const c = ensure();
+          if (!c) return;
+          const t = c.currentTime;
+
+          // Real downloaded whoosh sample pitched up for crisp air-cutting zip
+          if (buffers.bow) {
+            const src = c.createBufferSource();
+            src.buffer = buffers.bow;
+            src.playbackRate.value = 1.55 + Math.random() * 0.45;
+            const g = c.createGain();
+            g.gain.value = 0.13;
+            src.connect(g);
+            g.connect(c.destination);
+            src.start(t);
+          }
+
+          // High-pitched Doppler missile whizz sweep
+          const osc = c.createOscillator();
+          const gain = c.createGain();
+          osc.type = 'triangle';
+          const f0 = 920 + Math.random() * 480;
+          const f1 = f0 * (1.35 + Math.random() * 0.35);
+          const f2 = 420 + Math.random() * 220;
+          osc.frequency.setValueAtTime(f0, t);
+          osc.frequency.exponentialRampToValueAtTime(f1, t + 0.09);
+          osc.frequency.exponentialRampToValueAtTime(f2, t + 0.30);
+
+          gain.gain.setValueAtTime(0.001, t);
+          gain.gain.linearRampToValueAtTime(0.055, t + 0.04);
+          gain.gain.exponentialRampToValueAtTime(0.001, t + 0.32);
+
+          osc.connect(gain);
+          gain.connect(c.destination);
+          osc.start(t);
+          osc.stop(t + 0.33);
+        }
+
         return {
           unlock: ensure,
           gun: () => playSample('gun', 0.12, 75, 0.94, 1.10),
@@ -422,6 +465,7 @@
           rpgLaunch: () => playSample('rpgLaunch', 0.16, 100, 0.92, 1.10),
           flame: () => playSample('rpgLaunch', 0.08, 220, 1.25, 1.48),
           paintBoom: () => playSample('rpgBoom', 0.18, 100, 0.90, 1.12),
+          jerichoWhizz: playJerichoWhizz,
           hit: playSoftHit,
           toggleMute: () => {
             muted = !muted;
@@ -2730,7 +2774,7 @@
         const bx = shooter.x - shooter.facing * 14;
         const by = shooter.y - 42;
         for (let k = 0; k < 4; k++) {
-          const ang = -Math.PI * 0.5 + (Math.random() - 0.5) * 1.5;
+          const ang = -Math.PI * 0.5 + (Math.random() - 0.5) * 1.6;
           const turnDir = Math.random() < 0.5 ? 1 : -1;
           jerichos.push({
             team: shooter.team,
@@ -2738,11 +2782,14 @@
             y: by + (Math.random() - 0.5) * 6,
             z: 28 + Math.random() * 14,
             ang,
-            spd: 230 + Math.random() * 65,
-            loopTime: 0.75 + Math.random() * 0.65,
-            loopTurn: turnDir * (5.2 + Math.random() * 3.2),
+            spd: 340 + Math.random() * 95,
+            loopTime: 0.65 + Math.random() * 0.55,
+            loopTurn: turnDir * (8.5 + Math.random() * 5.0),
+            spinTime: 0,
+            spinCd: 0.35 + Math.random() * 0.55,
+            spinRate: 0,
             target: null,
-            life: 5.5,
+            life: 4.8,
             trail: [{ x: bx, y: by - 28 }],
             sampleAcc: 0,
           });
@@ -2752,12 +2799,12 @@
           y: by,
           vx: -shooter.facing * 20,
           vy: -32,
-          r: 6.5,
+          r: 6.0,
           col: 'rgba(185, 190, 198, ',
           t: 0,
-          dur: 0.4,
+          dur: 0.38,
         });
-        SFX.rpgLaunch();
+        SFX.jerichoWhizz();
       }
 
       function pickFarEnemy(wx, wy, myTeam, deadSet) {
@@ -4121,31 +4168,43 @@
             if (!m.target || m.target.hp <= 0 || deadSet.has(m.target) || m.target.team === m.team) {
               m.target = pickFarEnemy(m.x, m.y, m.team, deadSet);
             }
-            m.spd = Math.min(460, m.spd + 220 * dt);
-            if (m.target) {
+            m.spd = Math.min(680, m.spd + 380 * dt);
+            if (m.spinTime > 0) {
+              // Playful mid-flight barrel-loop spin!
+              m.spinTime -= dt;
+              m.ang += m.spinRate * dt;
+            } else if (m.target) {
               const tx = m.target.x;
               const ty = m.target.y - 16;
-              const desired = Math.atan2(ty - m.y, tx - m.x);
-              let diff = desired - m.ang;
-              while (diff > Math.PI) diff -= Math.PI * 2;
-              while (diff < -Math.PI) diff += Math.PI * 2;
-              const maxTurn = 4.6 * dt; // Max turn speed!
-              m.ang += Math.max(-maxTurn, Math.min(maxTurn, diff));
               const dist = Math.hypot(tx - m.x, ty - m.y);
-              const targetZ = Math.min(95, dist * 0.28);
-              m.z += (targetZ - m.z) * Math.min(1, dt * 4.5);
+              m.spinCd -= dt;
+              if (m.spinCd <= 0 && dist > 135) {
+                m.spinTime = 0.26 + Math.random() * 0.14;
+                m.spinRate = (Math.random() < 0.5 ? 1 : -1) * (15.5 + Math.random() * 5.0);
+                m.spinCd = 0.60 + Math.random() * 0.65;
+                SFX.jerichoWhizz();
+              } else {
+                const desired = Math.atan2(ty - m.y, tx - m.x);
+                let diff = desired - m.ang;
+                while (diff > Math.PI) diff -= Math.PI * 2;
+                while (diff < -Math.PI) diff += Math.PI * 2;
+                const maxTurn = 5.8 * dt; // Max turn speed!
+                m.ang += Math.max(-maxTurn, Math.min(maxTurn, diff));
+              }
+              const targetZ = Math.min(95, dist * 0.24);
+              m.z += (targetZ - m.z) * Math.min(1, dt * 5.5);
             } else {
-              m.z = Math.max(0, m.z - 120 * dt);
+              m.z = Math.max(0, m.z - 140 * dt);
             }
             m.x += Math.cos(m.ang) * m.spd * dt;
             m.y += Math.sin(m.ang) * m.spd * dt;
           }
 
           m.sampleAcc += dt;
-          if (m.sampleAcc >= 0.022) {
+          if (m.sampleAcc >= 0.015) {
             m.sampleAcc = 0;
             m.trail.push({ x: m.x, y: m.y - m.z });
-            if (m.trail.length > 16) m.trail.shift();
+            if (m.trail.length > 18) m.trail.shift();
           }
 
           let boom = m.life <= 0 || (m.loopTime <= 0 && m.z <= 2);
@@ -4492,7 +4551,7 @@
           ctx.restore();
         }
 
-        // Flying grey Jericho micro-missiles with looping smoke trails!
+        // Flying smaller grey Jericho micro-missiles with crisp looping smoke trails!
         for (let i = 0; i < jerichos.length; i++) {
           const m = jerichos[i];
           const sx = m.x;
@@ -4503,8 +4562,8 @@
               const p0 = m.trail[k];
               const p1 = k + 1 < m.trail.length ? m.trail[k + 1] : { x: sx, y: sy };
               const frac = (k + 1) / m.trail.length;
-              ctx.strokeStyle = `rgba(185, 192, 202, ${(frac * 0.58).toFixed(3)})`;
-              ctx.lineWidth = 1.4 + frac * 2.8;
+              ctx.strokeStyle = `rgba(185, 192, 202, ${(frac * 0.56).toFixed(3)})`;
+              ctx.lineWidth = 0.9 + frac * 1.9;
               ctx.beginPath();
               ctx.moveTo(p0.x, p0.y);
               ctx.lineTo(p1.x, p1.y);
@@ -4515,20 +4574,20 @@
           ctx.translate(sx, sy);
           ctx.rotate(m.ang);
           ctx.fillStyle = '#334155';
-          ctx.fillRect(-8, -1.6, 8, 3.2);
-          ctx.fillRect(-9, -3.5, 3, 7);
+          ctx.fillRect(-5.2, -1.1, 5.2, 2.2);
+          ctx.fillRect(-5.8, -2.3, 2.0, 4.6);
           ctx.fillStyle = '#94a3b8';
           ctx.beginPath();
-          ctx.moveTo(-1, -2.4);
-          ctx.lineTo(3.5, -3.6);
-          ctx.lineTo(9, 0);
-          ctx.lineTo(3.5, 3.6);
-          ctx.lineTo(-1, 2.4);
+          ctx.moveTo(-0.6, -1.6);
+          ctx.lineTo(2.4, -2.4);
+          ctx.lineTo(6.0, 0);
+          ctx.lineTo(2.4, 2.4);
+          ctx.lineTo(-0.6, 1.6);
           ctx.closePath();
           ctx.fill();
           ctx.fillStyle = '#fb923c';
           ctx.beginPath();
-          ctx.arc(-9.5, 0, 2.2, 0, Math.PI * 2);
+          ctx.arc(-6.2, 0, 1.5, 0, Math.PI * 2);
           ctx.fill();
           ctx.restore();
         }

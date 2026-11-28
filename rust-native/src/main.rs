@@ -181,6 +181,9 @@ struct Jericho {
     spd: f32,
     loop_t: f32,
     loop_turn: f32,
+    spin_t: f32,
+    spin_cd: f32,
+    spin_rate: f32,
     target_idx: Option<usize>,
     life: f32,
     trail: Vec<Vec2>,
@@ -1058,11 +1061,14 @@ async fn main() {
                                     y: my,
                                     z: mz,
                                     ang,
-                                    spd: rand::gen_range(230.0, 295.0),
-                                    loop_t: rand::gen_range(0.75, 1.40),
-                                    loop_turn: td * rand::gen_range(5.2, 8.4),
+                                    spd: rand::gen_range(340.0, 435.0),
+                                    loop_t: rand::gen_range(0.65, 1.20),
+                                    loop_turn: td * rand::gen_range(8.5, 13.5),
+                                    spin_t: 0.0,
+                                    spin_cd: rand::gen_range(0.35, 0.90),
+                                    spin_rate: 0.0,
                                     target_idx: None,
-                                    life: 5.5,
+                                    life: 4.8,
                                     trail: vec![vec2(mx, my - mz)],
                                     sample_acc: 0.0,
                                 });
@@ -1701,31 +1707,42 @@ async fn main() {
                     }
                     jerichos[i].target_idx = best_ti;
                 }
-                jerichos[i].spd = (jerichos[i].spd + 220.0 * dt).min(460.0);
-                if let Some(ti) = jerichos[i].target_idx {
+                jerichos[i].spd = (jerichos[i].spd + 380.0 * dt).min(680.0);
+                if jerichos[i].spin_t > 0.0 {
+                    jerichos[i].spin_t -= dt;
+                    jerichos[i].ang += jerichos[i].spin_rate * dt;
+                } else if let Some(ti) = jerichos[i].target_idx {
                     let tx = guys[ti].x; let ty = guys[ti].y - 16.0;
-                    let desired = (ty - jerichos[i].y).atan2(tx - jerichos[i].x);
-                    let mut diff = desired - jerichos[i].ang;
-                    while diff > std::f32::consts::PI { diff -= std::f32::consts::TAU; }
-                    while diff < -std::f32::consts::PI { diff += std::f32::consts::TAU; }
-                    let max_turn = 4.6 * dt;
-                    jerichos[i].ang += diff.clamp(-max_turn, max_turn);
                     let dist = (tx - jerichos[i].x).hypot(ty - jerichos[i].y);
-                    let tz = (dist * 0.28).min(95.0);
-                    jerichos[i].z += (tz - jerichos[i].z) * (dt * 4.5).min(1.0);
+                    jerichos[i].spin_cd -= dt;
+                    if jerichos[i].spin_cd <= 0.0 && dist > 135.0 {
+                        jerichos[i].spin_t = rand::gen_range(0.26, 0.40);
+                        let sd = if rand::gen_range(0, 2) == 0 { 1.0 } else { -1.0 };
+                        jerichos[i].spin_rate = sd * rand::gen_range(15.5, 20.5);
+                        jerichos[i].spin_cd = rand::gen_range(0.60, 1.25);
+                    } else {
+                        let desired = (ty - jerichos[i].y).atan2(tx - jerichos[i].x);
+                        let mut diff = desired - jerichos[i].ang;
+                        while diff > std::f32::consts::PI { diff -= std::f32::consts::TAU; }
+                        while diff < -std::f32::consts::PI { diff += std::f32::consts::TAU; }
+                        let max_turn = 5.8 * dt;
+                        jerichos[i].ang += diff.clamp(-max_turn, max_turn);
+                    }
+                    let tz = (dist * 0.24).min(95.0);
+                    jerichos[i].z += (tz - jerichos[i].z) * (dt * 5.5).min(1.0);
                 } else {
-                    jerichos[i].z = (jerichos[i].z - 120.0 * dt).max(0.0);
+                    jerichos[i].z = (jerichos[i].z - 140.0 * dt).max(0.0);
                 }
                 let a = jerichos[i].ang; let spd = jerichos[i].spd;
                 jerichos[i].x += a.cos() * spd * dt;
                 jerichos[i].y += a.sin() * spd * dt;
             }
             jerichos[i].sample_acc += dt;
-            if jerichos[i].sample_acc >= 0.022 {
+            if jerichos[i].sample_acc >= 0.015 {
                 jerichos[i].sample_acc = 0.0;
                 let p = vec2(jerichos[i].x, jerichos[i].y - jerichos[i].z);
                 jerichos[i].trail.push(p);
-                if jerichos[i].trail.len() > 16 { jerichos[i].trail.remove(0); }
+                if jerichos[i].trail.len() > 18 { jerichos[i].trail.remove(0); }
             }
             let mx = jerichos[i].x; let my = jerichos[i].y; let mz = jerichos[i].z;
             let mut boom = jerichos[i].life <= 0.0 || (jerichos[i].loop_t <= 0.0 && mz <= 2.0);
@@ -2092,7 +2109,7 @@ async fn main() {
             draw_circle(r.x + ang.cos() * 8.0, r.y + ang.sin() * 8.0, 5.0, Color::from_rgba(63, 125, 58, 255));
         }
 
-        // Flying grey Jericho micro-missiles with looping smoke trails!
+        // Flying smaller grey Jericho micro-missiles with crisp looping smoke trails!
         for m in &jerichos {
             let cur = vec2(m.x, m.y - m.z);
             let npts = m.trail.len();
@@ -2100,12 +2117,12 @@ async fn main() {
                 let p0 = m.trail[k];
                 let p1 = if k + 1 < npts { m.trail[k + 1] } else { cur };
                 let frac = (k + 1) as f32 / (npts as f32);
-                draw_line(p0.x, p0.y, p1.x, p1.y, 1.4 + frac * 2.8, Color::from_rgba(185, 192, 202, (frac * 148.0) as u8));
+                draw_line(p0.x, p0.y, p1.x, p1.y, 0.9 + frac * 1.9, Color::from_rgba(185, 192, 202, (frac * 144.0) as u8));
             }
             let cx = m.ang.cos(); let sy = m.ang.sin();
-            draw_line(cur.x - cx * 8.0, cur.y - sy * 8.0, cur.x + cx * 2.0, cur.y + sy * 2.0, 3.6, Color::from_rgba(51, 65, 85, 255));
-            draw_circle(cur.x + cx * 5.0, cur.y + sy * 5.0, 3.5, Color::from_rgba(148, 163, 184, 255));
-            draw_circle(cur.x - cx * 9.0, cur.y - sy * 9.0, 2.2, Color::from_rgba(251, 146, 60, 255));
+            draw_line(cur.x - cx * 5.2, cur.y - sy * 5.2, cur.x + cx * 1.4, cur.y + sy * 1.4, 2.4, Color::from_rgba(51, 65, 85, 255));
+            draw_circle(cur.x + cx * 3.4, cur.y + sy * 3.4, 2.3, Color::from_rgba(148, 163, 184, 255));
+            draw_circle(cur.x - cx * 6.0, cur.y - sy * 6.0, 1.5, Color::from_rgba(251, 146, 60, 255));
         }
 
         // Flying 1-color stretched paint drops
