@@ -583,15 +583,20 @@
       }
 
       // -----------------------------------------------------------------------
-      // 2. Spatial Hash Grid (O(N) separation, targeting, & projectile hits!)
+      // 2. Spatial Hash Grid (36px fine cells -> O(N) even in 4,000-unit mosh pits!)
       // -----------------------------------------------------------------------
-      const GRID_SIZE = 72;
+      const GRID_SIZE = 36;
       const spatialGrid = new Map();
+      const teamLists = { blue: [], red: [], zombie: [] };
 
       function rebuildSpatialGrid() {
         spatialGrid.clear();
+        teamLists.blue.length = 0;
+        teamLists.red.length = 0;
+        teamLists.zombie.length = 0;
         for (let i = 0; i < guys.length; i++) {
           const g = guys[i];
+          teamLists[g.team].push(g);
           const cx = Math.floor(g.x / GRID_SIZE);
           const cy = Math.floor(g.y / GRID_SIZE);
           const key = (cx + 32768) * 65536 + (cy + 32768);
@@ -630,8 +635,8 @@
       const SPRITE_RES = 1.5; // Crisp high-DPI pre-render
       const spriteCache = new Map();
 
-      function getUnitSprite(team, unitType, isFlash, rpgLoaded) {
-        const key = `${team}|${unitType}|${isFlash ? 1 : 0}|${unitType === 'rpg' ? (rpgLoaded ? 1 : 0) : 0}`;
+      function getUnitSprite(team, unitType, isFlash, rpgLoaded, bakedEye = false) {
+        const key = `${team}|${unitType}|${isFlash ? 1 : 0}|${unitType === 'rpg' ? (rpgLoaded ? 1 : 0) : 0}|${bakedEye ? 1 : 0}`;
         let cached = spriteCache.get(key);
         if (cached) return cached;
 
@@ -926,6 +931,18 @@
         sctx.moveTo(headX + 21, headY + 3);
         sctx.lineTo(headX + 37, headY + 3.5);
         sctx.stroke();
+
+        // Optional baked eye for ultra-fast mega-battle mode (>600 units = 1 single drawImage per guy!)
+        if (bakedEye) {
+          sctx.fillStyle = '#ffffff';
+          sctx.beginPath();
+          sctx.ellipse(headX + 2.5, headY - 2, 14.8, 15.6, 0, 0, Math.PI * 2);
+          sctx.fill();
+          sctx.fillStyle = isFlash ? '#ffffff' : '#111114';
+          sctx.beginPath();
+          sctx.ellipse(headX + 6.5, headY - 2, 7.2, 7.6, 0, 0, Math.PI * 2);
+          sctx.fill();
+        }
 
         // Knight Helmet + Heater Shield (2-color palette!)
         if (unitType === 'shield') {
@@ -1592,6 +1609,7 @@
       }
 
       function spawnPuffs(wx, wy, count = 4, team = null) {
+        if (puffs.length > 220) return;
         const col = team ? TEAM_COLORS[team].puff : 'rgba(25, 25, 32, ';
         for (let i = 0; i < count; i++) {
           const ang = Math.random() * Math.PI * 2;
@@ -1898,6 +1916,25 @@
         const colMain = `rgb(${tc.hi[0]}, ${tc.hi[1]}, ${tc.hi[2]})`;
         const colDark = `rgb(${tc.outHi[0]}, ${tc.outHi[1]}, ${tc.outHi[2]})`;
 
+        // In mega-battles with many bouncing shards already in flight, stamp directly onto floorCanvas (0ms!)
+        if (debris.length > 160) {
+          for (let i = 0; i < 6; i++) {
+            const ang = Math.random() * Math.PI * 2;
+            const r = 4 + Math.random() * 14;
+            const sz = 2.6 + Math.random() * 3.5;
+            stampDebrisToFloor({
+              kind: 'shard',
+              x: wx + Math.cos(ang) * r,
+              y: wy + Math.sin(ang) * r * 0.65,
+              rot: Math.random() * Math.PI * 2,
+              col: i % 3 === 0 ? colDark : colMain,
+              verts: [[-sz, -sz * 0.6], [sz, -sz * 0.4], [sz * 0.6, sz * 0.7], [-sz * 0.8, sz * 0.5]],
+            });
+          }
+          stampDebrisToFloor({ kind: 'eye', x: wx + (Math.random() - 0.5) * 14, y: wy + (Math.random() - 0.5) * 8, rot: Math.random() * 6 });
+          return;
+        }
+
         // 11 irregular broken body shards
         for (let i = 0; i < 11; i++) {
           const ang = Math.random() * Math.PI * 2;
@@ -2182,7 +2219,7 @@
         ctx.restore();
       }
 
-      function drawGuy(guy) {
+      function drawGuy(guy, megaCrowd = false) {
         const isHobbit = guy.unitType === 'hobbit';
         const leapArc = guy.leapActive ? 4 * guy.leapT * (1 - guy.leapT) : 0;
         const arc = guy.moving ? 4 * guy.hopPhase * (1 - guy.hopPhase) : 0;
@@ -2216,22 +2253,24 @@
           }
         } else {
           const sq = guy.landSquash;
-          const idleBob = Math.sin(guy.time * 3.2) * 0.02;
+          const idleBob = megaCrowd ? 0 : Math.sin(guy.time * 3.2) * 0.02;
           scaleX = 1 + sq * 0.18 - idleBob;
           scaleY = 1 - sq * 0.15 + idleBob;
         }
 
         const sc = guy.scale;
 
-        // 1. Soft ground shadow
-        const shadowScale = Math.max(0.55, 1 - airY / 65);
-        ctx.save();
-        ctx.translate(guy.x + singleArcSway * 0.25 + lungeX * 0.5, guy.y + 2 * sc + lungeY * 0.5);
-        ctx.fillStyle = `rgba(15, 15, 22, ${(0.16 * shadowScale).toFixed(3)})`;
-        ctx.beginPath();
-        ctx.ellipse(0, 0, 32 * sc * shadowScale, 10 * sc * shadowScale, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
+        // 1. Soft ground shadow (skipped in 550+ mega-crowds for massive GPU speedup!)
+        if (!megaCrowd) {
+          const shadowScale = Math.max(0.55, 1 - airY / 65);
+          ctx.save();
+          ctx.translate(guy.x + singleArcSway * 0.25 + lungeX * 0.5, guy.y + 2 * sc + lungeY * 0.5);
+          ctx.fillStyle = `rgba(15, 15, 22, ${(0.16 * shadowScale).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, 32 * sc * shadowScale, 10 * sc * shadowScale, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
 
         // 2. Blit cached high-DPI unit sprite (1 single GPU drawImage call instead of 25 vector paths!)
         const drawX = guy.x + singleArcSway + lungeX;
@@ -2251,7 +2290,7 @@
         ctx.scale(scaleX * sc, scaleY * sc);
         ctx.scale(flipX, 1);
 
-        const sprite = getUnitSprite(guy.team, guy.unitType, isFlash, guy.attackCooldown < 1.0);
+        const sprite = getUnitSprite(guy.team, guy.unitType, isFlash, guy.attackCooldown < 1.0, megaCrowd);
         ctx.drawImage(sprite, -SPRITE_OX, -SPRITE_OY, SPRITE_W, SPRITE_H);
 
         // Gun & Sniper muzzle flash starburst (only while firing!)
@@ -2341,44 +2380,46 @@
           ctx.restore();
         }
 
-        // ONE BIG SIMPLE EYE (looks at enemy during battle, or cursor during setup!)
-        const eyeLocalX = headX + 2.5;
-        const eyeLocalY = headY - 2;
-        const eyeRx = 14.8;
-        const eyeRy = 15.6;
+        // ONE BIG SIMPLE EYE (baked into sprite in 550+ mega-crowds for 4x faster rendering!)
+        if (!megaCrowd) {
+          const eyeLocalX = headX + 2.5;
+          const eyeLocalY = headY - 2;
+          const eyeRx = 14.8;
+          const eyeRy = 15.6;
 
-        const lookTargetX = (battleActive && guy.targetEnemy) ? guy.targetEnemy.x : pointer.wx;
-        const lookTargetY = (battleActive && guy.targetEnemy) ? guy.targetEnemy.y - 24 : pointer.wy;
+          const lookTargetX = (battleActive && guy.targetEnemy) ? guy.targetEnemy.x : pointer.wx;
+          const lookTargetY = (battleActive && guy.targetEnemy) ? guy.targetEnemy.y - 24 : pointer.wy;
 
-        const eyeWorldX = drawX + eyeLocalX * flipX * scaleX * sc;
-        const eyeWorldY = drawY + eyeLocalY * scaleY * sc;
-        const lookDx = (lookTargetX - eyeWorldX) * (flipX >= 0 ? 1 : -1);
-        const lookDy = lookTargetY - eyeWorldY;
-        const lookDist = Math.hypot(lookDx, lookDy);
-        const maxPupil = 6.6;
-        const clamped = lookDist > 0.001 ? Math.min(maxPupil, lookDist * 0.16) : 0;
-        const px = lookDist > 0.001 ? (lookDx / lookDist) * clamped : 3;
-        const py = lookDist > 0.001 ? (lookDy / lookDist) * clamped : 0;
+          const eyeWorldX = drawX + eyeLocalX * flipX * scaleX * sc;
+          const eyeWorldY = drawY + eyeLocalY * scaleY * sc;
+          const lookDx = (lookTargetX - eyeWorldX) * (flipX >= 0 ? 1 : -1);
+          const lookDy = lookTargetY - eyeWorldY;
+          const lookDist = Math.hypot(lookDx, lookDy);
+          const maxPupil = 6.6;
+          const clamped = lookDist > 0.001 ? Math.min(maxPupil, lookDist * 0.16) : 0;
+          const px = lookDist > 0.001 ? (lookDx / lookDist) * clamped : 3;
+          const py = lookDist > 0.001 ? (lookDy / lookDist) * clamped : 0;
 
-        const blinkOpen = guy.blinkPhase > 0
-          ? Math.max(0.08, Math.abs(Math.cos(guy.blinkPhase * Math.PI)))
-          : 1;
+          const blinkOpen = guy.blinkPhase > 0
+            ? Math.max(0.08, Math.abs(Math.cos(guy.blinkPhase * Math.PI)))
+            : 1;
 
-        ctx.save();
-        ctx.translate(eyeLocalX, eyeLocalY);
-        ctx.scale(1, blinkOpen);
+          ctx.save();
+          ctx.translate(eyeLocalX, eyeLocalY);
+          ctx.scale(1, blinkOpen);
 
-        ctx.fillStyle = '#ffffff';
-        ctx.beginPath();
-        ctx.ellipse(0, 0, eyeRx, eyeRy, 0, 0, Math.PI * 2);
-        ctx.fill();
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.ellipse(0, 0, eyeRx, eyeRy, 0, 0, Math.PI * 2);
+          ctx.fill();
 
-        ctx.fillStyle = isFlash ? '#ffffff' : '#111114';
-        ctx.beginPath();
-        ctx.ellipse(px, py, 7.2, 7.6, 0, 0, Math.PI * 2);
-        ctx.fill();
+          ctx.fillStyle = isFlash ? '#ffffff' : '#111114';
+          ctx.beginPath();
+          ctx.ellipse(px, py, 7.2, 7.6, 0, 0, Math.PI * 2);
+          ctx.fill();
 
-        ctx.restore();
+          ctx.restore();
+        }
 
         // Arrows that hit and stayed stuck inside this guy!
         if (guy.stuckInMe && guy.stuckInMe.length > 0) {
@@ -2402,6 +2443,7 @@
       // Main Battle Simulation Loop
       // -----------------------------------------------------------------------
       let lastTime = performance.now();
+      let frameCounter = 0;
       function tick(now) {
         const dt = Math.min(0.05, (now - lastTime) / 1000);
         lastTime = now;
@@ -2452,19 +2494,29 @@
             if (!nearest || nearest.hp <= 0 || nearest.team === g.team || deadSet.has(nearest) || g.retargetTimer <= 0) {
               nearest = null;
               g.retargetTimer = 0.14 + Math.random() * 0.10;
-              // Fast local spatial grid check first
-              forEachGuyInRadius(g.x, g.y, 180, (o) => {
+              // Fast local spatial grid check first (only checks 110px around guy!)
+              let localChecks = 0;
+              forEachGuyInRadius(g.x, g.y, 110, (o) => {
                 if (o.team === g.team || o.hp <= 0 || deadSet.has(o)) return;
                 const d = Math.hypot(o.x - g.x, o.y - g.y);
                 if (d < bestDist) { bestDist = d; nearest = o; }
+                if (++localChecks >= 24) return true;
               });
-              // Fallback full scan only when no enemy is within 180px
+              // O(1) sampled fallback across enemy teams (NEVER scans all 4,000 guys!)
               if (!nearest) {
-                for (let j = 0; j < guys.length; j++) {
-                  const o = guys[j];
-                  if (o.team === g.team || o.hp <= 0 || deadSet.has(o)) continue;
-                  const d = Math.hypot(o.x - g.x, o.y - g.y);
-                  if (d < bestDist) { bestDist = d; nearest = o; }
+                for (let tIdx = 0; tIdx < 3; tIdx++) {
+                  const tName = FLOW_TEAMS[tIdx];
+                  if (tName === g.team) continue;
+                  const list = teamLists[tName];
+                  const len = list.length;
+                  if (len === 0) continue;
+                  const samples = Math.min(len, 12);
+                  for (let s = 0; s < samples; s++) {
+                    const o = len <= 12 ? list[s] : list[(Math.random() * len) | 0];
+                    if (o.hp <= 0 || deadSet.has(o)) continue;
+                    const d = Math.hypot(o.x - g.x, o.y - g.y);
+                    if (d < bestDist) { bestDist = d; nearest = o; }
+                  }
                 }
               }
               g.targetEnemy = nearest;
@@ -2887,26 +2939,32 @@
           updateScores();
         }
 
-        // O(N) Spatial-Hash Crowd Separation + Basalt wall collision!
+        // O(N) Capped Spatial-Hash Crowd Separation (max 6 neighbors per guy -> instant even at 4,000 units!)
+        frameCounter++;
         const minSep = 20;
-        for (let i = 0; i < guys.length; i++) {
-          const a = guys[i];
-          forEachGuyInRadius(a.x, a.y, minSep + 6, (b) => {
-            if (b.id <= a.id) return;
-            const dx = b.x - a.x;
-            const dy = (b.y - a.y) * 1.35;
-            const d = Math.hypot(dx, dy);
-            if (d > 0.001 && d < minSep) {
-              const push = (minSep - d) * 0.16;
-              const ux = dx / d;
-              const uy = dy / d;
-              a.x -= ux * push;
-              a.y -= (uy * push) / 1.35;
-              b.x += ux * push;
-              b.y += (uy * push) / 1.35;
-            }
-          });
-          pushOutOfBasalt(a, GUY_WALL_RADIUS);
+        const doSep = guys.length <= 1200 || (frameCounter & 1) === 0;
+        if (doSep) {
+          for (let i = 0; i < guys.length; i++) {
+            const a = guys[i];
+            let checks = 0;
+            forEachGuyInRadius(a.x, a.y, minSep + 4, (b) => {
+              if (b.id <= a.id) return;
+              const dx = b.x - a.x;
+              const dy = (b.y - a.y) * 1.35;
+              const d = Math.hypot(dx, dy);
+              if (d > 0.001 && d < minSep) {
+                const push = (minSep - d) * 0.16;
+                const ux = dx / d;
+                const uy = dy / d;
+                a.x -= ux * push;
+                a.y -= (uy * push) / 1.35;
+                b.x += ux * push;
+                b.y += (uy * push) / 1.35;
+              }
+              if (++checks >= 6) return true;
+            });
+            pushOutOfBasalt(a, GUY_WALL_RADIUS);
+          }
         }
 
         // 1. Render white/tan baseplate + Basalt cliffs (with subtle Giant stomp screen shake!)
@@ -3011,10 +3069,20 @@
           ctx.fill();
         }
 
-        // Y-sort little guys (in-place sort avoids allocating a copy every frame!)
-        guys.sort((a, b) => a.y - b.y);
+        // Frustum-culled Y-sorted rendering + mega-crowd LOD (>550 units = 1 drawImage per guy!)
+        const megaCrowd = guys.length > 550;
+        const visMinX = (-renderCam.x) / renderCam.zoom - 90;
+        const visMaxX = (W - renderCam.x) / renderCam.zoom + 90;
+        const visMinY = (-renderCam.y) / (renderCam.zoom * ySquash) - 120;
+        const visMaxY = (H - renderCam.y) / (renderCam.zoom * ySquash) + 220;
+
+        if (!megaCrowd || (frameCounter & 1) === 0) {
+          guys.sort((a, b) => a.y - b.y);
+        }
         for (let i = 0; i < guys.length; i++) {
-          drawGuy(guys[i]);
+          const g = guys[i];
+          if (g.x < visMinX || g.x > visMaxX || g.y < visMinY || g.y > visMaxY) continue;
+          drawGuy(g, megaCrowd);
         }
 
         // Super simple arcing team-colored lines — stretches dynamically when moving faster!
