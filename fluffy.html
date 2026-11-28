@@ -203,7 +203,13 @@
       </svg>
       <span>RPG</span>
     </button>
-    <button class="tool-btn" data-tool="basalt" title="Left-drag: Paint Basalt • Right-drag: Erase Basalt • [ / ] Size (7)">
+    <button class="tool-btn" data-tool="hobbit" title="Left-click/drag: Spawn Hobbit Leaper • Right-click: Delete (7)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="9" r="3.5"/><circle cx="12" cy="16" r="4.2"/><path d="M9.5 21.5l1-1.5M14.5 21.5l-1-1.5"/>
+      </svg>
+      <span>Hobbit</span>
+    </button>
+    <button class="tool-btn" data-tool="basalt" title="Left-drag: Paint Basalt • Right-drag: Erase Basalt • [ / ] Size (8)">
       <span class="basalt-chip"></span>
       <span>Basalt</span>
     </button>
@@ -377,7 +383,7 @@
         };
       }
 
-      let activeTool = 'spawn'; // 'spawn' | 'archer' | 'shield' | 'gun' | 'giant' | 'rpg' | 'basalt'
+      let activeTool = 'spawn'; // 'spawn' | 'archer' | 'shield' | 'gun' | 'giant' | 'rpg' | 'hobbit' | 'basalt'
       let basaltBrushSize = 46;
       let spaceHeld = false;
       let battleActive = false;
@@ -387,7 +393,7 @@
       function setTool(tool) {
         activeTool = tool;
         toolBtns.forEach((b) => b.classList.toggle('active', b.dataset.tool === tool));
-        if (tool === 'spawn' || tool === 'archer' || tool === 'shield' || tool === 'gun' || tool === 'giant' || tool === 'rpg') {
+        if (tool === 'spawn' || tool === 'archer' || tool === 'shield' || tool === 'gun' || tool === 'giant' || tool === 'rpg' || tool === 'hobbit') {
           hint.textContent = 'Left side = Blue • Right side = Red • Right-click: Delete • Space: Fight / Reset • Middle-drag: Pan';
           canvas.style.cursor = 'crosshair';
         } else {
@@ -838,6 +844,7 @@
         const isGun = unitType === 'gun';
         const isGiant = unitType === 'giant';
         const isRpg = unitType === 'rpg';
+        const isHobbit = unitType === 'hobbit';
         const g = {
           id: nextId++,
           team,
@@ -848,30 +855,36 @@
           vy: 0,
           moveVx: 0,
           moveVy: 0,
-          scale: isGiant ? 1.54 : isShield ? 0.335 : 0.308, // Giant is 5x bigger!
-          speed: isGiant ? (132 + Math.random() * 10) : isShield ? (145 + Math.random() * 14) : isRpg ? (152 + Math.random() * 14) : (isArcher || isGun) ? (168 + Math.random() * 18) : (195 + Math.random() * 22),
+          scale: isGiant ? 1.54 : isShield ? 0.335 : isHobbit ? 0.277 : 0.308, // Hobbit is 10% smaller!
+          speed: isGiant ? (132 + Math.random() * 10) : isShield ? (145 + Math.random() * 14) : isRpg ? (152 + Math.random() * 14) : isHobbit ? (222 + Math.random() * 24) : (isArcher || isGun) ? (168 + Math.random() * 18) : (195 + Math.random() * 22),
           facing: team === 'blue' ? 1 : -1,
           facingBlend: team === 'blue' ? 1 : -1,
 
           // Combat stats
-          hp: isGiant ? 1400 : isShield ? 260 : isRpg ? 90 : (isArcher || isGun) ? 80 : 100,
-          maxHp: isGiant ? 1400 : isShield ? 260 : isRpg ? 90 : (isArcher || isGun) ? 80 : 100,
+          hp: isGiant ? 1400 : isShield ? 260 : isRpg ? 90 : isHobbit ? 42 : (isArcher || isGun) ? 80 : 100,
+          maxHp: isGiant ? 1400 : isShield ? 260 : isRpg ? 90 : isHobbit ? 42 : (isArcher || isGun) ? 80 : 100,
           crackVariant: Math.floor(Math.random() * 4),
           attackCooldown: isRpg ? (0.4 + Math.random() * 0.4) : (Math.random() * 0.25),
           lungeT: 0,
           lungeDx: 0,
           lungeDy: 0,
+          leapActive: false, // Hobbit jump-at-enemy leap state!
+          leapT: 0,
+          leapDur: 0.32,
+          leapVx: 0,
+          leapVy: 0,
+          leapCooldown: Math.random() * 0.3,
           muzzleFlash: 0,
           hitFlash: 0,
           targetEnemy: null,
           stuckInMe: [], // Arrows that stuck right into this guy!
 
-          // Hops (Giant has heavy, towering stomping strides!)
+          // Hops
           moving: false,
           hopPhase: Math.random(),
-          hopFreq: isGiant ? 2.1 : isShield ? 4.8 : 6.0,
+          hopFreq: isGiant ? 2.1 : isShield ? 4.8 : isHobbit ? 7.2 : 6.0,
           hopSide: Math.random() < 0.5 ? 1 : -1,
-          hopHeight: isGiant ? 34 : isShield ? 12 : 15,
+          hopHeight: isGiant ? 34 : isShield ? 12 : isHobbit ? 13 : 15,
           landSquash: 1.0,
 
           time: Math.random() * 10,
@@ -887,13 +900,14 @@
       function trySpawnAt(wx, wy) {
         const isGiant = activeTool === 'giant';
         if (isBlocked(wx, wy, isGiant ? 32 : GUY_WALL_RADIUS)) return false;
-        if (hasGuyNear(wx, wy, isGiant ? 74 : 24)) return false;
+        if (hasGuyNear(wx, wy, isGiant ? 74 : activeTool === 'hobbit' ? 20 : 24)) return false;
         if (!battleActive) savedFormation = null;
         const unitType = activeTool === 'archer' ? 'archer'
           : activeTool === 'shield' ? 'shield'
           : activeTool === 'gun' ? 'gun'
           : activeTool === 'giant' ? 'giant'
-          : activeTool === 'rpg' ? 'rpg' : 'melee';
+          : activeTool === 'rpg' ? 'rpg'
+          : activeTool === 'hobbit' ? 'hobbit' : 'melee';
         createGuy(wx, wy, null, unitType);
         return true;
       }
@@ -1295,6 +1309,8 @@
         } else if (e.key === '6') {
           setTool('rpg');
         } else if (e.key === '7') {
+          setTool('hobbit');
+        } else if (e.key === '8') {
           setTool('basalt');
         } else if (e.key === 'm' || e.key === 'M') {
           SFX.toggleMute();
@@ -1340,7 +1356,7 @@
 
         if (pointer.rightDown) {
           deleteGuyAt(w.x, w.y);
-        } else if (pointer.leftDown && (activeTool === 'spawn' || activeTool === 'archer' || activeTool === 'shield' || activeTool === 'gun' || activeTool === 'giant' || activeTool === 'rpg')) {
+        } else if (pointer.leftDown && (activeTool === 'spawn' || activeTool === 'archer' || activeTool === 'shield' || activeTool === 'gun' || activeTool === 'giant' || activeTool === 'rpg' || activeTool === 'hobbit')) {
           trySpawnAt(w.x, w.y);
         }
       });
@@ -1469,11 +1485,15 @@
       }
 
       function drawGuy(guy) {
+        const isHobbit = guy.unitType === 'hobbit';
+        const leapArc = guy.leapActive ? 4 * guy.leapT * (1 - guy.leapT) : 0;
         const arc = guy.moving ? 4 * guy.hopPhase * (1 - guy.hopPhase) : 0;
-        const airY = guy.hopHeight * arc;
+        const airY = guy.leapActive ? (46 * leapArc) : (guy.hopHeight * arc);
 
-        const singleArcSway = arc * 6.5 * guy.hopSide;
-        const singleArcTilt = arc * 0.22 * guy.hopSide;
+        const singleArcSway = guy.leapActive ? 0 : (arc * 6.5 * guy.hopSide);
+        const singleArcTilt = guy.leapActive
+          ? (0.45 * leapArc * (guy.facing >= 0 ? 1 : -1))
+          : (arc * 0.22 * guy.hopSide);
 
         // Snappy melee lunge offset
         const lungeArc = guy.lungeT > 0 ? Math.sin(guy.lungeT * Math.PI) : 0;
@@ -1538,7 +1558,7 @@
         ctx.lineJoin = 'round';
 
         const headX = 1;
-        const headY = -136;
+        const headY = isHobbit ? -102 : -136; // Hobbit has NO middle ball — head sits right on the belly!
 
         // Static noodle legs + feet
         ctx.lineWidth = 7.6;
@@ -1766,6 +1786,23 @@
 
           ctx.strokeStyle = bodyColor;
           ctx.fillStyle = bodyColor;
+        } else if (isHobbit) {
+          // Hobbit arms attach directly to the top of the belly (no middle chest ball!)
+          ctx.beginPath();
+          ctx.moveTo(-16, -78);
+          ctx.bezierCurveTo(-36, -74, -44, -60, -42, -46);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(-42, -44, 6.8, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.moveTo(16, -78);
+          ctx.bezierCurveTo(36, -74, 44, -60, 42, -46);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(42, -44, 6.8, 0, Math.PI * 2);
+          ctx.fill();
         } else {
           // Standard melee arms
           ctx.beginPath();
@@ -1785,14 +1822,16 @@
           ctx.fill();
         }
 
-        // 3 smooth stacked balls
+        // Stacked balls (Hobbit skips the middle chest ball!)
         ctx.beginPath();
         ctx.ellipse(-1, -58, 31, 29, 0, 0, Math.PI * 2);
         ctx.fill();
 
-        ctx.beginPath();
-        ctx.ellipse(0, -98, 19, 17, 0, 0, Math.PI * 2);
-        ctx.fill();
+        if (!isHobbit) {
+          ctx.beginPath();
+          ctx.ellipse(0, -98, 19, 17, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
 
         ctx.beginPath();
         ctx.ellipse(headX, headY, 28, 26.5, 0, 0, Math.PI * 2);
@@ -2007,7 +2046,7 @@
         lastTime = now;
 
         // Zero-cooldown non-overlapping hold-spawn!
-        if (pointer.leftDown && (activeTool === 'spawn' || activeTool === 'archer' || activeTool === 'shield' || activeTool === 'gun' || activeTool === 'giant' || activeTool === 'rpg') && !pointer.panning) {
+        if (pointer.leftDown && (activeTool === 'spawn' || activeTool === 'archer' || activeTool === 'shield' || activeTool === 'gun' || activeTool === 'giant' || activeTool === 'rpg' || activeTool === 'hobbit') && !pointer.panning) {
           trySpawnAt(pointer.wx, pointer.wy);
         }
         if (screenShake > 0) screenShake = Math.max(0, screenShake - dt * 26);
@@ -2031,6 +2070,7 @@
           if (g.muzzleFlash > 0) g.muzzleFlash = Math.max(0, g.muzzleFlash - dt * 9.5);
           if (g.lungeT > 0) g.lungeT = Math.max(0, g.lungeT - dt * 5.5);
           if (g.attackCooldown > 0) g.attackCooldown -= dt;
+          if (g.leapCooldown > 0) g.leapCooldown -= dt;
 
           // Apply knockback velocity decay
           if (Math.abs(g.vx) > 0.5 || Math.abs(g.vy) > 0.5) {
@@ -2061,12 +2101,53 @@
               const isGun = g.unitType === 'gun';
               const isRpg = g.unitType === 'rpg';
               const isGiant = g.unitType === 'giant';
+              const isHobbit = g.unitType === 'hobbit';
               const targetGiantBonus = nearest.unitType === 'giant' ? 42 : 0;
               const ATTACK_RANGE = isArcher ? 520 : isRpg ? 450 : isGun ? 380 : isGiant ? (85 + targetGiantBonus) : (27 + targetGiantBonus);
               const canShoot = (isArcher && bestDist <= ATTACK_RANGE) ||
                 ((isGun || isRpg) && bestDist <= ATTACK_RANGE && hasLineOfSight(g.x, g.y, nearest.x, nearest.y, GUY_WALL_RADIUS));
 
-              if (isGiant) {
+              if (isHobbit && g.leapActive) {
+                // Mid-leap flying straight at the enemy!
+                g.x += g.leapVx * dt;
+                g.y += g.leapVy * dt;
+                g.leapT += dt / g.leapDur;
+                g.moving = false;
+                if (bestDist <= 26 + targetGiantBonus || g.leapT >= 1) {
+                  g.leapActive = false;
+                  g.leapT = 0;
+                  g.landSquash = 0.85;
+                  if (bestDist <= 34 + targetGiantBonus) {
+                    const inv = bestDist > 0.001 ? 1 / bestDist : 1;
+                    const ux = dx * inv, uy = dy * inv;
+                    nearest.hp -= (8 + Math.random() * 5); // Weak low Hobbit leap damage!
+                    nearest.hitFlash = 1.0;
+                    const kb = 95 * (nearest.unitType === 'giant' ? 0.06 : 1.0);
+                    nearest.vx += ux * kb;
+                    nearest.vy += uy * (kb * 0.75);
+                    g.vx -= ux * 65; // Cute little bounce back off the enemy!
+                    g.vy -= uy * 50;
+                    g.attackCooldown = 0.35;
+                    SFX.hit(false);
+                    if (nearest.hp <= 0) {
+                      deadSet.add(nearest);
+                      spawnPuffs(nearest.x, nearest.y - 14, nearest.unitType === 'giant' ? 14 : 7, nearest.team);
+                      spawnShatterPuddle(nearest.x, nearest.y, nearest.team, ux * 110, uy * 85);
+                    }
+                  }
+                }
+              } else if (isHobbit && bestDist > 34 + targetGiantBonus && bestDist <= 125 + targetGiantBonus && g.leapCooldown <= 0 && hasLineOfSight(g.x, g.y, nearest.x, nearest.y, GUY_WALL_RADIUS)) {
+                // Launch a scrappy Hobbit leap straight at the enemy!
+                const dur = Math.max(0.24, Math.min(0.38, bestDist / 360));
+                g.leapActive = true;
+                g.leapT = 0;
+                g.leapDur = dur;
+                g.leapVx = dx / dur;
+                g.leapVy = dy / dur;
+                g.leapCooldown = 0.85 + Math.random() * 0.35;
+                g.facing = dx >= 0 ? 1 : -1;
+                spawnPuffs(g.x, g.y, 3, g.team);
+              } else if (isGiant) {
                 // Giant ALWAYS runs straight at enemies and stomps on every stride (shockwave AOE)!
                 const hpFrac = Math.max(0, Math.min(1, g.hp / g.maxHp));
                 const hpSpeedMult = 0.70 + 0.30 * hpFrac;
@@ -2120,12 +2201,12 @@
                     g.lungeDx = ux;
                     g.lungeDy = uy;
                     const isShield = g.unitType === 'shield';
-                    g.attackCooldown = isShield ? (0.48 + Math.random() * 0.16) : (0.36 + Math.random() * 0.14);
+                    g.attackCooldown = isShield ? (0.48 + Math.random() * 0.16) : isHobbit ? (0.34 + Math.random() * 0.14) : (0.36 + Math.random() * 0.14);
 
-                    const dmg = isShield ? (16 + Math.random() * 8) : (20 + Math.random() * 10);
+                    const dmg = isShield ? (16 + Math.random() * 8) : isHobbit ? (7 + Math.random() * 5) : (20 + Math.random() * 10);
                     nearest.hp -= dmg;
                     nearest.hitFlash = 1.0;
-                    const kb = (isShield ? 210 : 155) * (nearest.unitType === 'giant' ? 0.12 : 1.0);
+                    const kb = (isShield ? 210 : isHobbit ? 75 : 155) * (nearest.unitType === 'giant' ? 0.12 : 1.0);
                     nearest.vx += ux * kb;
                     nearest.vy += uy * (kb * 0.78);
                     SFX.hit(isShield);
