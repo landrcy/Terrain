@@ -28,19 +28,26 @@
   const canvas = document.getElementById('dirt-canvas');
   const ctx = canvas.getContext('2d');
 
-  // Strict ±1 elevation tiers with clean, bold, sculptural edge facets (zero messy confetti!)
+  // Strict ±1 elevation tiers:
+  //   -1 = Sandy Dirt   (lighter warm sandy soil, lowest valley floor + sandy terrace)
+  //    0 = Dirt         (normal earthy dirt)
+  //   +1 = Forest Dirt  (darker rich forest-floor loam dirt)
+  //   +2 = Low Mountain (normal rock, slightly faceted)
+  //   +3 = Mountain     (darker rock, moderately faceted)
+  //   +4 = Basalt       (jagged volcanic basalt)
+  //   +5 = Spiky Basalt (higher, bold spiky volcanic spires)
+  //   +6 = Snow         (soft, smooth alpine snow caps)
   const TIERS = [
-    { level: -1, name: 'Mesa',         tex: 'mesa',   thresh: -0.44, h: 7,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 244, 224, 0.05)', wall: '#9a6d48', lip: '#b8885e', out: '#4a311e' },
-    { level:  0, name: 'Dirt',         tex: 'dirt',   thresh: -0.26, h: 11, rock: 0.000, smooth: 2, topTint: 'rgba(255, 240, 218, 0.00)', wall: '#6b4a2e', lip: '#825d3c', out: '#3a2414' },
-    { level:  0, name: 'Dirt',         tex: 'dirt',   thresh: -0.08, h: 9,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 244, 224, 0.06)', wall: '#634328', lip: '#886342', out: '#382213' },
-    { level:  0, name: 'Dirt',         tex: 'dirt',   thresh:  0.08, h: 8,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 248, 232, 0.11)', wall: '#5c3d24', lip: '#8f6a48', out: '#352011' },
-    { level:  1, name: 'Low Mountain', tex: 'stone',  thresh:  0.22, h: 12, rock: 0.018, smooth: 1, topTint: 'rgba(255, 255, 255, 0.02)', wall: '#565553', lip: '#6e6d6b', out: '#2c2b2a' },
-    { level:  1, name: 'Low Mountain', tex: 'stone',  thresh:  0.34, h: 10, rock: 0.022, smooth: 1, topTint: 'rgba(255, 255, 255, 0.07)', wall: '#4e4d4b', lip: '#686765', out: '#282726' },
-    { level:  2, name: 'Mountain',     tex: 'stone',  thresh:  0.45, h: 14, rock: 0.034, smooth: 1, topTint: 'rgba(16, 18, 24, 0.28)',    wall: '#3a3b40', lip: '#4e5057', out: '#1a1b20' },
-    { level:  2, name: 'Mountain',     tex: 'stone',  thresh:  0.56, h: 12, rock: 0.042, smooth: 1, topTint: 'rgba(14, 16, 22, 0.34)',    wall: '#323338', lip: '#474950', out: '#17181d' },
-    { level:  3, name: 'Basalt',       tex: 'basalt', thresh:  0.65, h: 16, rock: 0.058, smooth: 0, topTint: 'rgba(10, 12, 18, 0.06)',    wall: '#22242c', lip: '#343743', out: '#0d0e12' },
-    { level:  4, name: 'Spiky Basalt', tex: 'basalt', thresh:  0.75, h: 21, rock: 0.092, smooth: 0, topTint: 'rgba(6, 8, 14, 0.14)',      wall: '#191b22', lip: '#2b2e3a', out: '#08090c' },
-    { level:  5, name: 'Snow',         tex: 'snow',   thresh:  0.84, h: 11, rock: 0.000, smooth: 2, topTint: 'rgba(255, 255, 255, 0.12)', wall: '#b8d0e2', lip: '#e4f2fb', out: '#5a7c96' },
+    { level: -1, name: 'Sandy Dirt',   tex: 'sandy',  thresh: -0.44, h: 7,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 246, 228, 0.04)', wall: '#9c784f', lip: '#bd976a', out: '#4f3a23' },
+    { level:  0, name: 'Dirt',         tex: 'dirt',   thresh: -0.26, h: 10, rock: 0.000, smooth: 2, topTint: 'rgba(255, 240, 218, 0.00)', wall: '#6e4d30', lip: '#85603e', out: '#3b2514' },
+    { level:  0, name: 'Dirt',         tex: 'dirt',   thresh: -0.10, h: 9,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 244, 224, 0.05)', wall: '#66462b', lip: '#8a6544', out: '#382213' },
+    { level:  1, name: 'Forest Dirt',  tex: 'forest', thresh:  0.06, h: 10, rock: 0.000, smooth: 2, topTint: 'rgba(20, 14, 8, 0.02)',     wall: '#4d3521', lip: '#63462d', out: '#291a0e' },
+    { level:  1, name: 'Forest Dirt',  tex: 'forest', thresh:  0.19, h: 8,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 246, 232, 0.05)', wall: '#46301d', lip: '#6a4c32', out: '#26170c' },
+    { level:  2, name: 'Low Mountain', tex: 'stone',  thresh:  0.31, h: 12, rock: 0.018, smooth: 1, topTint: 'rgba(255, 255, 255, 0.02)', wall: '#565553', lip: '#6e6d6b', out: '#2c2b2a' },
+    { level:  3, name: 'Mountain',     tex: 'stone',  thresh:  0.46, h: 14, rock: 0.034, smooth: 1, topTint: 'rgba(16, 18, 24, 0.28)',    wall: '#3a3b40', lip: '#4e5057', out: '#1a1b20' },
+    { level:  4, name: 'Basalt',       tex: 'basalt', thresh:  0.60, h: 16, rock: 0.058, smooth: 0, topTint: 'rgba(10, 12, 18, 0.06)',    wall: '#22242c', lip: '#343743', out: '#0d0e12' },
+    { level:  5, name: 'Spiky Basalt', tex: 'basalt', thresh:  0.72, h: 21, rock: 0.092, smooth: 0, topTint: 'rgba(6, 8, 14, 0.14)',      wall: '#191b22', lip: '#2b2e3a', out: '#08090c' },
+    { level:  6, name: 'Snow',         tex: 'snow',   thresh:  0.82, h: 11, rock: 0.000, smooth: 2, topTint: 'rgba(255, 255, 255, 0.12)', wall: '#b8d0e2', lip: '#e4f2fb', out: '#5a7c96' },
   ];
 
   const state = {
@@ -113,7 +120,7 @@
 
   function getElevationInfo(wx, wy) {
     const v = sampleDirtHeight(wx, wy);
-    let level = -1, name = 'Mesa';
+    let level = -1, name = 'Sandy Dirt';
     for (let t = 0; t < TIERS.length; t++) {
       if (v >= TIERS[t].thresh) {
         level = TIERS[t].level;
@@ -276,14 +283,19 @@
     const tn = state.texNoise;
     const step = TILE_WORLD / TEX_RES;
 
-    if (biome === 'mesa' || biome === 'dirt' || biome === 'snow') {
+    if (biome === 'sandy' || biome === 'dirt' || biome === 'forest' || biome === 'snow') {
       let br, bg, bb, vr, vg, vb, grainAmt, freq1, freq2;
-      if (biome === 'mesa') {
-        br = 200; bg = 160; bb = 114; vr = 22; vg = 18; vb = 13; grainAmt = 7; freq1 = 0.008; freq2 = 0.026;
+      if (biome === 'sandy') {
+        // -1 Sandy Dirt: lighter warm golden-tan sandy soil
+        br = 186; bg = 151; bb = 107; vr = 18; vg = 15; vb = 11; grainAmt = 8; freq1 = 0.009; freq2 = 0.028;
       } else if (biome === 'dirt') {
-        br = 140; bg = 101; bb = 65;  vr = 20; vg = 15; vb = 11; grainAmt = 9; freq1 = 0.010; freq2 = 0.032;
+        // 0 Normal Dirt: classic warm earthy loam
+        br = 142; bg = 103; bb = 67;  vr = 18; vg = 14; vb = 10; grainAmt = 9; freq1 = 0.010; freq2 = 0.032;
+      } else if (biome === 'forest') {
+        // +1 Forest Dirt: darker rich forest-floor humus soil
+        br = 104; bg = 75;  bb = 48;  vr = 16; vg = 12; vb = 9;  grainAmt = 9; freq1 = 0.011; freq2 = 0.034;
       } else {
-        // Soft alpine snow: crisp powdery white with gentle cool glacial-blue snowdrift shading
+        // +6 Snow: crisp powdery alpine snow with soft glacial-blue drift shading
         br = 244; bg = 249; bb = 254; vr = 12; vg = 8;  vb = 4;  grainAmt = 4; freq1 = 0.009; freq2 = 0.028;
       }
 
@@ -365,7 +377,7 @@
     };
     g.save();
     g.translate(-worldX, -worldY);
-    drawSeamlessNoiseSurface(g, 'mesa', worldX, worldY, 0);
+    drawSeamlessNoiseSurface(g, 'sandy', worldX, worldY, 0);
 
     // Sample heightfield + rock jitter ONCE on the compact asymmetric grid
     let maxVal = -9;
@@ -476,7 +488,7 @@
       g.translate(0, -topH);
       g.save();
       g.clip(topPath, 'evenodd');
-      if (tier.tex === 'mesa' || tier.tex === 'dirt' || tier.tex === 'snow') {
+      if (tier.tex === 'sandy' || tier.tex === 'dirt' || tier.tex === 'forest' || tier.tex === 'snow') {
         drawSeamlessNoiseSurface(g, tier.tex, worldX, worldY, topH);
       } else {
         g.fillStyle = pats[tier.tex] || '#7f7d7b';
