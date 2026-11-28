@@ -18,23 +18,25 @@ enum UnitType {
     Hobbit = 6,
     Zombie = 7,
     Sniper = 8,
+    Bomber = 9,
 }
 
 impl UnitType {
     fn label(self) -> &'static str {
         match self {
-            UnitType::Melee => "1:Fighter",
+            UnitType::Melee => "1:Fight",
             UnitType::Archer => "2:Bow",
-            UnitType::Shield => "3:Shield",
+            UnitType::Shield => "3:Shld",
             UnitType::Gun => "4:Gun",
             UnitType::Giant => "5:Giant",
             UnitType::Rpg => "6:RPG",
-            UnitType::Hobbit => "7:Hobbit",
-            UnitType::Zombie => "8:Zombie",
-            UnitType::Sniper => "9:Sniper",
+            UnitType::Hobbit => "7:Hobt",
+            UnitType::Zombie => "8:Zomb",
+            UnitType::Sniper => "9:Snip",
+            UnitType::Bomber => "B:Bomb",
         }
     }
-    fn all() -> [UnitType; 9] {
+    fn all() -> [UnitType; 10] {
         [
             UnitType::Melee,
             UnitType::Archer,
@@ -45,6 +47,7 @@ impl UnitType {
             UnitType::Hobbit,
             UnitType::Zombie,
             UnitType::Sniper,
+            UnitType::Bomber,
         ]
     }
 }
@@ -100,6 +103,7 @@ struct Guy {
     target_idx: Option<usize>,
     retarget_t: f32,
     alive: bool,
+    exploded: bool,
 }
 
 struct SavedGuy {
@@ -250,6 +254,7 @@ fn make_guy(id: u32, wx: f32, wy: f32, force_team: Option<Team>, ut: UnitType) -
         UnitType::Archer | UnitType::Gun => (0.308, 176.0, 80.0, 6.0, 15.0),
         UnitType::Hobbit => (0.277, 232.0, 42.0, 7.2, 13.0),
         UnitType::Zombie => (0.285, 305.0, 50.0, 8.6, 14.0),
+        UnitType::Bomber => (0.308, 290.0, 55.0, 8.2, 15.0),
         UnitType::Melee => (0.308, 204.0, 100.0, 6.0, 15.0),
     };
     Guy {
@@ -287,6 +292,7 @@ fn make_guy(id: u32, wx: f32, wy: f32, force_team: Option<Team>, ut: UnitType) -
         target_idx: None,
         retarget_t: rand::gen_range(0.0, 0.16),
         alive: true,
+        exploded: false,
     }
 }
 
@@ -475,6 +481,15 @@ fn draw_guy(g: &Guy) {
         UnitType::Shield => {
             draw_line(dx + 13.0 * s * f, dy - 100.0 * s, dx + 34.0 * s * f, dy - 84.0 * s, 7.6 * s, col);
         }
+        UnitType::Bomber => {
+            let bx = dx + 36.0 * s * f;
+            let by = dy - 84.0 * s;
+            draw_line(dx + 13.0 * s * f, dy - 100.0 * s, bx, by, 7.2 * s, col);
+            let bcol = if is_flash { WHITE } else { Color::from_rgba(20, 22, 26, 255) };
+            draw_circle(bx, by, 24.0 * s, bcol);
+            draw_line(bx, by - 24.0 * s, bx + 18.0 * s * f, by - 38.0 * s, 4.0 * s, if is_flash { WHITE } else { Color::from_rgba(180, 83, 9, 255) });
+            draw_circle(bx + 20.0 * s * f, by - 38.0 * s, 6.5 * s, if is_flash { WHITE } else { Color::from_rgba(250, 204, 21, 255) });
+        }
         _ => {
             draw_quad_curve(
                 vec2(dx + 13.0 * s * f, dy + arm_y * s),
@@ -581,6 +596,7 @@ async fn main() {
         if is_key_pressed(KeyCode::Key7) { active_unit = UnitType::Hobbit; }
         if is_key_pressed(KeyCode::Key8) { active_unit = UnitType::Zombie; }
         if is_key_pressed(KeyCode::Key9) { active_unit = UnitType::Sniper; }
+        if is_key_pressed(KeyCode::B) { active_unit = UnitType::Bomber; }
         if is_key_pressed(KeyCode::LeftBracket) { brush_size = (brush_size - 16.0).max(16.0); }
         if is_key_pressed(KeyCode::RightBracket) { brush_size = (brush_size + 16.0).min(240.0); }
 
@@ -952,6 +968,10 @@ async fn main() {
                                         let ang = (ty - 22.0 - sy).atan2(tx - sx) + rand::gen_range(-0.04, 0.04);
                                         rockets.push(Rocket { team: my_team, x: sx, y: sy, vx: ang.cos() * 520.0, vy: ang.sin() * 520.0, life: 1.45 });
                                     }
+                                    UnitType::Bomber => {
+                                        guys[i].hp = 0.0;
+                                        guys[i].alive = false;
+                                    }
                                     _ => {
                                         guys[i].lunge_t = 1.0;
                                         guys[i].lunge_dx = ux;
@@ -1123,6 +1143,16 @@ async fn main() {
             rockets[i].life -= dt;
             let rx = rockets[i].x; let ry = rockets[i].y; let rteam = rockets[i].team;
             let mut boom = rockets[i].life <= 0.0;
+            // Rocket-vs-Rocket midair collision -> both explode!
+            if !boom {
+                for k in 0..rockets.len() {
+                    if k != i && (rockets[k].x - rx).hypot(rockets[k].y - ry) < 22.0 {
+                        boom = true;
+                        rockets[k].life = 0.0;
+                        break;
+                    }
+                }
+            }
             if !boom {
                 let cx0 = (rx / CELL_SIZE).floor() as i32;
                 let cy0 = ((ry + 22.0) / CELL_SIZE).floor() as i32;
@@ -1195,6 +1225,53 @@ async fn main() {
                 paint_splats.push(PaintSplat { x: paint_drops[i].x, y: paint_drops[i].y, r: paint_drops[i].r * 1.9, col: paint_drops[i].col });
                 if paint_splats.len() > 2500 { paint_splats.remove(0); }
                 paint_drops.swap_remove(i);
+            }
+        }
+
+        // Any dead Bomber explodes in a big paint-droplet blast (with chain reactions!)
+        let mut pending_booms: Vec<(f32, f32, Team)> = Vec::new();
+        for g in &mut guys {
+            if !g.alive && g.ut == UnitType::Bomber && !g.exploded {
+                g.exploded = true;
+                pending_booms.push((g.x, g.y, g.team));
+            }
+        }
+        while let Some((bx, by, bteam)) = pending_booms.pop() {
+            let col = team_color(bteam);
+            shockwaves.push(Shockwave { x: bx, y: by, max_r: 118.0, t: 0.0, dur: 0.32, col });
+            paint_splats.push(PaintSplat { x: bx, y: by, r: 22.0, col });
+            screen_shake = (screen_shake + 5.5).min(12.0);
+            for _ in 0..24 {
+                let ang = rand::gen_range(0.0, std::f32::consts::TAU);
+                let spd = rand::gen_range(50.0, 240.0);
+                paint_drops.push(PaintDrop { x: bx, y: by, z: 12.0, vx: ang.cos() * spd, vy: ang.sin() * spd * 0.72, vz: rand::gen_range(150.0, 350.0), r: rand::gen_range(3.2, 7.2), col });
+            }
+            for r in &mut rockets {
+                if (r.x - bx).hypot(r.y - by) <= 125.0 { r.life = 0.0; }
+            }
+            for g in &mut guys {
+                if !g.alive || g.team == bteam { continue; }
+                let ddx = g.x - bx; let ddy = g.y - by;
+                let dd = ddx.hypot(ddy);
+                if dd <= 125.0 {
+                    let fall = (1.0 - dd / 125.0).max(0.4);
+                    let inv = 1.0 / dd.max(0.001);
+                    g.hp -= rand::gen_range(85.0, 110.0) * fall;
+                    g.hit_flash = 1.0;
+                    g.vx += ddx * inv * 500.0 * fall;
+                    g.vy += ddy * inv * 380.0 * fall;
+                    if g.hp <= 0.0 {
+                        if bteam == Team::Zombie && g.ut != UnitType::Bomber {
+                            infect_into_zombie(g);
+                        } else {
+                            g.alive = false;
+                            if g.ut == UnitType::Bomber && !g.exploded {
+                                g.exploded = true;
+                                pending_booms.push((g.x, g.y, g.team));
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -1350,14 +1427,14 @@ async fn main() {
         let mut bx = 8.0;
         for u in UnitType::all() {
             let active = active_unit == u;
-            let bw = 74.0;
+            let bw = 64.0;
             if active {
                 draw_rectangle(bx, 7.0, bw, 32.0, Color::from_rgba(20, 22, 26, 255));
             }
             if is_mouse_button_pressed(MouseButton::Left) && mpos.x >= bx && mpos.x <= bx + bw && mpos.y >= 7.0 && mpos.y <= 39.0 {
                 active_unit = u;
             }
-            draw_text(u.label(), bx + 5.0, 27.0, 15.5, if active { WHITE } else { Color::from_rgba(40, 46, 56, 255) });
+            draw_text(u.label(), bx + 4.0, 27.0, 14.5, if active { WHITE } else { Color::from_rgba(40, 46, 56, 255) });
             bx += bw + 3.0;
         }
 
