@@ -2477,22 +2477,23 @@
         const sy = shooter.y - 26;
         const baseAng = Math.atan2((target.y - 22) - sy, target.x - sx);
         for (let k = 0; k < 2; k++) {
-          const ang = baseAng + (Math.random() - 0.5) * 0.42;
-          const spd = 330 + Math.random() * 140;
+          const ang = baseAng + (Math.random() - 0.5) * 0.44;
+          const spd = 205 + Math.random() * 90;
           const turnDir = Math.random() < 0.5 ? 1 : -1;
           swirlSmokes.push({
             x: sx,
             y: sy,
             ang,
             spd,
-            turnRate: turnDir * (1.2 + Math.random() * 2.4),
+            turnRate: turnDir * (1.4 + Math.random() * 2.6),
             wobblePhase: Math.random() * Math.PI * 2,
             wobbleFreq: 9 + Math.random() * 7,
             wobbleAmp: 1.6 + Math.random() * 2.4,
-            r: 5.2 + Math.random() * 4.4,
+            r: 5.0 + Math.random() * 4.0,
             t: 0,
-            dur: 0.54 + Math.random() * 0.28,
+            dur: 0.34 + Math.random() * 0.18,
             trail: [{ x: sx, y: sy }],
+            maxTrail: 6,
             sampleAcc: 0,
             team: shooter.team,
             dmg: 14 + Math.random() * 6,
@@ -3414,7 +3415,7 @@
               const isHobbit = g.unitType === 'hobbit';
               const isRanged = isArcher || isGun || isRpg || isSniper || isArsenal;
               const targetGiantBonus = nearest.unitType === 'giant' ? 42 : 0;
-              const ATTACK_RANGE = isSniper ? 1440 : isArcher ? 624 : isRpg ? 585 : isGun ? 532 : isArsenal ? 410 : isFlame ? (215 + targetGiantBonus) : isGiant ? (85 + targetGiantBonus) : isBulk ? (36 + targetGiantBonus) : (27 + targetGiantBonus);
+              const ATTACK_RANGE = isSniper ? 1440 : isArcher ? 624 : isRpg ? 585 : isGun ? 532 : isArsenal ? 410 : isFlame ? (130 + targetGiantBonus) : isGiant ? (85 + targetGiantBonus) : isBulk ? (36 + targetGiantBonus) : (27 + targetGiantBonus);
               const canShoot = (isArcher && bestDist <= ATTACK_RANGE) ||
                 ((isGun || isRpg || isSniper || isArsenal || isFlame) && bestDist <= ATTACK_RANGE && hasLineOfSight(g.x, g.y, nearest.x, nearest.y, GUY_WALL_RADIUS));
 
@@ -3942,7 +3943,7 @@
           if (s.sampleAcc >= 0.022) {
             s.sampleAcc = 0;
             s.trail.push({ x: s.x, y: s.y });
-            if (s.trail.length > 10) s.trail.shift();
+            if (s.trail.length > (s.maxTrail || 10)) s.trail.shift();
           }
 
           if (s.dmg && s.t < 0.65) {

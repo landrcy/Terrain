@@ -1182,7 +1182,7 @@ async fn main() {
                             UnitType::Rpg => 585.0,
                             UnitType::Gun => 532.0,
                             UnitType::Arsenal => 410.0,
-                            UnitType::Flame => 215.0 + giant_bonus,
+                            UnitType::Flame => 130.0 + giant_bonus,
                             UnitType::Bulk => 36.0 + giant_bonus,
                             _ => 27.0 + giant_bonus,
                         };
@@ -1231,20 +1231,20 @@ async fn main() {
                                         let sy = guys[i].y - 26.0;
                                         let base_ang = (ty - 22.0 - sy).atan2(tx - sx);
                                         for _ in 0..2 {
-                                            let ang = base_ang + rand::gen_range(-0.21, 0.21);
+                                            let ang = base_ang + rand::gen_range(-0.22, 0.22);
                                             let td = if rand::gen_range(0, 2) == 0 { 1.0 } else { -1.0 };
                                             swirl_smokes.push(SwirlSmoke {
                                                 x: sx,
                                                 y: sy,
                                                 ang,
-                                                spd: rand::gen_range(330.0, 470.0),
-                                                turn_rate: td * rand::gen_range(1.2, 3.6),
+                                                spd: rand::gen_range(205.0, 295.0),
+                                                turn_rate: td * rand::gen_range(1.4, 4.0),
                                                 wobble_phase: rand::gen_range(0.0, std::f32::consts::TAU),
                                                 wobble_freq: rand::gen_range(9.0, 16.0),
                                                 wobble_amp: rand::gen_range(1.6, 4.0),
-                                                r: rand::gen_range(5.2, 9.6),
+                                                r: rand::gen_range(5.0, 9.0),
                                                 t: 0.0,
-                                                dur: rand::gen_range(0.54, 0.82),
+                                                dur: rand::gen_range(0.34, 0.52),
                                                 trail: vec![vec2(sx, sy)],
                                                 sample_acc: 0.0,
                                                 team: Some(my_team),
@@ -1553,7 +1553,8 @@ async fn main() {
                 swirl_smokes[i].sample_acc = 0.0;
                 let p = vec2(swirl_smokes[i].x, swirl_smokes[i].y);
                 swirl_smokes[i].trail.push(p);
-                if swirl_smokes[i].trail.len() > 10 { swirl_smokes[i].trail.remove(0); }
+                let max_t = if swirl_smokes[i].team.is_some() { 6 } else { 10 };
+                if swirl_smokes[i].trail.len() > max_t { swirl_smokes[i].trail.remove(0); }
             }
             if let Some(steam) = swirl_smokes[i].team {
                 if swirl_smokes[i].dmg > 0.0 && t < 0.65 {
