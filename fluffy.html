@@ -802,9 +802,9 @@
         const dy = landY - sy;
         const dist = Math.hypot(dx, dy);
 
-        // Flight time scales with distance so arrows always have a crisp high volley arc
-        const flightTime = Math.max(0.42, Math.min(1.18, 0.34 + dist / 460));
-        const grav = 640;
+        // Higher dramatic volley arc!
+        const flightTime = Math.max(0.58, Math.min(1.42, 0.48 + dist / 420));
+        const grav = 1150;
         const vx = dx / flightTime;
         const vy = dy / flightTime;
         // Solve z(t) = sz + vz*t - 0.5*g*t^2 = 0 at t = flightTime
@@ -1212,23 +1212,23 @@
           ctx.arc(bowX + 6, bowY - 4, 6.8, 0, Math.PI * 2);
           ctx.fill();
 
-          // Super simple 1-color bow (same team color, pointed UP, no arrow!)
+          // Bigger 1-color bow (same team color, pointed UP, no arrow!)
           ctx.save();
           ctx.translate(bowX, bowY);
-          ctx.rotate(-0.74); // Pointed up!
+          ctx.rotate(-0.76); // Pointed up!
           ctx.strokeStyle = bodyColor;
-          ctx.lineWidth = 6.2;
+          ctx.lineWidth = 7.4;
           ctx.beginPath();
-          ctx.moveTo(-6, -34);
-          ctx.quadraticCurveTo(22, 0, -6, 34);
+          ctx.moveTo(-9, -48);
+          ctx.quadraticCurveTo(32, 0, -9, 48);
           ctx.stroke();
 
           // Simple string in the same 1 color
-          ctx.lineWidth = 2.8;
+          ctx.lineWidth = 3.2;
           ctx.beginPath();
-          ctx.moveTo(-6, -34);
-          ctx.lineTo(-14, 0);
-          ctx.lineTo(-6, 34);
+          ctx.moveTo(-9, -48);
+          ctx.lineTo(-20, 0);
+          ctx.lineTo(-9, 48);
           ctx.stroke();
           ctx.restore();
         } else {
@@ -1667,15 +1667,23 @@
           ctx.fill();
         }
 
-        // Simple lines stuck into the ground at their landing angle!
+        // Simple lines stuck 25% into the ground at their landing angle + tiny 90%-transparent implant circle!
         ctx.lineCap = 'round';
         ctx.lineWidth = 2.4;
         for (let i = 0; i < stuckArrows.length; i++) {
           const s = stuckArrows[i];
+          // Tiny 90% transparent (10% alpha) ground implant circle
+          ctx.fillStyle = 'rgba(20, 18, 15, 0.10)';
+          ctx.beginPath();
+          ctx.ellipse(s.x, s.y, 4.2, 2.2, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          // 75% of the line sticking out above ground (25% buried into the ground!)
+          const exposedLen = 11.2;
           ctx.strokeStyle = s.col;
           ctx.beginPath();
           ctx.moveTo(s.x, s.y);
-          ctx.lineTo(s.x - Math.cos(s.ang) * 14, s.y - Math.sin(s.ang) * 14);
+          ctx.lineTo(s.x - Math.cos(s.ang) * exposedLen, s.y - Math.sin(s.ang) * exposedLen);
           ctx.stroke();
         }
 
@@ -1685,18 +1693,22 @@
           drawGuy(sorted[i]);
         }
 
-        // Super simple arcing team-colored lines flying through the air!
+        // Super simple arcing team-colored lines — stretches dynamically when moving faster!
         ctx.lineCap = 'round';
         ctx.lineWidth = 2.6;
         for (let i = 0; i < arrows.length; i++) {
           const a = arrows[i];
-          const ang = Math.atan2(a.vy - a.vz, a.vx);
+          const visVy = a.vy - a.vz;
+          const visSpd = Math.hypot(a.vx, visVy);
+          const ang = Math.atan2(visVy, a.vx);
+          // Longer streak when moving fast (launch & steep dive), shorter at slow peak of arc!
+          const halfLen = 4.5 + Math.min(18, visSpd * 0.019);
           const sx = a.x;
           const sy = a.y - a.z;
           ctx.strokeStyle = a.col;
           ctx.beginPath();
-          ctx.moveTo(sx - Math.cos(ang) * 9, sy - Math.sin(ang) * 9);
-          ctx.lineTo(sx + Math.cos(ang) * 9, sy + Math.sin(ang) * 9);
+          ctx.moveTo(sx - Math.cos(ang) * halfLen, sy - Math.sin(ang) * halfLen);
+          ctx.lineTo(sx + Math.cos(ang) * halfLen, sy + Math.sin(ang) * halfLen);
           ctx.stroke();
         }
 
