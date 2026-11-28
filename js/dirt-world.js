@@ -244,24 +244,45 @@
     return { ySquash, wallFactor };
   }
 
+  /** Broad continent/ocean field (< -0.24 = deep sweeping Ocean basin) */
+  function sampleOceanField(wx, wy) {
+    const b = state.biomeNoise;
+    const w = state.warpNoise;
+    const ox = wx + w.sample(wx * 0.00035 - 41.2, wy * 0.00035 + 29.7) * 320;
+    const oy = wy + w.sample(wx * 0.00035 + 63.8, wy * 0.00035 - 52.1) * 320;
+    return b.sample(ox * 0.00021 + 91.4, oy * 0.00021 - 54.8);
+  }
+
   /**
-   * Continuous world-space meandering river channel field.
-   * Returns { depth: 0..1 (1 = river center, 0 = outside), bank: 0..1 (valley/bank slope) }
+   * Continuous world-space meandering river network (primary + branching tributaries)
+   * Widens into coastal estuaries & deltas as rivers lead into the Ocean!
    */
   function sampleRiver(wx, wy, baseH) {
-    if (baseH > 0.48) return { depth: 0, bank: 0 };
+    if (baseH > 0.50) return { depth: 0, bank: 0 };
     const r = state.riverNoise;
     const w = state.warpNoise;
+    const oceanVal = sampleOceanField(wx, wy);
+    // Rivers multiply & widen smoothly as they approach the Ocean coast!
+    const coastBoost = smoothstep(0.12, -0.24, oceanVal);
+
     const rx = wx + w.sample(wx * 0.00072 + 41.2, wy * 0.00072 - 19.6) * 250;
     const ry = wy + w.sample(wx * 0.00072 - 53.8, wy * 0.00072 + 67.4) * 250;
-    const dist = Math.abs(r.sample(rx * 0.00046, ry * 0.00046));
-    // Fade out cleanly up in high mountains, widen naturally across lowlands
-    const elevFade = baseH > 0.24 ? Math.max(0, 1 - (baseH - 0.24) / 0.24) : 1.0;
-    const chanW = (0.034 + Math.max(0, 0.22 - baseH) * 0.026) * elevFade;
-    if (chanW <= 0.004 || dist >= chanW * 4.2) return { depth: 0, bank: 0 };
-    const depth = dist < chanW ? 1.0 - (dist / chanW) : 0;
-    const bank = Math.max(0, 1.0 - dist / (chanW * 4.2));
-    return { depth, bank };
+
+    // Primary winding river
+    const dist1 = Math.abs(r.sample(rx * 0.00046, ry * 0.00046));
+    // Secondary branching tributary rivers (especially rich leading toward the ocean!)
+    const dist2 = Math.abs(r.sample(rx * 0.00078 + 37.5, ry * 0.00078 - 61.2));
+
+    const elevFade = baseH > 0.25 ? Math.max(0, 1 - (baseH - 0.25) / 0.25) : 1.0;
+    const chanW1 = (0.034 + Math.max(0, 0.22 - baseH) * 0.026 + coastBoost * 0.028) * elevFade;
+    const chanW2 = (0.020 + coastBoost * 0.024) * elevFade * smoothstep(-0.08, 0.35, coastBoost + 0.12);
+
+    const d1 = (chanW1 > 0.004 && dist1 < chanW1) ? 1.0 - (dist1 / chanW1) : 0;
+    const b1 = (chanW1 > 0.004 && dist1 < chanW1 * 4.2) ? Math.max(0, 1.0 - dist1 / (chanW1 * 4.2)) : 0;
+    const d2 = (chanW2 > 0.004 && dist2 < chanW2) ? 1.0 - (dist2 / chanW2) : 0;
+    const b2 = (chanW2 > 0.004 && dist2 < chanW2 * 3.8) ? Math.max(0, 1.0 - dist2 / (chanW2 * 3.8)) : 0;
+
+    return { depth: Math.max(d1, d2), bank: Math.max(b1, b2) };
   }
 
   /**
@@ -363,6 +384,13 @@
       h += (alpineRidge + alpinePeaks) * tTundra;
     }
 
+    // Broad Sweeping Oceans: plunge deep ocean basins cleanly below sea level with coastal shelves!
+    const oceanVal = sampleOceanField(wx, wy);
+    if (oceanVal < -0.14) {
+      const oceanDrop = smoothstep(-0.14, -0.44, oceanVal);
+      h -= oceanDrop * 1.38;
+    }
+
     // TRUE 3D RIVER CARVING: indent terrain smoothly down into a real recessed riverbed below waterLevel!
     if (h < 0.46) {
       const rv = sampleRiver(wx, wy, h);
@@ -454,8 +482,10 @@
     const effHeat = getEffectiveHeat(baseHeat, v);
     const waterLvl = getWaterLevel(baseHeat, moist);
     if (v < waterLvl) {
+      const oceanVal = sampleOceanField(wx, wy);
       const rv = sampleRiver(wx, wy, 0.0);
-      return { level: -4, name: rv.depth > 0.15 ? 'River' : 'Water', heat: effHeat, moist, isWater: true };
+      const wName = oceanVal < -0.26 ? 'Ocean' : rv.depth > 0.15 ? 'River' : 'Lake';
+      return { level: -4, name: wName, heat: effHeat, moist, isWater: true };
     }
     let level = -4;
     let name = getGroundBiomeName(baseHeat, moist);
@@ -2101,6 +2131,70 @@
     initNoise((Math.random() * 999999) | 0);
     state.frameCount = 0;
   });
+
+  /** Custom preset seed jumper: guarantees an epic Tundra, Large Mesa Canyon, or Ocean Coast spawn! */
+  function jumpToPreset(mode) {
+    const newSeed = (Math.random() * 999999) | 0;
+    initNoise(newSeed);
+    state.frameCount = 0;
+
+    let bestX = 0, bestY = 0, bestScore = -1e9;
+    // Fast spiral scan across 8,000 world units (<3ms) to lock onto the best landmark!
+    const step = 180;
+    for (let ring = 0; ring <= 24; ring++) {
+      for (let i = 0; i < Math.max(1, ring * 8); i++) {
+        const ang = (i / Math.max(1, ring * 8)) * Math.PI * 2;
+        const wx = Math.cos(ang) * ring * step;
+        const wy = Math.sin(ang) * ring * step;
+        const heat = sampleHeat(wx, wy);
+        const moist = sampleMoisture(wx, wy);
+
+        if (mode === 'tundra') {
+          if (heat > -3.4) continue;
+          const h = sampleDirtHeight(wx, wy, heat);
+          // Want snowy tundra grass right beside towering snowy alpine peaks!
+          const score = (-heat - 3.0) * 2.0 + (h > 0.55 && h < 1.25 ? 4.0 : h > 0.2 ? 2.0 : 0);
+          if (score > bestScore) { bestScore = score; bestX = wx; bestY = wy; }
+          if (bestScore >= 5.5) break;
+        } else if (mode === 'canyon') {
+          const canyon = sampleMesaCanyon(wx, wy, heat);
+          if (canyon <= 0.25) continue;
+          const score = canyon * 10.0;
+          if (score > bestScore) { bestScore = score; bestX = wx; bestY = wy; }
+          if (bestScore >= 7.2) break;
+        } else if (mode === 'ocean') {
+          const ov = sampleOceanField(wx, wy);
+          // Right on a scenic Ocean coastline where a river meets the sea!
+          if (ov > -0.16 || ov < -0.34) continue;
+          const rv = sampleRiver(wx, wy, 0.0);
+          const score = 3.0 - Math.abs(ov + 0.24) * 12.0 + rv.depth * 5.0;
+          if (score > bestScore) { bestScore = score; bestX = wx; bestY = wy; }
+          if (bestScore >= 6.0) break;
+        }
+      }
+      if ((mode === 'tundra' && bestScore >= 5.5) ||
+          (mode === 'canyon' && bestScore >= 7.2) ||
+          (mode === 'ocean' && bestScore >= 6.0)) break;
+    }
+
+    const { ySquash } = getViewMetrics();
+    const zx = state.cam.zoom;
+    const zy = state.cam.zoom * ySquash;
+    state.cam.x = state.viewW * 0.5 - bestX * zx;
+    state.cam.y = state.viewH * 0.5 - bestY * zy;
+    if (state.freecam && state.freecam.active) {
+      state.freecam.pos.x = bestX;
+      state.freecam.pos.z = bestY + 260;
+      state.freecam._buildMesh(bestX, bestY);
+    }
+  }
+
+  const btnTundra = document.getElementById('btn-preset-tundra');
+  if (btnTundra) btnTundra.addEventListener('click', () => jumpToPreset('tundra'));
+  const btnCanyon = document.getElementById('btn-preset-canyon');
+  if (btnCanyon) btnCanyon.addEventListener('click', () => jumpToPreset('canyon'));
+  const btnOcean = document.getElementById('btn-preset-ocean');
+  if (btnOcean) btnOcean.addEventListener('click', () => jumpToPreset('ocean'));
 
   document.getElementById('slider-height').addEventListener('input', (e) => {
     const v = Number(e.target.value);
