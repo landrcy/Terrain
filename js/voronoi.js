@@ -329,7 +329,25 @@
       ctx.closePath();
       ctx.fillStyle = fill;
       ctx.fill();
-      if (style.groutWidth > 0) ctx.stroke();
+
+      // Subtle 3D bevel highlight inside each facet so cobbles/crystals look carved
+      ctx.save();
+      ctx.clip();
+      ctx.translate(1.2, 1.2);
+      ctx.strokeStyle = variant === 'glacier' ? 'rgba(255,255,255,0.34)' : variant === 'basalt' ? 'rgba(255,255,255,0.09)' : 'rgba(255,255,255,0.14)';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.translate(-2.4, -2.4);
+      ctx.strokeStyle = variant === 'glacier' ? 'rgba(40,95,130,0.16)' : 'rgba(0,0,0,0.16)';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.restore();
+
+      if (style.groutWidth > 0) {
+        ctx.strokeStyle = style.groutColor;
+        ctx.lineWidth = style.groutWidth;
+        ctx.stroke();
+      }
     };
 
     for (let i = 0; i < geom.cells.length; i++) {
@@ -356,6 +374,25 @@
         for (let b = 0; b < oyList.length; b++) {
           drawCell(poly, oxList[a], oyList[b], fill);
         }
+      }
+    }
+
+    // Fine mineral speckle & hairline crack detail for crisp close-up texture
+    if (variant === 'stone') {
+      const rand = global.TerrainNoise.mulberry32(7711);
+      for (let i = 0; i < 420; i++) {
+        const x = rand() * size, y = rand() * size, r = 0.6 + rand() * 1.1;
+        ctx.fillStyle = rand() > 0.45 ? 'rgba(255,255,255,0.09)' : 'rgba(24,22,20,0.14)';
+        ctx.fillRect(x, y, r, r);
+      }
+      ctx.strokeStyle = 'rgba(36, 34, 32, 0.24)';
+      ctx.lineWidth = 0.85;
+      for (let i = 0; i < 32; i++) {
+        const x = rand() * size, y = rand() * size, a = rand() * Math.PI * 2, l = 7 + rand() * 12;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l);
+        ctx.stroke();
       }
     }
   }
@@ -419,15 +456,15 @@
     }
 
     ctx.lineCap = 'round';
-    for (let i = 0; i < 72; i++) {
+    for (let i = 0; i < 130; i++) {
       const x = rand() * size;
       const y = rand() * size;
-      const h = 4.5 + rand() * 4.5;
-      const light = rand() > 0.55;
-      const stroke = light ? 'rgba(166, 212, 130, 0.78)' : 'rgba(66, 102, 52, 0.62)';
+      const h = 4.2 + rand() * 5.2;
+      const tone = rand();
+      const stroke = tone > 0.62 ? 'rgba(176, 222, 138, 0.82)' : tone > 0.28 ? 'rgba(66, 102, 52, 0.68)' : 'rgba(118, 166, 86, 0.72)';
       drawTiled((px, py) => {
         ctx.strokeStyle = stroke;
-        ctx.lineWidth = 1.35;
+        ctx.lineWidth = 1.3;
         ctx.beginPath();
         ctx.moveTo(px, py);
         ctx.quadraticCurveTo(px - 2.5, py - h * 0.6, px - 4.2, py - h * 0.85);
@@ -437,6 +474,13 @@
         ctx.quadraticCurveTo(px + 2.6, py - h * 0.6, px + 4.0, py - h * 0.82);
         ctx.stroke();
       }, x, y, 12);
+    }
+
+    // Subtle organic lawn grain dots
+    for (let i = 0; i < 340; i++) {
+      const x = rand() * size, y = rand() * size;
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(210, 240, 170, 0.14)' : 'rgba(42, 72, 32, 0.14)';
+      ctx.fillRect(x, y, 1.4, 1.4);
     }
 
     for (let i = 0; i < 36; i++) {
@@ -485,19 +529,48 @@
   }
 
   function drawMesaTile(ctx, size) {
+    const rand = global.TerrainNoise.mulberry32(5103);
     const bandH = 32;
     for (let y = 0; y < size; y += bandH) {
-      ctx.fillStyle = (y / bandH) % 2 === 0 ? 'rgba(255, 245, 226, 0.14)' : 'rgba(146, 98, 52, 0.08)';
-      ctx.fillRect(0, y, size, bandH * 0.5);
-      ctx.fillStyle = 'rgba(130, 86, 46, 0.12)';
-      ctx.fillRect(0, y, size, 1);
+      ctx.fillStyle = (y / bandH) % 2 === 0 ? 'rgba(255, 244, 222, 0.16)' : 'rgba(146, 94, 48, 0.10)';
+      ctx.fillRect(0, y, size, bandH * 0.52);
+      ctx.fillStyle = 'rgba(126, 78, 38, 0.15)';
+      ctx.fillRect(0, y, size, 1.2);
+    }
+    // Fine desert sandstone mineral grain
+    for (let i = 0; i < 650; i++) {
+      const x = rand() * size, y = rand() * size, s = 0.8 + rand() * 1.4;
+      ctx.fillStyle = rand() > 0.48 ? 'rgba(255, 240, 212, 0.18)' : 'rgba(116, 68, 30, 0.18)';
+      ctx.fillRect(x, y, s, s);
+    }
+    // Small terracotta sandstone pebbles & dry desert cracks
+    for (let i = 0; i < 34; i++) {
+      const x = rand() * size, y = rand() * size, r = 1.6 + rand() * 2.5;
+      ctx.fillStyle = 'rgba(110, 66, 32, 0.28)';
+      ctx.beginPath();
+      ctx.ellipse(x + 0.7, y + 0.9, r * 1.1, r * 0.8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = rand() > 0.5 ? '#b98657' : '#d8b489';
+      ctx.beginPath();
+      ctx.ellipse(x, y, r, r * 0.74, rand() * Math.PI, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.strokeStyle = 'rgba(104, 62, 28, 0.24)';
+    ctx.lineWidth = 0.9;
+    for (let i = 0; i < 24; i++) {
+      const x = rand() * size, y = rand() * size, a = (rand() - 0.5) * 0.7, l = 10 + rand() * 18;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l);
+      ctx.stroke();
     }
   }
 
   function drawGlacierTile(ctx, style, size) {
     drawVoronoiLayer(ctx, style, 'glacier');
+    const rand = global.TerrainNoise.mulberry32(6812);
     ctx.save();
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.26)';
     ctx.lineWidth = 14;
     for (let d = -size; d <= size * 2; d += 128) {
       ctx.beginPath();
@@ -505,7 +578,7 @@
       ctx.lineTo(d + size, size);
       ctx.stroke();
     }
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.38)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.44)';
     ctx.lineWidth = 3;
     for (let d = -size + 14; d <= size * 2; d += 128) {
       ctx.beginPath();
@@ -513,20 +586,38 @@
       ctx.lineTo(d + size, size);
       ctx.stroke();
     }
+    // Crisp crystalline frost glints & micro ice bubbles
+    for (let i = 0; i < 260; i++) {
+      const x = rand() * size, y = rand() * size, r = 0.6 + rand() * 1.4;
+      ctx.fillStyle = rand() > 0.35 ? 'rgba(255, 255, 255, 0.36)' : 'rgba(62, 124, 162, 0.22)';
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
     ctx.restore();
   }
 
   function drawBasaltTile(ctx, style, size) {
     drawVoronoiLayer(ctx, style, 'basalt');
     const rand = global.TerrainNoise.mulberry32(3191);
-    for (let i = 0; i < 120; i++) {
+    for (let i = 0; i < 420; i++) {
       const x = rand() * size;
       const y = rand() * size;
-      const r = 0.8 + rand() * 1.4;
-      ctx.fillStyle = rand() > 0.5 ? 'rgba(255, 255, 255, 0.07)' : 'rgba(0, 0, 0, 0.24)';
+      const r = 0.7 + rand() * 1.5;
+      ctx.fillStyle = rand() > 0.55 ? 'rgba(255, 255, 255, 0.09)' : 'rgba(0, 0, 0, 0.32)';
       ctx.beginPath();
       ctx.arc(x, y, r, 0, Math.PI * 2);
       ctx.fill();
+    }
+    // Fine volcanic micro-fissures
+    ctx.strokeStyle = 'rgba(8, 9, 14, 0.45)';
+    ctx.lineWidth = 0.9;
+    for (let i = 0; i < 36; i++) {
+      const x = rand() * size, y = rand() * size, a = rand() * Math.PI * 2, l = 8 + rand() * 14;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l);
+      ctx.stroke();
     }
   }
 
