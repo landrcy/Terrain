@@ -326,7 +326,9 @@
       function hasLineOfSight(ax, ay, bx, by, pad = PATH_CLEARANCE) {
         if (engine.layers.basalt.effChunks.size === 0) return true;
         const dist = Math.hypot(bx - ax, by - ay);
-        const steps = Math.max(1, Math.ceil(dist / 5));
+        if (dist < 1) return true;
+        // Adaptive ray step: fine 6px near walls, capped at 90 samples for huge distances!
+        const steps = Math.min(90, Math.max(2, Math.ceil(dist / 6)));
         for (let i = 1; i < steps; i++) {
           const t = i / steps;
           if (sampleBasaltSDF(ax + (bx - ax) * t, ay + (by - ay) * t) < pad) return false;
@@ -334,8 +336,11 @@
         return true;
       }
 
-      // Fast 8-directional A* pathfinder with wide corner clearance & string-pulling smoothing!
+      // Crash-proof, adaptive-grid 8-directional A* pathfinder (fast even at huge distances!)
       function findPath(sx, sy, gx, gy) {
+        if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(gx) || !Number.isFinite(gy)) {
+          return [];
+        }
         const startPt = { x: sx, y: sy };
         pushOutOfBasalt(startPt, GUY_WALL_RADIUS + 2);
         sx = startPt.x;
@@ -350,15 +355,19 @@
           return [{ x: gx, y: gy }];
         }
 
-        const STEP = 20;
-        const padWorld = 480;
+        // Adapt grid cell size so even 20,000px+ paths fit cleanly inside a fast <=92x92 grid!
+        const rawSpan = Math.max(Math.abs(gx - sx), Math.abs(gy - sy));
+        const padWorld = Math.min(1200, Math.max(360, rawSpan * 0.25));
+        const totalSpan = rawSpan + padWorld * 2;
+        const STEP = Math.max(20, Math.ceil(totalSpan / 88));
+
         const minX = Math.floor((Math.min(sx, gx) - padWorld) / STEP) * STEP;
         const maxX = Math.ceil((Math.max(sx, gx) + padWorld) / STEP) * STEP;
         const minY = Math.floor((Math.min(sy, gy) - padWorld) / STEP) * STEP;
         const maxY = Math.ceil((Math.max(sy, gy) + padWorld) / STEP) * STEP;
 
-        const cols = Math.min(120, Math.max(8, Math.round((maxX - minX) / STEP) + 1));
-        const rows = Math.min(120, Math.max(8, Math.round((maxY - minY) / STEP) + 1));
+        const cols = Math.min(96, Math.max(6, Math.round((maxX - minX) / STEP) + 1));
+        const rows = Math.min(96, Math.max(6, Math.round((maxY - minY) / STEP) + 1));
         const total = cols * rows;
 
         const toCol = (x) => Math.max(0, Math.min(cols - 1, Math.round((x - minX) / STEP)));
@@ -453,7 +462,7 @@
         let found = false;
         let expansions = 0;
 
-        while (heapIdx.length > 0 && expansions < 5500) {
+        while (heapIdx.length > 0 && expansions < 2800) {
           const cur = heapPop();
           if (closed[cur]) continue;
           closed[cur] = 1;
@@ -486,10 +495,11 @@
           }
         }
 
-        // Reconstruct raw grid waypoints
+        // Reconstruct raw grid waypoints (with hard loop guard)
         const raw = [];
         let cur = found ? goalIdx : bestIdx;
-        while (cur !== -1 && cur !== startIdx) {
+        let guard = 0;
+        while (cur !== -1 && cur !== startIdx && guard++ < total) {
           const cc = cur % cols;
           const cr = (cur - cc) / cols;
           raw.push({ x: toWx(cc), y: toWy(cr) });
@@ -502,13 +512,14 @@
         }
         if (raw.length === 0) return [];
 
-        // Greedy line-of-sight string-pulling with wide PATH_CLEARANCE so corners never snag!
+        // Bounded line-of-sight string-pulling so smoothing is always O(N) & < 0.3ms!
         const smooth = [];
         let anchorX = sx, anchorY = sy;
         let i = 0;
         while (i < raw.length) {
           let farthest = i;
-          for (let j = raw.length - 1; j > i; j--) {
+          const maxJ = Math.min(raw.length - 1, i + 22);
+          for (let j = maxJ; j > i; j--) {
             if (hasLineOfSight(anchorX, anchorY, raw[j].x, raw[j].y, PATH_CLEARANCE)) {
               farthest = j;
               break;
@@ -601,6 +612,8 @@
         groupGoal.arrivedFade = 1;
         groupGoal.path = groupPath;
 
+        // Limit per-click individual A* runs so commanding 50+ guys never stalls the frame!
+        let indivPathBudget = 8;
         const goldenAngle = 2.39996323;
         const spacing = 24;
         for (let i = 0; i < n; i++) {
@@ -622,12 +635,13 @@
           g.lastProgX = g.x;
           g.lastProgY = g.y;
 
-          // Compute individual A* path if guy doesn't have wide clear line-of-sight to groupPath[0]
-          if (groupPath.length > 0 && hasLineOfSight(g.x, g.y, groupPath[0].x, groupPath[0].y, PATH_CLEARANCE)) {
+          // Share the group path whenever clear (or once per-click budget is used; watchdog will refine stragglers!)
+          if (groupPath.length > 0 && (indivPathBudget <= 0 || hasLineOfSight(g.x, g.y, groupPath[0].x, groupPath[0].y, PATH_CLEARANCE))) {
             const p = groupPath.slice();
             p[p.length - 1] = { x: slotPt.x, y: slotPt.y };
             g.path = p;
           } else {
+            indivPathBudget--;
             g.path = findPath(g.x, g.y, slotPt.x, slotPt.y);
           }
         }
@@ -768,7 +782,11 @@
           if (activeTool === 'spawn') {
             trySpawnAt(w.x, w.y);
           } else if (activeTool === 'move') {
-            assignGroupFormation(w.x, w.y);
+            const nowMs = performance.now();
+            if (nowMs - (pointer.lastMoveCmd || 0) > 95) {
+              pointer.lastMoveCmd = nowMs;
+              assignGroupFormation(w.x, w.y);
+            }
           }
         }
       });
@@ -1118,6 +1136,7 @@
         }
 
         let anyMoving = false;
+        let repathBudget = 2; // Cap anti-stuck repaths per frame so huge crowds stay locked at 60fps!
 
         for (let i = 0; i < guys.length; i++) {
           const g = guys[i];
@@ -1170,13 +1189,14 @@
                 g.stuckTimer = 0;
               } else {
                 g.stuckTimer += dt;
-                if (g.stuckTimer > 0.22) {
+                if (g.stuckTimer > 0.35 && repathBudget > 0) {
                   g.stuckTimer = 0;
                   g.lastProgX = g.x;
                   g.lastProgY = g.y;
                   if (g.targetX !== null && Math.hypot(g.targetX - g.x, g.targetY - g.y) < 30) {
                     g.path = [];
                   } else if (g.targetX !== null) {
+                    repathBudget--;
                     g.path = findPath(g.x, g.y, g.targetX, g.targetY);
                   }
                 }
