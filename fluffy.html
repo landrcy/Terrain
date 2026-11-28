@@ -3,14 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Fluffy Guy</title>
+  <title>Little Guy</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: #f5f5f7;
+      background: #f7f8fa;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       user-select: none;
       -webkit-user-select: none;
@@ -29,11 +29,11 @@
       transform: translateX(-50%);
       padding: 8px 16px;
       border-radius: 999px;
-      background: rgba(255, 255, 255, 0.88);
+      background: rgba(255, 255, 255, 0.9);
       border: 1px solid rgba(0, 0, 0, 0.08);
       box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
       color: #555;
-      font-size: 13px;
+      font-size: 12.5px;
       font-weight: 500;
       pointer-events: none;
       transition: opacity 0.5s ease;
@@ -43,7 +43,7 @@
 </head>
 <body>
   <canvas id="stage"></canvas>
-  <div class="hint" id="hint">Click anywhere to make him hop there</div>
+  <div class="hint" id="hint">Click anywhere to move • Scroll to zoom • Right-drag to pan</div>
 
   <script>
     (() => {
@@ -63,459 +63,335 @@
       window.addEventListener('resize', resize);
       resize();
 
-      // Deterministic PRNG for hand-crafted fluffy fur tufts
-      function mulberry32(seed) {
-        let a = seed >>> 0;
-        return () => {
-          a |= 0; a = (a + 0x6D2B79F5) | 0;
-          let t = Math.imul(a ^ (a >>> 15), 1 | a);
-          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      // Same 2.5D top-down studio camera as Smooth Terrain Studio
+      const camera = {
+        x: 0,
+        y: 0,
+        zoom: 1.0,
+      };
+
+      function screenToWorld(sx, sy) {
+        return {
+          x: (sx - W * 0.5) / camera.zoom + camera.x,
+          y: (sy - H * 0.5) / camera.zoom + camera.y,
         };
       }
 
-      // Pre-generate static fur tuft data for each of the 3 stacked balls + nose
-      function makeFurBall(rx, ry, tuftCount, strayCount, tuftScale, seed) {
-        const rand = mulberry32(seed);
-        const bumps = [];
-        const bumpN = Math.round(tuftCount * 0.65);
-        for (let i = 0; i < bumpN; i++) {
-          const ang = (i / bumpN) * Math.PI * 2 + (rand() - 0.5) * 0.08;
-          bumps.push({
-            x: Math.cos(ang) * (rx - 1.5),
-            y: Math.sin(ang) * (ry - 1.5),
-            r: (3.2 + rand() * 3.4) * tuftScale,
-          });
-        }
-        const tufts = [];
-        for (let i = 0; i < tuftCount; i++) {
-          const ang = (i / tuftCount) * Math.PI * 2 + (rand() - 0.5) * 0.06;
-          const ca = Math.cos(ang), sa = Math.sin(ang);
-          const bx = ca * (rx - 2.5);
-          const by = sa * (ry - 2.5);
-          const lean = (rand() - 0.5) * 0.52;
-          const len = (5.5 + rand() * 5.8) * tuftScale;
-          const hw = (2.1 + rand() * 2.1) * tuftScale;
-          const px = -sa, py = ca;
-          const midAng = ang + lean * 0.45;
-          const mx = bx + Math.cos(midAng) * (len * 0.52);
-          const my = by + Math.sin(midAng) * (len * 0.52);
-          tufts.push([
-            [bx + px * hw, by + py * hw],
-            [mx + px * hw * 0.42, my + py * hw * 0.42],
-            [bx + Math.cos(ang + lean) * len, by + Math.sin(ang + lean) * len],
-            [mx - px * hw * 0.42, my - py * hw * 0.42],
-            [bx - px * hw, by - py * hw],
-          ]);
-        }
-        const strays = [];
-        for (let i = 0; i < strayCount; i++) {
-          const ang = rand() * Math.PI * 2;
-          const ca = Math.cos(ang), sa = Math.sin(ang);
-          const bx = ca * (rx - 2);
-          const by = sa * (ry - 2);
-          const lean = (rand() - 0.5) * 0.9;
-          const len = (10 + rand() * 6.5) * tuftScale;
-          const hw = (1.0 + rand() * 0.9) * tuftScale;
-          const px = -sa, py = ca;
-          const midAng = ang + lean * 0.35;
-          const mx = bx + Math.cos(midAng) * (len * 0.55);
-          const my = by + Math.sin(midAng) * (len * 0.55);
-          strays.push([
-            [bx + px * hw, by + py * hw],
-            [mx + px * hw * 0.45, my + py * hw * 0.45],
-            [bx + Math.cos(ang + lean) * len, by + Math.sin(ang + lean) * len],
-            [mx - px * hw * 0.45, my - py * hw * 0.45],
-            [bx - px * hw, by - py * hw],
-          ]);
-        }
-        return { rx, ry, bumps, tufts, strays };
-      }
-
-      const bellyFur = makeFurBall(30, 28, 72, 14, 1.0, 101);
-      const chestFur = makeFurBall(18, 16.5, 52, 10, 0.85, 202);
-      const headFur  = makeFurBall(27.5, 26, 68, 13, 0.96, 303);
-
-      const noseHairs = [];
-      {
-        const rand = mulberry32(404);
-        for (let i = 0; i < 10; i++) {
-          const ang = (rand() - 0.5) * 2.5;
-          const bx = 36 + Math.cos(ang) * 4.5;
-          const by = 2.5 + Math.sin(ang) * 4.5;
-          const len = 3 + rand() * 3.5;
-          const hw = 0.9 + rand() * 0.7;
-          const px = -Math.sin(ang), py = Math.cos(ang);
-          noseHairs.push([
-            [bx + px * hw, by + py * hw],
-            [bx + Math.cos(ang) * len, by + Math.sin(ang) * len],
-            [bx - px * hw, by - py * hw],
-          ]);
-        }
-      }
-
-      // Character state
+      // Small, smooth all-black character state
       const guy = {
-        x: W * 0.5,
-        y: H * 0.54,
-        facing: 1,         // +1 right, -1 left (smoothed visually)
+        x: 0,
+        y: 0,
+        scale: 0.44,       // Cute small character scale!
+        speed: 220,        // Constant movement rate (world px/sec)
+        facing: 1,         // +1 right, -1 left
         facingBlend: 1,
         targetX: null,
         targetY: null,
 
-        // Hop state
-        hopping: false,
-        hopT: 0,           // 0..1 progress through current hop
-        hopDur: 0.34,      // seconds per hop
-        hopStartX: 0,
-        hopStartY: 0,
-        hopEndX: 0,
-        hopEndY: 0,
-        hopHeight: 44,
-        hopSwayDir: 1,     // alternates +1 / -1 on consecutive hops!
-        hopCooldown: 0,    // brief cartoony landing squash pause before next hop
-        landSquash: 0,     // 0..1 bounce-back squash after landing
+        // Rapid cartoony hopping (3 jumps/sec = 0.333s per jump)
+        moving: false,
+        hopPhase: 0,       // 0..1 within current jump
+        hopFreq: 3.0,      // 3 jumps per second!
+        hopSide: 1,        // Alternates +1 (right lean) and -1 (left lean) each jump — single direction per jump!
+        hopHeight: 22,     // Snappy little hop height in world px
+        landSquash: 0,
 
-        // Idle & blink
         time: 0,
-        blinkTimer: 2.8,
-        blinkPhase: 0,     // 0 = open, >0 = blinking
+        blinkTimer: 2.6,
+        blinkPhase: 0,
       };
 
       const pointer = {
-        x: W * 0.65,
-        y: H * 0.48,
-        down: false,
+        sx: W * 0.62,
+        sy: H * 0.48,
+        wx: 120,
+        wy: -10,
+        leftDown: false,
+        panning: false,
+        panStartX: 0,
+        panStartY: 0,
+        camStartX: 0,
+        camStartY: 0,
       };
 
       const ripples = [];
       const puffs = [];
 
-      function spawnRipple(x, y) {
-        ripples.push({ x, y, t: 0, dur: 0.45 });
+      function spawnRipple(wx, wy) {
+        ripples.push({ x: wx, y: wy, t: 0, dur: 0.42 });
       }
 
-      function spawnPuffs(x, y, count = 5) {
+      function spawnPuffs(wx, wy, count = 3) {
         for (let i = 0; i < count; i++) {
-          const ang = Math.PI + (Math.random() - 0.5) * Math.PI * 1.4;
-          const spd = 25 + Math.random() * 45;
+          const ang = Math.random() * Math.PI * 2;
+          const spd = 14 + Math.random() * 24;
           puffs.push({
-            x: x + (Math.random() - 0.5) * 18,
-            y: y + (Math.random() - 0.5) * 6,
+            x: wx + (Math.random() - 0.5) * 8,
+            y: wy + (Math.random() - 0.5) * 3,
             vx: Math.cos(ang) * spd,
-            vy: Math.sin(ang) * spd * 0.45 - 8,
-            r: 4 + Math.random() * 5,
+            vy: Math.sin(ang) * spd * 0.4 - 4,
+            r: 2.2 + Math.random() * 2.5,
             t: 0,
-            dur: 0.28 + Math.random() * 0.16,
+            dur: 0.22 + Math.random() * 0.12,
           });
         }
       }
 
-      function setMoveTarget(x, y) {
-        guy.targetX = Math.max(40, Math.min(W - 40, x));
-        guy.targetY = Math.max(85, Math.min(H - 35, y));
-        hint.classList.add('hidden');
-      }
+      window.addEventListener('contextmenu', (e) => e.preventDefault());
 
       window.addEventListener('pointermove', (e) => {
-        pointer.x = e.clientX;
-        pointer.y = e.clientY;
-        if (pointer.down) {
-          setMoveTarget(e.clientX, e.clientY);
+        pointer.sx = e.clientX;
+        pointer.sy = e.clientY;
+        if (pointer.panning) {
+          camera.x = pointer.camStartX - (e.clientX - pointer.panStartX) / camera.zoom;
+          camera.y = pointer.camStartY - (e.clientY - pointer.panStartY) / camera.zoom;
+        }
+        const w = screenToWorld(e.clientX, e.clientY);
+        pointer.wx = w.x;
+        pointer.wy = w.y;
+        if (pointer.leftDown) {
+          guy.targetX = w.x;
+          guy.targetY = w.y;
         }
       });
 
       window.addEventListener('pointerdown', (e) => {
-        pointer.x = e.clientX;
-        pointer.y = e.clientY;
-        pointer.down = true;
-        setMoveTarget(e.clientX, e.clientY);
-        spawnRipple(e.clientX, e.clientY);
-      });
+        pointer.sx = e.clientX;
+        pointer.sy = e.clientY;
+        const w = screenToWorld(e.clientX, e.clientY);
+        pointer.wx = w.x;
+        pointer.wy = w.y;
 
-      window.addEventListener('pointerup', () => {
-        pointer.down = false;
-      });
-
-      function startNextHop() {
-        if (guy.targetX === null) return;
-        const dx = guy.targetX - guy.x;
-        const dy = guy.targetY - guy.y;
-        const dist = Math.hypot(dx, dy);
-        if (dist < 10) {
-          guy.targetX = null;
-          guy.targetY = null;
+        if (e.button === 2 || e.button === 1) {
+          pointer.panning = true;
+          pointer.panStartX = e.clientX;
+          pointer.panStartY = e.clientY;
+          pointer.camStartX = camera.x;
+          pointer.camStartY = camera.y;
           return;
         }
 
-        const maxStep = 86;
-        const step = Math.min(dist, maxStep);
-        const ux = dx / dist;
-        const uy = dy / dist;
+        pointer.leftDown = true;
+        guy.targetX = w.x;
+        guy.targetY = w.y;
+        hint.classList.add('hidden');
+        spawnRipple(w.x, w.y);
+      });
 
-        guy.hopping = true;
-        guy.hopT = 0;
-        guy.hopStartX = guy.x;
-        guy.hopStartY = guy.y;
-        guy.hopEndX = guy.x + ux * step;
-        guy.hopEndY = guy.y + uy * step;
-        guy.hopHeight = 28 + (step / maxStep) * 26;
-        guy.hopDur = 0.26 + (step / maxStep) * 0.10;
-        guy.hopSwayDir *= -1; // alternate side-to-side swing each hop!
+      window.addEventListener('pointerup', (e) => {
+        if (e.button === 2 || e.button === 1) pointer.panning = false;
+        else pointer.leftDown = false;
+      });
 
-        if (Math.abs(dx) > 4) {
-          guy.facing = dx >= 0 ? 1 : -1;
-        }
-        spawnPuffs(guy.x, guy.y, 4);
-      }
-
-      function drawFurBall(fur) {
-        ctx.fillStyle = '#0e0e11';
-        ctx.beginPath();
-        ctx.ellipse(0, 0, fur.rx, fur.ry, 0, 0, Math.PI * 2);
-        ctx.fill();
-
-        for (let i = 0; i < fur.bumps.length; i++) {
-          const b = fur.bumps[i];
-          ctx.beginPath();
-          ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        for (let i = 0; i < fur.tufts.length; i++) {
-          const pts = fur.tufts[i];
-          ctx.beginPath();
-          ctx.moveTo(pts[0][0], pts[0][1]);
-          for (let j = 1; j < pts.length; j++) ctx.lineTo(pts[j][0], pts[j][1]);
-          ctx.closePath();
-          ctx.fill();
-        }
-        for (let i = 0; i < fur.strays.length; i++) {
-          const pts = fur.strays[i];
-          ctx.beginPath();
-          ctx.moveTo(pts[0][0], pts[0][1]);
-          for (let j = 1; j < pts.length; j++) ctx.lineTo(pts[j][0], pts[j][1]);
-          ctx.closePath();
-          ctx.fill();
-        }
-      }
+      window.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+        const before = screenToWorld(e.clientX, e.clientY);
+        camera.zoom = Math.max(0.25, Math.min(4.0, camera.zoom * factor));
+        const after = screenToWorld(e.clientX, e.clientY);
+        camera.x += before.x - after.x;
+        camera.y += before.y - after.y;
+        const w = screenToWorld(e.clientX, e.clientY);
+        pointer.wx = w.x;
+        pointer.wy = w.y;
+      }, { passive: false });
 
       function drawBaseplate() {
-        // Clean simple white baseplate with a very faint studio floor grid so motion feels grounded
-        ctx.fillStyle = '#fafafa';
+        // Same crisp white studio baseplate as Smooth Terrain Studio
+        ctx.fillStyle = '#f7f8fa';
         ctx.fillRect(0, 0, W, H);
 
-        ctx.strokeStyle = 'rgba(0, 0, 0, 0.032)';
-        ctx.lineWidth = 1;
-        const grid = 64;
+        // Subtle infinite studio dot/grid pattern in world space
+        const step = 64;
+        const left = camera.x - (W * 0.5) / camera.zoom;
+        const right = camera.x + (W * 0.5) / camera.zoom;
+        const top = camera.y - (H * 0.5) / camera.zoom;
+        const bottom = camera.y + (H * 0.5) / camera.zoom;
+
+        const startX = Math.floor(left / step) * step;
+        const startY = Math.floor(top / step) * step;
+
+        ctx.save();
+        ctx.translate(W * 0.5, H * 0.5);
+        ctx.scale(camera.zoom, camera.zoom);
+        ctx.translate(-camera.x, -camera.y);
+
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.045)';
+        ctx.lineWidth = 1 / camera.zoom;
         ctx.beginPath();
-        for (let x = (W % grid) * 0.5; x < W; x += grid) {
-          ctx.moveTo(x, 0);
-          ctx.lineTo(x, H);
+        for (let x = startX; x <= right; x += step) {
+          ctx.moveTo(x, top);
+          ctx.lineTo(x, bottom);
         }
-        for (let y = (H % grid) * 0.5; y < H; y += grid) {
-          ctx.moveTo(0, y);
-          ctx.lineTo(W, y);
+        for (let y = startY; y <= bottom; y += step) {
+          ctx.moveTo(left, y);
+          ctx.lineTo(right, y);
         }
         ctx.stroke();
+
+        ctx.restore();
       }
 
       function drawGuy() {
-        // Compute current ground position, midair arc, and cartoony right-and-left midair sway!
-        let groundX = guy.x;
-        let groundY = guy.y;
-        let airY = 0;
-        let midairSwayX = 0;
-        let midairTilt = 0;
+        // Current hop arc (0..1 -> 0 at takeoff & landing, 1 at peak)
+        const arc = guy.moving ? 4 * guy.hopPhase * (1 - guy.hopPhase) : 0;
+        const airY = guy.hopHeight * arc;
+
+        // Single clean direction per jump (no multi-direction midair wiggle!):
+        // Smoothly leans & arcs out to ONE side (hopSide) and lands cleanly back in the middle!
+        const singleArcSway = arc * 9.5 * guy.hopSide;
+        const singleArcTilt = arc * 0.22 * guy.hopSide;
+
+        // Snappy cartoony squash & stretch
         let scaleX = 1;
         let scaleY = 1;
-        let armLift = 0;
-        let legDangle = 0;
-
-        if (guy.hopping) {
-          const t = guy.hopT;
-          // Smooth forward progress along ground
-          groundX = guy.hopStartX + (guy.hopEndX - guy.hopStartX) * t;
-          groundY = guy.hopStartY + (guy.hopEndY - guy.hopStartY) * t;
-
-          // Parabolic jump height (0 at start & end, peak at t=0.5)
-          const arc = 4 * t * (1 - t);
-          airY = guy.hopHeight * arc;
-
-          // Cartoony mobile-game midair wiggle: swings right & left in midair, then lands cleanly back in the middle!
-          // sin(2 * PI * t) goes 0 -> +1 -> 0 -> -1 -> 0, multiplied by arc envelope so takeoff & landing are dead-center!
-          const wiggle = Math.sin(t * Math.PI * 2) * Math.pow(arc, 0.65);
-          midairSwayX = wiggle * 18 * guy.hopSwayDir;
-          midairTilt = wiggle * 0.24 * guy.hopSwayDir;
-
-          // Cartoony stretch on takeoff/peak, slight squash near landing
-          if (t < 0.2) {
-            const p = t / 0.2;
-            scaleX = 1 - 0.14 * p;
-            scaleY = 1 + 0.16 * p;
-          } else if (t > 0.82) {
-            const p = (t - 0.82) / 0.18;
-            scaleX = 1 + 0.12 * p;
-            scaleY = 1 - 0.10 * p;
+        if (guy.moving) {
+          const t = guy.hopPhase;
+          if (t < 0.16) {
+            const p = 1 - t / 0.16;
+            scaleX = 1 + 0.16 * p;
+            scaleY = 1 - 0.14 * p;
+          } else if (t > 0.84) {
+            const p = (t - 0.84) / 0.16;
+            scaleX = 1 + 0.15 * p;
+            scaleY = 1 - 0.13 * p;
           } else {
-            scaleX = 0.90 + 0.10 * Math.abs(t - 0.5) * 2;
-            scaleY = 1.12 - 0.12 * Math.abs(t - 0.5) * 2;
+            scaleX = 0.90;
+            scaleY = 1.12;
           }
-
-          armLift = arc;
-          legDangle = arc;
         } else {
-          // Landing squash bounce-back + gentle idle breathing
           const sq = guy.landSquash;
-          const idleBob = Math.sin(guy.time * 3.1) * 0.025;
-          scaleX = 1 + sq * 0.22 - idleBob;
-          scaleY = 1 - sq * 0.18 + idleBob;
+          const idleBob = Math.sin(guy.time * 3.2) * 0.02;
+          scaleX = 1 + sq * 0.18 - idleBob;
+          scaleY = 1 - sq * 0.15 + idleBob;
         }
 
-        // 1. Soft ground shadow on the white baseplate (stays on ground, shrinks when jumping high)
-        const shadowScale = Math.max(0.55, 1 - airY / 130);
+        const sc = guy.scale;
+
+        // 1. Soft ground shadow (stays on the baseplate under his feet)
+        const shadowScale = Math.max(0.55, 1 - airY / 65);
         ctx.save();
-        ctx.translate(groundX + midairSwayX * 0.35, groundY + 4);
-        ctx.fillStyle = `rgba(15, 15, 20, ${(0.14 * shadowScale).toFixed(3)})`;
+        ctx.translate(guy.x + singleArcSway * 0.25, guy.y + 2 * sc);
+        ctx.fillStyle = `rgba(15, 15, 22, ${(0.15 * shadowScale).toFixed(3)})`;
         ctx.beginPath();
-        ctx.ellipse(0, 0, 36 * shadowScale, 11 * shadowScale, 0, 0, Math.PI * 2);
+        ctx.ellipse(0, 0, 32 * sc * shadowScale, 10 * sc * shadowScale, 0, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
 
-        // 2. Character body transform (pivot at feet!)
-        const drawX = groundX + midairSwayX;
-        const drawY = groundY - airY;
+        // 2. Smooth all-black character (zero fuzz!)
+        const drawX = guy.x + singleArcSway;
+        const drawY = guy.y - airY;
+        const flipX = guy.facingBlend;
 
         ctx.save();
         ctx.translate(drawX, drawY);
-        ctx.rotate(midairTilt);
-        ctx.scale(scaleX, scaleY);
-
-        // Smooth horizontal flip toward cursor/movement
-        const flipX = guy.facingBlend;
+        ctx.rotate(singleArcTilt);
+        ctx.scale(scaleX * sc, scaleY * sc);
         ctx.scale(flipX, 1);
 
-        // Anchor coordinates: feet sit at y = 0, body extends upward to ~ -176
-        const INK = '#0e0e11';
+        const INK = '#111114';
         ctx.strokeStyle = INK;
         ctx.fillStyle = INK;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
 
-        // --- Legs (noodle curves + cute flat-bottomed rounded feet) ---
-        const lKick = legDangle * 7 * Math.sin(guy.hopT * Math.PI * 2) * guy.hopSwayDir;
-        const rKick = -lKick;
-        const liftFeet = legDangle * 8;
+        // --- Simple noodle legs + cute flat-bottomed feet ---
+        const legLift = arc * 10;
+        const legSwing = arc * 8 * guy.hopSide;
 
-        ctx.lineWidth = 6.2;
+        ctx.lineWidth = 7.2;
         // Back/left leg
         ctx.beginPath();
         ctx.moveTo(-12, -36);
-        ctx.bezierCurveTo(-9 + lKick * 0.5, -18, -13 + lKick, -8 - liftFeet * 0.6, -16 + lKick, -3 - liftFeet);
+        ctx.bezierCurveTo(-10 + legSwing * 0.4, -18, -14 + legSwing, -8 - legLift * 0.6, -16 + legSwing, -3 - legLift);
         ctx.stroke();
-        // Left foot
-        ctx.lineWidth = 6.8;
+        ctx.lineWidth = 7.6;
         ctx.beginPath();
-        ctx.moveTo(-17 + lKick, -2 - liftFeet);
-        ctx.lineTo(-5 + lKick, -2 - liftFeet);
+        ctx.moveTo(-17 + legSwing, -2 - legLift);
+        ctx.lineTo(-4 + legSwing, -2 - legLift);
         ctx.stroke();
 
         // Front/right leg
-        ctx.lineWidth = 6.2;
+        ctx.lineWidth = 7.2;
         ctx.beginPath();
         ctx.moveTo(12, -36);
-        ctx.bezierCurveTo(15 + rKick * 0.5, -18, 12 + rKick, -8 - liftFeet * 0.6, 8 + rKick, -3 - liftFeet);
+        ctx.bezierCurveTo(14 - legSwing * 0.4, -18, 12 - legSwing, -8 - legLift * 0.6, 8 - legSwing, -3 - legLift);
         ctx.stroke();
-        // Right foot
-        ctx.lineWidth = 6.8;
+        ctx.lineWidth = 7.6;
         ctx.beginPath();
-        ctx.moveTo(7 + rKick, -2 - liftFeet);
-        ctx.lineTo(19 + rKick, -2 - liftFeet);
+        ctx.moveTo(7 - legSwing, -2 - legLift);
+        ctx.lineTo(20 - legSwing, -2 - legLift);
         ctx.stroke();
 
-        // --- Noodle arms with round ball hands (swing playfully up during hops!) ---
-        const armWave = Math.sin(guy.time * 3.1) * 2.5;
-        const lArmUp = armLift * 36;
-        const rArmUp = armLift * 36;
+        // --- Simple noodle arms + round ball hands ---
+        const armUp = arc * 32;
+        const armIdle = Math.sin(guy.time * 3.2) * 2.0;
 
-        ctx.lineWidth = 6.4;
+        ctx.lineWidth = 7.2;
         // Left arm
-        const lHandX = -46 - armLift * 4;
-        const lHandY = -62 - lArmUp + armWave;
+        const lHandX = -45 - arc * 4;
+        const lHandY = -62 - armUp + armIdle;
         ctx.beginPath();
-        ctx.moveTo(-13, -101);
-        ctx.bezierCurveTo(-38, -95 - lArmUp * 0.35, -48, -80 - lArmUp * 0.75, lHandX, lHandY);
+        ctx.moveTo(-13, -100);
+        ctx.bezierCurveTo(-36, -94 - armUp * 0.35, -46, -80 - armUp * 0.75, lHandX, lHandY);
         ctx.stroke();
         ctx.beginPath();
-        ctx.arc(lHandX, lHandY + 2, 6.2, 0, Math.PI * 2);
+        ctx.arc(lHandX, lHandY + 2, 7.0, 0, Math.PI * 2);
         ctx.fill();
 
         // Right arm
-        const rHandX = 46 + armLift * 4;
-        const rHandY = -62 - rArmUp - armWave;
+        const rHandX = 45 + arc * 4;
+        const rHandY = -62 - armUp - armIdle;
         ctx.beginPath();
-        ctx.moveTo(13, -101);
-        ctx.bezierCurveTo(38, -95 - rArmUp * 0.35, 48, -80 - rArmUp * 0.75, rHandX, rHandY);
+        ctx.moveTo(13, -100);
+        ctx.bezierCurveTo(36, -94 - armUp * 0.35, 46, -80 - armUp * 0.75, rHandX, rHandY);
         ctx.stroke();
         ctx.beginPath();
-        ctx.arc(rHandX, rHandY + 2, 6.2, 0, Math.PI * 2);
+        ctx.arc(rHandX, rHandY + 2, 7.0, 0, Math.PI * 2);
         ctx.fill();
 
-        // --- 3 Stacked Fluffy Hair Balls ---
+        // --- 3 Smooth Stacked All-Black Balls (no fuzz!) ---
         // 1. Bottom belly/hip ball
-        ctx.save();
-        ctx.translate(-1, -58);
-        drawFurBall(bellyFur);
-        ctx.restore();
+        ctx.beginPath();
+        ctx.ellipse(-1, -58, 31, 29, 0, 0, Math.PI * 2);
+        ctx.fill();
 
         // 2. Middle chest ball
-        ctx.save();
-        ctx.translate(0, -98);
-        drawFurBall(chestFur);
-        ctx.restore();
-
-        // 3. Head ball + cute fuzzy nose nub
-        const headCenterX = 1;
-        const headCenterY = -136;
-        ctx.save();
-        ctx.translate(headCenterX, headCenterY);
-        drawFurBall(headFur);
-
-        // Fuzzy nose nub sticking out to the right
-        ctx.strokeStyle = INK;
-        ctx.lineWidth = 11.5;
         ctx.beginPath();
-        ctx.moveTo(22, 3);
-        ctx.lineTo(38, 3.5);
+        ctx.ellipse(0, -98, 19, 17, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 3. Round head ball + smooth little nose nub
+        const headX = 1;
+        const headY = -136;
+        ctx.beginPath();
+        ctx.ellipse(headX, headY, 28, 26.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Smooth nose nub sticking out to the right
+        ctx.lineWidth = 12.5;
+        ctx.beginPath();
+        ctx.moveTo(headX + 21, headY + 3);
+        ctx.lineTo(headX + 37, headY + 3.5);
         ctx.stroke();
-        ctx.fillStyle = INK;
-        for (let i = 0; i < noseHairs.length; i++) {
-          const pts = noseHairs[i];
-          ctx.beginPath();
-          ctx.moveTo(pts[0][0], pts[0][1]);
-          ctx.lineTo(pts[1][0], pts[1][1]);
-          ctx.lineTo(pts[2][0], pts[2][1]);
-          ctx.closePath();
-          ctx.fill();
-        }
 
-        // --- ONE BIG SIMPLE EYE that ALWAYS looks at the cursor! ---
-        const eyeLocalX = 2.5;
-        const eyeLocalY = -2;
-        const eyeRx = 14.2;
-        const eyeRy = 15.0;
+        // --- ONE BIG SIMPLE EYE always looking at the cursor ---
+        const eyeLocalX = headX + 2.5;
+        const eyeLocalY = headY - 2;
+        const eyeRx = 14.8;
+        const eyeRy = 15.6;
 
-        // Compute world position of the eye center to aim the pupil accurately at the cursor
-        const eyeWorldX = drawX + (headCenterX + eyeLocalX) * flipX * scaleX;
-        const eyeWorldY = drawY + (headCenterY + eyeLocalY) * scaleY;
-        const lookDx = (pointer.x - eyeWorldX) * (flipX >= 0 ? 1 : -1);
-        const lookDy = pointer.y - eyeWorldY;
+        // World position of eye center so pupil points accurately at cursor
+        const eyeWorldX = drawX + eyeLocalX * flipX * scaleX * sc;
+        const eyeWorldY = drawY + eyeLocalY * scaleY * sc;
+        const lookDx = (pointer.wx - eyeWorldX) * (flipX >= 0 ? 1 : -1);
+        const lookDy = pointer.wy - eyeWorldY;
         const lookDist = Math.hypot(lookDx, lookDy);
-        const maxPupilOffset = 6.2;
-        const clamped = lookDist > 0.001 ? Math.min(maxPupilOffset, lookDist * 0.09) : 0;
-        const pupilX = eyeLocalX + (lookDist > 0.001 ? (lookDx / lookDist) * clamped : 3);
-        const pupilY = eyeLocalY + (lookDist > 0.001 ? (lookDy / lookDist) * clamped : 0);
+        const maxPupil = 6.6;
+        const clamped = lookDist > 0.001 ? Math.min(maxPupil, lookDist * 0.16) : 0;
+        const px = lookDist > 0.001 ? (lookDx / lookDist) * clamped : 3;
+        const py = lookDist > 0.001 ? (lookDy / lookDist) * clamped : 0;
 
-        // Blink squeeze (quick cute blink occasionally)
         const blinkOpen = guy.blinkPhase > 0
           ? Math.max(0.08, Math.abs(Math.cos(guy.blinkPhase * Math.PI)))
           : 1;
@@ -524,22 +400,18 @@
         ctx.translate(eyeLocalX, eyeLocalY);
         ctx.scale(1, blinkOpen);
 
-        // Big crisp white sclera
         ctx.fillStyle = '#ffffff';
         ctx.beginPath();
         ctx.ellipse(0, 0, eyeRx, eyeRy, 0, 0, Math.PI * 2);
         ctx.fill();
 
-        // Big black pupil looking at cursor
         ctx.fillStyle = INK;
         ctx.beginPath();
-        ctx.ellipse(pupilX - eyeLocalX, pupilY - eyeLocalY, 6.8, 7.2, 0, 0, Math.PI * 2);
+        ctx.ellipse(px, py, 7.2, 7.6, 0, 0, Math.PI * 2);
         ctx.fill();
 
         ctx.restore();
-        ctx.restore(); // end head
-
-        ctx.restore(); // end character
+        ctx.restore();
       }
 
       let lastTime = performance.now();
@@ -548,83 +420,104 @@
         lastTime = now;
         guy.time += dt;
 
-        // Face cursor smoothly when idle
-        if (!guy.hopping && guy.targetX === null) {
-          const dx = pointer.x - guy.x;
-          if (Math.abs(dx) > 12) {
-            guy.facing = dx >= 0 ? 1 : -1;
+        // Update constant-rate movement toward clicked target
+        if (guy.targetX !== null) {
+          const dx = guy.targetX - guy.x;
+          const dy = guy.targetY - guy.y;
+          const dist = Math.hypot(dx, dy);
+          const step = guy.speed * dt;
+
+          if (dist <= step) {
+            guy.x = guy.targetX;
+            guy.y = guy.targetY;
+            guy.targetX = null;
+            guy.targetY = null;
+            if (guy.moving) {
+              guy.moving = false;
+              guy.hopPhase = 0;
+              guy.landSquash = 1.0;
+              spawnPuffs(guy.x, guy.y, 3);
+            }
+          } else {
+            // Smooth constant-speed movement!
+            guy.x += (dx / dist) * step;
+            guy.y += (dy / dist) * step;
+            if (Math.abs(dx) > 2) guy.facing = dx >= 0 ? 1 : -1;
+
+            if (!guy.moving) {
+              guy.moving = true;
+              guy.hopPhase = 0;
+              spawnPuffs(guy.x, guy.y, 2);
+            }
+
+            // Advance rapid 3-jumps-per-second hop cycle
+            guy.hopPhase += dt * guy.hopFreq;
+            if (guy.hopPhase >= 1) {
+              guy.hopPhase -= Math.floor(guy.hopPhase);
+              guy.hopSide *= -1; // Alternate right/left on each new jump (1 direction per jump!)
+              spawnPuffs(guy.x, guy.y, 3);
+            }
           }
+        } else {
+          // Idle: face cursor smoothly
+          const dx = pointer.wx - guy.x;
+          if (Math.abs(dx) > 8) guy.facing = dx >= 0 ? 1 : -1;
+          if (guy.landSquash > 0) guy.landSquash = Math.max(0, guy.landSquash - dt * 7.5);
         }
-        guy.facingBlend += (guy.facing - guy.facingBlend) * Math.min(1, dt * 16);
+
+        guy.facingBlend += (guy.facing - guy.facingBlend) * Math.min(1, dt * 18);
         if (Math.abs(guy.facingBlend) < 0.08) guy.facingBlend = guy.facing * 0.08;
 
-        // Occasional cute blink
+        // Occasional quick blink
         if (guy.blinkPhase > 0) {
-          guy.blinkPhase += dt * 7.5;
+          guy.blinkPhase += dt * 8.0;
           if (guy.blinkPhase >= 1) guy.blinkPhase = 0;
         } else {
           guy.blinkTimer -= dt;
           if (guy.blinkTimer <= 0) {
             guy.blinkPhase = 0.01;
-            guy.blinkTimer = 2.4 + Math.random() * 3.2;
+            guy.blinkTimer = 2.4 + Math.random() * 3.0;
           }
         }
 
-        // Update hopping
-        if (guy.hopping) {
-          guy.hopT += dt / guy.hopDur;
-          if (guy.hopT >= 1) {
-            guy.x = guy.hopEndX;
-            guy.y = guy.hopEndY;
-            guy.hopping = false;
-            guy.hopT = 0;
-            guy.landSquash = 1.0;
-            guy.hopCooldown = 0.055; // tiny snappy squash beat between hops
-            spawnPuffs(guy.x, guy.y, 5);
-          }
-        } else {
-          if (guy.landSquash > 0) {
-            guy.landSquash = Math.max(0, guy.landSquash - dt * 5.8);
-          }
-          if (guy.hopCooldown > 0) {
-            guy.hopCooldown -= dt;
-          } else if (guy.targetX !== null) {
-            startNextHop();
-          }
-        }
-
-        // Draw baseplate
+        // Draw white baseplate
         drawBaseplate();
 
-        // Draw click ripples
+        // Draw world-space elements (ripples, puffs, character)
+        ctx.save();
+        ctx.translate(W * 0.5, H * 0.5);
+        ctx.scale(camera.zoom, camera.zoom);
+        ctx.translate(-camera.x, -camera.y);
+
+        // Click ripples
         for (let i = ripples.length - 1; i >= 0; i--) {
           const r = ripples[i];
           r.t += dt / r.dur;
           if (r.t >= 1) { ripples.splice(i, 1); continue; }
           const ease = 1 - Math.pow(1 - r.t, 3);
           ctx.strokeStyle = `rgba(20, 20, 25, ${(0.28 * (1 - r.t)).toFixed(3)})`;
-          ctx.lineWidth = 2;
+          ctx.lineWidth = 1.6 / camera.zoom;
           ctx.beginPath();
-          ctx.ellipse(r.x, r.y, 6 + ease * 26, (6 + ease * 26) * 0.45, 0, 0, Math.PI * 2);
+          ctx.ellipse(r.x, r.y, 4 + ease * 18, (4 + ease * 18) * 0.45, 0, 0, Math.PI * 2);
           ctx.stroke();
         }
 
-        // Draw landing dust puffs
+        // Landing dust puffs
         for (let i = puffs.length - 1; i >= 0; i--) {
           const p = puffs[i];
           p.t += dt / p.dur;
           if (p.t >= 1) { puffs.splice(i, 1); continue; }
           p.x += p.vx * dt;
           p.y += p.vy * dt;
-          p.vx *= 0.92;
-          ctx.fillStyle = `rgba(30, 30, 36, ${(0.14 * (1 - p.t)).toFixed(3)})`;
+          p.vx *= 0.9;
+          ctx.fillStyle = `rgba(25, 25, 32, ${(0.14 * (1 - p.t)).toFixed(3)})`;
           ctx.beginPath();
-          ctx.arc(p.x, p.y, p.r * (0.6 + p.t * 0.7), 0, Math.PI * 2);
+          ctx.arc(p.x, p.y, p.r * (0.6 + p.t * 0.6), 0, Math.PI * 2);
           ctx.fill();
         }
 
-        // Draw our fluffy little guy
         drawGuy();
+        ctx.restore();
 
         requestAnimationFrame(tick);
       }
