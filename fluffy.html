@@ -191,7 +191,13 @@
       </svg>
       <span>Gun</span>
     </button>
-    <button class="tool-btn" data-tool="basalt" title="Left-drag: Paint Basalt • Right-drag: Erase Basalt • [ / ] Size (5)">
+    <button class="tool-btn" data-tool="giant" title="Left-click: Spawn 5x Giant • Right-click: Delete (5)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="6" r="3.5"/><circle cx="12" cy="14" r="5.5"/><path d="M8 22l1-3M16 22l-1-3"/>
+      </svg>
+      <span>Giant</span>
+    </button>
+    <button class="tool-btn" data-tool="basalt" title="Left-drag: Paint Basalt • Right-drag: Erase Basalt • [ / ] Size (6)">
       <span class="basalt-chip"></span>
       <span>Basalt</span>
     </button>
@@ -309,11 +315,34 @@
           osc.stop(t + 0.095);
         }
 
+        // Deep bass stomp boom for the 5x Giant shockwave!
+        function playStomp() {
+          if (muted) return;
+          const now = performance.now();
+          if (now - lastPlayed.hit < 90) return;
+          lastPlayed.hit = now;
+          const c = ensure();
+          if (!c) return;
+          const t = c.currentTime;
+          const osc = c.createOscillator();
+          const gain = c.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(98, t);
+          osc.frequency.exponentialRampToValueAtTime(28, t + 0.24);
+          gain.gain.setValueAtTime(0.42, t);
+          gain.gain.exponentialRampToValueAtTime(0.001, t + 0.26);
+          osc.connect(gain);
+          gain.connect(c.destination);
+          osc.start(t);
+          osc.stop(t + 0.27);
+        }
+
         return {
           unlock: ensure,
           gun: () => playSample('gun', 0.28, 65, 0.94, 1.10),
           bow: () => playSample('bow', 0.34, 55, 0.90, 1.12),
           hit: playSoftHit,
+          stomp: playStomp,
           toggleMute: () => {
             muted = !muted;
             btnMute.textContent = muted ? '🔇' : '🔊';
@@ -359,16 +388,17 @@
         };
       }
 
-      let activeTool = 'spawn'; // 'spawn' | 'archer' | 'shield' | 'gun' | 'basalt'
+      let activeTool = 'spawn'; // 'spawn' | 'archer' | 'shield' | 'gun' | 'giant' | 'basalt'
       let basaltBrushSize = 46;
       let spaceHeld = false;
       let battleActive = false;
       let savedFormation = null; // Snapshot of armies when Fight is pressed so Reset replays cleanly!
+      let screenShake = 0;
 
       function setTool(tool) {
         activeTool = tool;
         toolBtns.forEach((b) => b.classList.toggle('active', b.dataset.tool === tool));
-        if (tool === 'spawn' || tool === 'archer' || tool === 'shield' || tool === 'gun') {
+        if (tool === 'spawn' || tool === 'archer' || tool === 'shield' || tool === 'gun' || tool === 'giant') {
           hint.textContent = 'Left side = Blue • Right side = Red • Right-click: Delete • Space: Fight / Reset • Middle-drag: Pan';
           canvas.style.cursor = 'crosshair';
         } else {
@@ -409,6 +439,7 @@
       const arrows = [];       // Flying arcing bow lines
       const stuckArrows = [];  // Simple lines stuck into the ground at an angle!
       const bullets = [];      // Super fast yellow gun bullets!
+      const shockwaves = [];   // Giant stomp AOE shockwave rings!
       const debris = [];       // Shattered pieces & eye bits that settle into a puddle on the floor!
 
       // -----------------------------------------------------------------------
@@ -764,6 +795,8 @@
         arrows.length = 0;
         stuckArrows.length = 0;
         bullets.length = 0;
+        shockwaves.length = 0;
+        screenShake = 0;
         if (savedFormation && savedFormation.length > 0) {
           guys.length = 0;
           for (let i = 0; i < savedFormation.length; i++) {
@@ -786,6 +819,8 @@
         arrows.length = 0;
         stuckArrows.length = 0;
         bullets.length = 0;
+        shockwaves.length = 0;
+        screenShake = 0;
         savedFormation = null;
         engine.clearAll(false);
         updateScores();
@@ -803,6 +838,7 @@
         const isArcher = unitType === 'archer';
         const isShield = unitType === 'shield';
         const isGun = unitType === 'gun';
+        const isGiant = unitType === 'giant';
         const g = {
           id: nextId++,
           team,
@@ -813,14 +849,14 @@
           vy: 0,
           moveVx: 0,
           moveVy: 0,
-          scale: isShield ? 0.335 : 0.308,
-          speed: isShield ? (145 + Math.random() * 14) : (isArcher || isGun) ? (168 + Math.random() * 18) : (195 + Math.random() * 22),
+          scale: isGiant ? 1.54 : isShield ? 0.335 : 0.308, // Giant is 5x bigger!
+          speed: isGiant ? (132 + Math.random() * 10) : isShield ? (145 + Math.random() * 14) : (isArcher || isGun) ? (168 + Math.random() * 18) : (195 + Math.random() * 22),
           facing: team === 'blue' ? 1 : -1,
           facingBlend: team === 'blue' ? 1 : -1,
 
           // Combat stats
-          hp: isShield ? 260 : (isArcher || isGun) ? 80 : 100,
-          maxHp: isShield ? 260 : (isArcher || isGun) ? 80 : 100,
+          hp: isGiant ? 1400 : isShield ? 260 : (isArcher || isGun) ? 80 : 100,
+          maxHp: isGiant ? 1400 : isShield ? 260 : (isArcher || isGun) ? 80 : 100,
           crackVariant: Math.floor(Math.random() * 4),
           attackCooldown: Math.random() * 0.25,
           lungeT: 0,
@@ -829,13 +865,14 @@
           muzzleFlash: 0,
           hitFlash: 0,
           targetEnemy: null,
+          stuckInMe: [], // Arrows that stuck right into this guy!
 
-          // Rapid 6/s single-direction hops, no walk limb animation
+          // Hops (Giant has heavy, towering stomping strides!)
           moving: false,
           hopPhase: Math.random(),
-          hopFreq: isShield ? 4.8 : 6.0,
+          hopFreq: isGiant ? 2.1 : isShield ? 4.8 : 6.0,
           hopSide: Math.random() < 0.5 ? 1 : -1,
-          hopHeight: isShield ? 12 : 15,
+          hopHeight: isGiant ? 34 : isShield ? 12 : 15,
           landSquash: 1.0,
 
           time: Math.random() * 10,
@@ -843,16 +880,20 @@
           blinkPhase: 0,
         };
         guys.push(g);
-        spawnPuffs(wx, wy, 4, team);
+        spawnPuffs(wx, wy, isGiant ? 10 : 4, team);
         updateScores();
         return g;
       }
 
       function trySpawnAt(wx, wy) {
-        if (isBlocked(wx, wy, GUY_WALL_RADIUS)) return false;
-        if (hasGuyNear(wx, wy, 24)) return false;
+        const isGiant = activeTool === 'giant';
+        if (isBlocked(wx, wy, isGiant ? 32 : GUY_WALL_RADIUS)) return false;
+        if (hasGuyNear(wx, wy, isGiant ? 74 : 24)) return false;
         if (!battleActive) savedFormation = null;
-        const unitType = activeTool === 'archer' ? 'archer' : activeTool === 'shield' ? 'shield' : activeTool === 'gun' ? 'gun' : 'melee';
+        const unitType = activeTool === 'archer' ? 'archer'
+          : activeTool === 'shield' ? 'shield'
+          : activeTool === 'gun' ? 'gun'
+          : activeTool === 'giant' ? 'giant' : 'melee';
         createGuy(wx, wy, null, unitType);
         return true;
       }
@@ -860,15 +901,18 @@
       function deleteGuyAt(wx, wy) {
         if (guys.length === 0) return false;
         let bestIdx = -1;
-        let bestDist = 40 / Math.max(0.5, camera.zoom);
+        let bestDist = Infinity;
         for (let i = 0; i < guys.length; i++) {
           const g = guys[i];
-          const d = Math.hypot(g.x - wx, (g.y - 22) - wy);
-          if (d < bestDist) { bestDist = d; bestIdx = i; }
+          const isG = g.unitType === 'giant';
+          const hitR = (isG ? 95 : 40) / Math.max(0.5, camera.zoom);
+          const cy = g.y - (isG ? 105 : 22);
+          const d = Math.hypot(g.x - wx, cy - wy);
+          if (d < hitR && d < bestDist) { bestDist = d; bestIdx = i; }
         }
         if (bestIdx !== -1) {
           const removed = guys.splice(bestIdx, 1)[0];
-          spawnPuffs(removed.x, removed.y - 14, 6, removed.team);
+          spawnPuffs(removed.x, removed.y - 14, removed.unitType === 'giant' ? 12 : 6, removed.team);
           if (!battleActive) savedFormation = null;
           updateScores();
           return true;
@@ -900,11 +944,11 @@
         const sy = shooter.y;
         const sz = 36; // Launches from their upward-pointed bow!
 
-        // Two-step lead prediction: estimate flight time -> predict enemy's future position -> refine!
+        // Mild lead prediction (38% — archers don't predict too accurately!)
         let dist = Math.hypot(target.x - sx, target.y - sy);
         let flightTime = Math.max(0.58, Math.min(1.42, 0.48 + dist / 420));
-        const predX = target.x + (target.moveVx || 0) * flightTime * 0.88;
-        const predY = target.y + (target.moveVy || 0) * flightTime * 0.88;
+        const predX = target.x + (target.moveVx || 0) * flightTime * 0.38;
+        const predY = target.y + (target.moveVy || 0) * flightTime * 0.38;
 
         // Intentionally sloppy archer aim (+/- 62px scatter around predicted spot!)
         const scatterAng = Math.random() * Math.PI * 2;
@@ -990,6 +1034,47 @@
           dur: 0.28,
         });
         SFX.gun();
+      }
+
+      // Giant Stomp Shockwave AOE!
+      function triggerGiantStomp(giant, deadSet) {
+        const AOE_RADIUS = 130;
+        const tc = TEAM_COLORS[giant.team];
+        shockwaves.push({
+          x: giant.x,
+          y: giant.y,
+          maxR: AOE_RADIUS,
+          t: 0,
+          dur: 0.36,
+          col: `rgba(${tc.hi[0]}, ${tc.hi[1]}, ${tc.hi[2]}, `,
+        });
+        screenShake = Math.min(10, screenShake + 5.5);
+        spawnDustKick(giant.x, giant.y, 12);
+        SFX.stomp();
+
+        for (let j = 0; j < guys.length; j++) {
+          const target = guys[j];
+          if (target.team === giant.team || deadSet.has(target)) continue;
+          const dx = target.x - giant.x;
+          const dy = target.y - giant.y;
+          const dist = Math.hypot(dx, dy);
+          const hitR = AOE_RADIUS + (target.unitType === 'giant' ? 40 : 0);
+          if (dist <= hitR) {
+            const falloff = Math.max(0.45, 1 - dist / hitR);
+            const inv = dist > 0.001 ? 1 / dist : 1;
+            const ux = dx * inv, uy = dy * inv;
+            const kbMult = target.unitType === 'giant' ? 0.22 : 1.0;
+            target.hp -= (44 + Math.random() * 14) * falloff;
+            target.hitFlash = 1.0;
+            target.vx += ux * 360 * falloff * kbMult;
+            target.vy += uy * 260 * falloff * kbMult;
+            if (target.hp <= 0) {
+              deadSet.add(target);
+              spawnPuffs(target.x, target.y - 14, target.unitType === 'giant' ? 14 : 7, target.team);
+              spawnShatterPuddle(target.x, target.y, target.team, ux * 240, uy * 180);
+            }
+          }
+        }
       }
 
       // Shatter a defeated guy into a puddle of broken pieces + their little eyeball on the floor!
@@ -1095,6 +1180,8 @@
         } else if (e.key === '4') {
           setTool('gun');
         } else if (e.key === '5') {
+          setTool('giant');
+        } else if (e.key === '6') {
           setTool('basalt');
         } else if (e.key === 'm' || e.key === 'M') {
           SFX.toggleMute();
@@ -1140,7 +1227,7 @@
 
         if (pointer.rightDown) {
           deleteGuyAt(w.x, w.y);
-        } else if (pointer.leftDown && (activeTool === 'spawn' || activeTool === 'archer' || activeTool === 'shield' || activeTool === 'gun')) {
+        } else if (pointer.leftDown && (activeTool === 'spawn' || activeTool === 'archer' || activeTool === 'shield' || activeTool === 'gun' || activeTool === 'giant')) {
           trySpawnAt(w.x, w.y);
         }
       });
@@ -1714,6 +1801,21 @@
           ctx.restore();
         }
 
+        // Arrows that hit and stayed stuck inside this guy!
+        if (guy.stuckInMe && guy.stuckInMe.length > 0) {
+          ctx.lineCap = 'round';
+          ctx.lineWidth = 2.4 / sc;
+          const stickLen = 13.5 / sc;
+          for (let i = 0; i < guy.stuckInMe.length; i++) {
+            const sa = guy.stuckInMe[i];
+            ctx.strokeStyle = guy.hitFlash > 0 ? '#ffffff' : sa.col;
+            ctx.beginPath();
+            ctx.moveTo(sa.lx, sa.ly);
+            ctx.lineTo(sa.lx - Math.cos(sa.ang) * stickLen, sa.ly - Math.sin(sa.ang) * stickLen);
+            ctx.stroke();
+          }
+        }
+
         ctx.restore();
       }
 
@@ -1726,9 +1828,10 @@
         lastTime = now;
 
         // Zero-cooldown non-overlapping hold-spawn!
-        if (pointer.leftDown && (activeTool === 'spawn' || activeTool === 'archer' || activeTool === 'shield' || activeTool === 'gun') && !pointer.panning) {
+        if (pointer.leftDown && (activeTool === 'spawn' || activeTool === 'archer' || activeTool === 'shield' || activeTool === 'gun' || activeTool === 'giant') && !pointer.panning) {
           trySpawnAt(pointer.wx, pointer.wy);
         }
+        if (screenShake > 0) screenShake = Math.max(0, screenShake - dt * 26);
 
         if (battleActive) {
           flowTimer -= dt;
@@ -1777,10 +1880,37 @@
 
               const isArcher = g.unitType === 'archer';
               const isGun = g.unitType === 'gun';
-              const ATTACK_RANGE = isArcher ? 520 : isGun ? 380 : 27;
+              const isGiant = g.unitType === 'giant';
+              const targetGiantBonus = nearest.unitType === 'giant' ? 42 : 0;
+              const ATTACK_RANGE = isArcher ? 520 : isGun ? 380 : isGiant ? (85 + targetGiantBonus) : (27 + targetGiantBonus);
               const canShoot = (isArcher && bestDist <= ATTACK_RANGE) ||
                 (isGun && bestDist <= ATTACK_RANGE && hasLineOfSight(g.x, g.y, nearest.x, nearest.y, GUY_WALL_RADIUS));
-              if ((!isArcher && !isGun && bestDist <= ATTACK_RANGE) || canShoot) {
+
+              if (isGiant) {
+                // Giant ALWAYS runs straight at enemies and stomps on every stride (shockwave AOE)!
+                const hpFrac = Math.max(0, Math.min(1, g.hp / g.maxHp));
+                const hpSpeedMult = 0.70 + 0.30 * hpFrac;
+                if (bestDist > 42 + targetGiantBonus) {
+                  let dirX = dx / bestDist;
+                  let dirY = dy / bestDist;
+                  const ff = flowFields[g.team];
+                  if (ff && !hasLineOfSight(g.x, g.y, nearest.x, nearest.y, GUY_WALL_RADIUS + 8)) {
+                    const steer = ff.getSteerDir(g.x, g.y);
+                    if (steer) { dirX = steer.x; dirY = steer.y; }
+                  }
+                  g.x += dirX * g.speed * hpSpeedMult * dt;
+                  g.y += dirY * g.speed * hpSpeedMult * dt;
+                  if (Math.abs(dirX) > 0.08) g.facing = dirX >= 0 ? 1 : -1;
+                }
+                g.moving = true;
+                g.hopPhase += dt * g.hopFreq * hpSpeedMult;
+                if (g.hopPhase >= 1) {
+                  g.hopPhase -= Math.floor(g.hopPhase);
+                  g.hopSide *= -1;
+                  g.landSquash = 0.9;
+                  triggerGiantStomp(g, deadSet);
+                }
+              } else if ((!isArcher && !isGun && bestDist <= ATTACK_RANGE) || canShoot) {
                 // Close enough -> ATTACK!
                 g.moving = false;
                 g.hopPhase = 0;
@@ -1796,7 +1926,7 @@
                   } else if (isGun) {
                     g.attackCooldown = 0.95 + Math.random() * 0.25;
                     g.lungeT = 0.7;
-                    g.lungeDx = -ux * 0.5; // crisp pistol recoil kick!
+                    g.lungeDx = -ux * 0.5;
                     g.lungeDy = -uy * 0.4;
                     fireBullet(g, nearest);
                   } else {
@@ -1809,20 +1939,22 @@
                     const dmg = isShield ? (16 + Math.random() * 8) : (20 + Math.random() * 10);
                     nearest.hp -= dmg;
                     nearest.hitFlash = 1.0;
-                    const kb = isShield ? 210 : 155;
+                    const kb = (isShield ? 210 : 155) * (nearest.unitType === 'giant' ? 0.12 : 1.0);
                     nearest.vx += ux * kb;
                     nearest.vy += uy * (kb * 0.78);
                     SFX.hit(isShield);
 
                     if (nearest.hp <= 0) {
                       deadSet.add(nearest);
-                      spawnPuffs(nearest.x, nearest.y - 14, 7, nearest.team);
+                      spawnPuffs(nearest.x, nearest.y - 14, nearest.unitType === 'giant' ? 14 : 7, nearest.team);
                       spawnShatterPuddle(nearest.x, nearest.y, nearest.team, ux * 150, uy * 110);
                     }
                   }
                 }
               } else {
-                // Chase enemy: direct line-of-sight if clear, otherwise follow team Dijkstra flow field around Basalt!
+                // Chase enemy: speed drops smoothly down to 70% as HP approaches 0!
+                const hpFrac = Math.max(0, Math.min(1, g.hp / g.maxHp));
+                const hpSpeedMult = 0.70 + 0.30 * hpFrac;
                 let dirX = dx / bestDist;
                 let dirY = dy / bestDist;
                 const ff = flowFields[g.team];
@@ -1834,12 +1966,12 @@
                   }
                 }
 
-                g.x += dirX * g.speed * dt;
-                g.y += dirY * g.speed * dt;
+                g.x += dirX * g.speed * hpSpeedMult * dt;
+                g.y += dirY * g.speed * hpSpeedMult * dt;
                 if (Math.abs(dirX) > 0.08) g.facing = dirX >= 0 ? 1 : -1;
 
                 g.moving = true;
-                g.hopPhase += dt * g.hopFreq;
+                g.hopPhase += dt * g.hopFreq * hpSpeedMult;
                 if (g.hopPhase >= 1) {
                   g.hopPhase -= Math.floor(g.hopPhase);
                   g.hopSide *= -1;
@@ -1888,24 +2020,42 @@
           a.vz -= a.grav * dt;
           a.z += a.vz * dt;
 
-          // Check enemy hit when diving low enough to strike a guy's body
+          // Check enemy hit when diving low enough to strike a guy's body (bigger hitbox for Giants!)
           let hit = false;
-          if (a.z < 40 && a.z > -4) {
+          if (a.z > -4) {
             for (let j = 0; j < guys.length; j++) {
               const target = guys[j];
               if (target.team === a.team || deadSet.has(target)) continue;
-              if (Math.hypot(target.x - a.x, target.y - a.y) < 18) {
+              const isG = target.unitType === 'giant';
+              const maxZ = isG ? 210 : 42;
+              const hitR = isG ? 56 : 18;
+              if (a.z < maxZ && Math.hypot(target.x - a.x, target.y - a.y) < hitR) {
                 const spd = Math.hypot(a.vx, a.vy) || 1;
                 const ux = a.vx / spd, uy = a.vy / spd;
-                const dmgMult = target.unitType === 'shield' ? 0.32 : 1.0; // Shield guys block most arrow damage!
+                const dmgMult = target.unitType === 'shield' ? 0.32 : 1.0;
                 target.hp -= (24 + Math.random() * 8) * dmgMult;
                 target.hitFlash = 1.0;
-                const kbMult = target.unitType === 'shield' ? 0.4 : 1.0;
+                const kbMult = isG ? 0.08 : target.unitType === 'shield' ? 0.4 : 1.0;
                 target.vx += ux * 115 * kbMult;
                 target.vy += uy * 85 * kbMult;
-                if (target.hp <= 0) {
+
+                // Arrow STAYS STUCK inside the enemy!
+                if (target.hp > 0) {
+                  const impAng = Math.atan2(a.vy - a.vz, a.vx);
+                  const flip = target.facing >= 0 ? 1 : -1;
+                  const localAng = flip === 1 ? impAng : (Math.PI - impAng);
+                  const lx = ((a.x - target.x) / target.scale) * flip;
+                  const ly = -(a.z / target.scale);
+                  target.stuckInMe.push({
+                    lx: Math.max(-32, Math.min(32, lx)),
+                    ly: Math.max(-155, Math.min(-30, ly)),
+                    ang: localAng,
+                    col: a.col,
+                  });
+                  if (target.stuckInMe.length > (isG ? 28 : 10)) target.stuckInMe.shift();
+                } else {
                   deadSet.add(target);
-                  spawnPuffs(target.x, target.y - 14, 7, target.team);
+                  spawnPuffs(target.x, target.y - 14, isG ? 14 : 7, target.team);
                   spawnShatterPuddle(target.x, target.y, target.team, ux * 150, uy * 110);
                 }
                 hit = true;
@@ -1953,18 +2103,22 @@
             for (let j = 0; j < guys.length; j++) {
               const target = guys[j];
               if (target.team === b.team || deadSet.has(target)) continue;
-              if (Math.hypot(target.x - b.x, (target.y - 22) - b.y) < 16) {
+              const isG = target.unitType === 'giant';
+              const hitR = isG ? 58 : 16;
+              const hitCy = target.y - (isG ? 95 : 22);
+              if (Math.hypot(target.x - b.x, hitCy - b.y) < hitR) {
                 const spd = Math.hypot(b.vx, b.vy) || 1;
                 const ux = b.vx / spd, uy = b.vy / spd;
                 const dmgMult = target.unitType === 'shield' ? 0.45 : 1.0;
                 target.hp -= (36 + Math.random() * 10) * dmgMult;
                 target.hitFlash = 1.0;
-                target.vx += ux * 190 * (target.unitType === 'shield' ? 0.5 : 1.0);
-                target.vy += uy * 140 * (target.unitType === 'shield' ? 0.5 : 1.0);
+                const kbMult = isG ? 0.1 : target.unitType === 'shield' ? 0.5 : 1.0;
+                target.vx += ux * 190 * kbMult;
+                target.vy += uy * 140 * kbMult;
                 spawnDustKick(target.x, target.y, 5);
                 if (target.hp <= 0) {
                   deadSet.add(target);
-                  spawnPuffs(target.x, target.y - 14, 7, target.team);
+                  spawnPuffs(target.x, target.y - 14, isG ? 14 : 7, target.team);
                   spawnShatterPuddle(target.x, target.y, target.team, ux * 200, uy * 140);
                 }
                 removed = true;
@@ -2010,16 +2164,42 @@
           pushOutOfBasalt(guys[i], GUY_WALL_RADIUS);
         }
 
-        // 1. Render white baseplate + Basalt cliffs
-        engine.render(ctx, W, H, camera, {});
+        // 1. Render white/tan baseplate + Basalt cliffs (with subtle Giant stomp screen shake!)
+        const shakeX = screenShake > 0 ? (Math.random() - 0.5) * screenShake * 1.4 : 0;
+        const shakeY = screenShake > 0 ? (Math.random() - 0.5) * screenShake * 1.4 : 0;
+        const renderCam = screenShake > 0
+          ? { x: camera.x + shakeX, y: camera.y + shakeY, zoom: camera.zoom }
+          : camera;
+        engine.render(ctx, W, H, renderCam, {});
 
-        // 2. Render center battle line, guys, puffs, sparks, & cursor preview
+        // 2. Render center battle line, shockwaves, debris, guys, puffs, arrows, & bullets
         const { ySquash } = engine.getViewMetrics();
         ctx.save();
-        ctx.translate(camera.x, camera.y);
-        ctx.scale(camera.zoom, camera.zoom * ySquash);
+        ctx.translate(renderCam.x, renderCam.y);
+        ctx.scale(renderCam.zoom, renderCam.zoom * ySquash);
 
         drawCenterDivider();
+
+        // Giant stomp shockwave AOE rings on the arena floor!
+        for (let i = shockwaves.length - 1; i >= 0; i--) {
+          const sw = shockwaves[i];
+          sw.t += dt / sw.dur;
+          if (sw.t >= 1) { shockwaves.splice(i, 1); continue; }
+          const ease = 1 - Math.pow(1 - sw.t, 3);
+          const rad = 18 + ease * (sw.maxR - 18);
+          const alpha = 1 - sw.t;
+          // Soft dust fill wave
+          ctx.fillStyle = `rgba(255, 250, 240, ${(0.18 * alpha).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.ellipse(sw.x, sw.y, rad, rad * 0.62, 0, 0, Math.PI * 2);
+          ctx.fill();
+          // Crisp outer shockwave ring
+          ctx.strokeStyle = `${sw.col}${(0.68 * alpha).toFixed(3)})`;
+          ctx.lineWidth = (5.5 * (1 - sw.t * 0.6));
+          ctx.beginPath();
+          ctx.ellipse(sw.x, sw.y, rad, rad * 0.62, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
 
         // Update & draw shattered puddles of broken pieces on the arena floor!
         for (let i = 0; i < debris.length; i++) {
