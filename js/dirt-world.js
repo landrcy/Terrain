@@ -24,18 +24,23 @@
   const canvas = document.getElementById('dirt-canvas');
   const ctx = canvas.getContext('2d');
 
-  // 4 rising 3D dirt elevation tiers above the full dirt ground
+  // Strict ±1 stepped elevation tiers above the -1 Mesa valley floor:
+  //   -1 = Mesa (lowest valley floor)
+  //    0 = Dirt (steps +1 from Mesa)
+  //   +1 = Low Mountain (normal Stone rock, steps +1 from Dirt)
+  //   +2 = Mountain (darker rock, steps +1 from Low Mountain)
+  //   +3 = Basalt (dense mountain peaks, steps +1 from Mountain)
   const TIERS = [
-    { thresh: 0.08, h: 12, topTint: 'rgba(255, 240, 218, 0.04)', wall: '#6b4a2e', wallBot: '#52361f', lip: '#7e5938', out: '#3a2414' },
-    { thresh: 0.27, h: 11, topTint: 'rgba(255, 244, 224, 0.09)', wall: '#644429', wallBot: '#4c311c', lip: '#85603e', out: '#382213' },
-    { thresh: 0.45, h: 10, topTint: 'rgba(255, 248, 232, 0.14)', wall: '#5d3e24', wallBot: '#462d19', lip: '#8d6845', out: '#362011' },
-    { thresh: 0.62, h: 9,  topTint: 'rgba(255, 252, 240, 0.19)', wall: '#563820', wallBot: '#402816', lip: '#96704c', out: '#331e10' },
+    { level: 0, name: 'Dirt',         tex: 'dirt',   thresh: -0.24, h: 12, topTint: 'rgba(255, 244, 224, 0.03)', wall: '#6b4a2e', lip: '#805b3a', out: '#3a2414' },
+    { level: 1, name: 'Low Mountain', tex: 'stone',  thresh:  0.22, h: 15, topTint: 'rgba(255, 255, 255, 0.02)', wall: '#555452', lip: '#6e6d6b', out: '#2c2b2a' },
+    { level: 2, name: 'Mountain',     tex: 'stone',  thresh:  0.46, h: 18, topTint: 'rgba(16, 18, 24, 0.28)',    wall: '#3a3b40', lip: '#4e5057', out: '#1a1b20' },
+    { level: 3, name: 'Basalt',       tex: 'basalt', thresh:  0.68, h: 22, topTint: 'rgba(10, 12, 18, 0.08)',    wall: '#22242c', lip: '#343743', out: '#0d0e12' },
   ];
 
   const state = {
     seed: (Math.random() * 999999) | 0,
     noise: null,
-    cam: { x: 0, y: 0, zoom: 1.0 },
+    cam: { x: 0, y: 0, zoom: 0.72 },
     viewW: window.innerWidth,
     viewH: window.innerHeight,
     dpr: Math.min(2, window.devicePixelRatio || 1),
@@ -47,7 +52,7 @@
     keys: new Set(),
     chunkCache: new Map(), // key -> { canvas, lastUsed }
     frameCount: 0,
-    dirtPatternTile: null,
+    tiles: {},
   };
 
   function initNoise(seed) {
@@ -70,20 +75,34 @@
     const w = state.warpNoise;
     const b = state.biomeNoise;
 
-    // Domain warping twists and curves hill ranges organically so terrain never looks repetitive
-    const warpX = w.sample(wx * 0.0022 + 13.4, wy * 0.0022 - 7.9) * 145;
-    const warpY = w.sample(wx * 0.0022 - 29.1, wy * 0.0022 + 41.6) * 145;
+    // Smooth domain warping so canyons, plains, and mountain ranges curve organically
+    const warpX = w.sample(wx * 0.0018 + 13.4, wy * 0.0018 - 7.9) * 140;
+    const warpY = w.sample(wx * 0.0018 - 29.1, wy * 0.0018 + 41.6) * 140;
     const px = wx + warpX;
     const py = wy + warpY;
 
-    // Regional biome variation: wide plains, clusters of small mounds, and massive 4-tier dirt ridges
-    const region = b.sample(wx * 0.0011 - 5.2, wy * 0.0011 + 19.7); // [-1..1]
-    const n1 = g.sample(px * 0.0026, py * 0.0026);
-    const n2 = g.sample(px * 0.0062 + 43.7, py * 0.0062 - 29.1) * 0.52;
-    const n3 = g.sample(px * 0.0135 - 17.3, py * 0.0135 + 51.9) * 0.24;
-    const ridge = (1.0 - Math.abs(g.sample(px * 0.0038 + 88.2, py * 0.0038 - 64.5))) * 0.28 - 0.14;
+    // Regional elevation: -1 sunken Mesa basins, broad 0 Dirt plains, dense +1/+2/+3 Mountain ranges!
+    const continent = b.sample(wx * 0.00095 - 5.2, wy * 0.00095 + 19.7); // broad mountain density
+    const mountainMask = Math.max(0, continent + 0.18); // denser mountains where continent is high
+    const n1 = g.sample(px * 0.0022, py * 0.0022) * 0.62;
+    const n2 = g.sample(px * 0.0052 + 43.7, py * 0.0052 - 29.1) * 0.34;
+    const n3 = g.sample(px * 0.0112 - 17.3, py * 0.0112 + 51.9) * 0.14;
+    // Ridged peaks boost Basalt (+3) inside dense mountain ranges
+    const ridge = (1.0 - Math.abs(g.sample(px * 0.0032 + 88.2, py * 0.0032 - 64.5))) * 0.55 * mountainMask;
 
-    return n1 + n2 + n3 + ridge + region * 0.22;
+    return continent * 0.38 + n1 + n2 + n3 + ridge;
+  }
+
+  function getElevationInfo(wx, wy) {
+    const v = sampleDirtHeight(wx, wy);
+    let level = -1, name = 'Mesa';
+    for (let t = 0; t < TIERS.length; t++) {
+      if (v >= TIERS[t].thresh) {
+        level = TIERS[t].level;
+        name = TIERS[t].name;
+      }
+    }
+    return { level, name };
   }
 
   // ---------------------------------------------------------------------------
@@ -238,14 +257,19 @@
     const baseX = worldX - PAD_WORLD;
     const baseY = worldY - PAD_WORLD;
 
-    // 1. Fill full chunk with seamless Dirt ground texture (world-aligned so zero tile seams!)
-    const pat = g.createPattern(state.dirtPatternTile, 'repeat');
+    // 1. Fill full chunk with lowest -1 Mesa valley floor texture (world-aligned!)
+    const pats = {
+      mesa: g.createPattern(state.tiles.mesa, 'repeat'),
+      dirt: g.createPattern(state.tiles.dirt, 'repeat'),
+      stone: g.createPattern(state.tiles.stone, 'repeat'),
+      basalt: g.createPattern(state.tiles.basalt, 'repeat'),
+    };
     g.save();
     g.translate(-worldX, -worldY);
-    g.fillStyle = pat || '#8d6642';
+    g.fillStyle = pats.mesa || '#cda97e';
     g.fillRect(worldX, worldY, TILE_WORLD, TILE_WORLD);
-    // Slightly darker base valley tone so raised hills pop warmly!
-    g.fillStyle = 'rgba(48, 28, 12, 0.13)';
+    // Subtle sunken valley shading on -1 Mesa floor
+    g.fillStyle = 'rgba(72, 42, 18, 0.10)';
     g.fillRect(worldX, worldY, TILE_WORLD, TILE_WORLD);
 
     // 2. Sample heightfield once on padded 60x60 grid
@@ -365,10 +389,10 @@
         }
       }
 
-      // 3c. Top dirt plateau face at y - topH
+      // 3c. Top plateau face at y - topH using this tier's material texture!
       g.save();
       g.translate(0, -topH);
-      g.fillStyle = pat || '#8d6642';
+      g.fillStyle = pats[tier.tex] || '#8d6642';
       g.fill(topPath, 'evenodd');
       g.fillStyle = tier.topTint;
       g.fill(topPath, 'evenodd');
@@ -377,7 +401,7 @@
       g.save();
       g.clip(topPath, 'evenodd');
       g.translate(0, 1.4);
-      g.strokeStyle = 'rgba(248, 226, 196, 0.24)';
+      g.strokeStyle = tier.level >= 2 ? 'rgba(255, 255, 255, 0.14)' : 'rgba(248, 226, 196, 0.22)';
       g.lineWidth = 2.2;
       g.stroke(topPath);
       g.restore();
@@ -595,12 +619,12 @@
     ctx.translate(state.cam.x, state.cam.y);
     ctx.scale(zx, zy);
 
-    // Fill background with seamless dirt texture so even streaming edge chunks never flash blank!
-    if (!state.bgPattern) state.bgPattern = ctx.createPattern(state.dirtPatternTile, 'repeat');
+    // Fill background with seamless mesa/dirt texture so even streaming edge chunks never flash blank!
+    if (!state.bgPattern) state.bgPattern = ctx.createPattern(state.tiles.mesa, 'repeat');
     if (state.bgPattern) {
       ctx.fillStyle = state.bgPattern;
       ctx.fillRect(minX - 20, minY - 20, maxX - minX + 40, maxY - minY + 40);
-      ctx.fillStyle = 'rgba(48, 28, 12, 0.13)';
+      ctx.fillStyle = 'rgba(72, 42, 18, 0.10)';
       ctx.fillRect(minX - 20, minY - 20, maxX - minX + 40, maxY - minY + 40);
     }
 
@@ -626,7 +650,9 @@
     if (elCoords) {
       const wx = Math.round((state.viewW * 0.5 - state.cam.x) / zx);
       const wy = Math.round((state.viewH * 0.5 - state.cam.y) / zy);
-      elCoords.textContent = `X ${wx} · Y ${wy}`;
+      const info = getElevationInfo(wx, wy);
+      const sign = info.level > 0 ? '+' : '';
+      elCoords.textContent = `X ${wx} · Y ${wy} · ${sign}${info.level} ${info.name}`;
     }
 
     requestAnimationFrame(loop);
@@ -703,8 +729,13 @@
 
   window.addEventListener('resize', resize);
 
-  // Boot!
-  state.dirtPatternTile = global.TerrainVoronoi.getPatternTile('dirt', true);
+  // Boot! Pre-generate all 4 seamless biome tiles once
+  state.tiles = {
+    mesa: global.TerrainVoronoi.getPatternTile('mesa', true),
+    dirt: global.TerrainVoronoi.getPatternTile('dirt', true),
+    stone: global.TerrainVoronoi.getPatternTile('stone', true),
+    basalt: global.TerrainVoronoi.getPatternTile('basalt', true),
+  };
   initNoise(state.seed);
   resize();
   state.cam.x = state.viewW * 0.5;

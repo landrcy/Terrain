@@ -70,6 +70,31 @@
       display: inline-flex;
       align-items: center;
     }
+    .dirt-legend {
+      position: fixed;
+      top: 62px;
+      left: 16px;
+      z-index: 20;
+      padding: 6px 12px;
+      gap: 10px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+    .leg-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .leg-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 3px;
+      border: 1px solid rgba(0, 0, 0, 0.25);
+    }
+    @media (max-width: 1050px) {
+      .dirt-legend { display: none; }
+    }
   </style>
 </head>
 <body>
@@ -95,6 +120,14 @@
           <span>← Terrain Studio</span>
         </a>
       </div>
+    </div>
+
+    <div class="pill dirt-legend" aria-label="Elevation height levels">
+      <span class="leg-item"><span class="leg-dot" style="background:#cda97e;"></span>-1 Mesa</span>
+      <span class="leg-item"><span class="leg-dot" style="background:#8d6642;"></span>0 Dirt</span>
+      <span class="leg-item"><span class="leg-dot" style="background:#7f7d7b;"></span>1 Low Mtn</span>
+      <span class="leg-item"><span class="leg-dot" style="background:#56575c;"></span>2 Mountain</span>
+      <span class="leg-item"><span class="leg-dot" style="background:#383b44;"></span>3 Basalt</span>
     </div>
 
     <div class="dirt-bottom-bar">
