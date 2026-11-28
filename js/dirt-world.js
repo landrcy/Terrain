@@ -39,8 +39,13 @@
   //   Heat -3 to -5 : Snow caps on high mountains (+6)
   //   Mountains (+2 Low Mtn -> +3 Mountain -> +4 Basalt -> +5 Spiky Basalt)
   const TIERS = [
-    // -4 is the base floor (fills with animated water in low basins below waterLevel!);
-    // -3 and -2 are nearly the same flat height (2.5px steps)
+    // Deep Mesa Grand Canyon inner strata (-7 -> -4: tall dramatic red-rock canyon walls!)
+    { level: -7, name: 'Mesa Canyon',  tex: 'ground', thresh: -1.24, h: 14,  snap: 0.00, spike: 0.00, smooth: 2, shade: -0.34, topTint: 'rgba(38, 12, 6, 0.24)',     wall: '#6e2e1a', lip: '#944329', out: '#361409' },
+    { level: -6, name: 'Mesa Canyon',  tex: 'ground', thresh: -1.10, h: 13,  snap: 0.00, spike: 0.00, smooth: 2, shade: -0.26, topTint: 'rgba(46, 16, 8, 0.18)',     wall: '#803820', lip: '#a84f32', out: '#3f180b' },
+    { level: -5, name: 'Mesa Canyon',  tex: 'ground', thresh: -0.96, h: 12,  snap: 0.00, spike: 0.00, smooth: 2, shade: -0.19, topTint: 'rgba(54, 20, 10, 0.12)',    wall: '#924227', lip: '#ba5c3b', out: '#481c0e' },
+    { level: -4, name: 'Mesa Canyon',  tex: 'ground', thresh: -0.82, h: 11,  snap: 0.00, spike: 0.00, smooth: 2, shade: -0.12, topTint: 'rgba(64, 24, 12, 0.07)',    wall: '#a34d2e', lip: '#cc6a46', out: '#522111' },
+
+    // -3 and -2 are nearly the same flat height in Desert dunes (2.5px steps), while canyons plunge far below!
     { level: -3, name: 'Desert',       tex: 'ground', thresh: -0.66, h: 2.5, snap: 0.00, spike: 0.00, smooth: 2, shade: -0.06, topTint: 'rgba(255, 240, 224, 0.02)', wall: '#b87f5a', lip: '#d49d76', out: '#5e3c25' },
     { level: -2, name: 'Desert',       tex: 'ground', thresh: -0.54, h: 2.5, snap: 0.00, spike: 0.00, smooth: 2, shade: -0.02, topTint: 'rgba(255, 244, 228, 0.03)', wall: '#b07955', lip: '#ce9770', out: '#583822' },
 
@@ -307,17 +312,21 @@
 
     const c = state.canyonNoise;
     const w = state.warpNoise;
-    const cx = wx + w.sample(wx * 0.0011 - 22.4, wy * 0.0011 + 58.1) * 185;
-    const cy = wy + w.sample(wx * 0.0011 + 71.3, wy * 0.0011 - 34.7) * 185;
+    const cx = wx + w.sample(wx * 0.0010 - 22.4, wy * 0.0010 + 58.1) * 210;
+    const cy = wy + w.sample(wx * 0.0010 + 71.3, wy * 0.0010 - 34.7) * 210;
 
-    // Main winding deep canyon gorge
-    const dMain = Math.abs(c.sample(cx * 0.00088, cy * 0.00088));
-    const mainGorge = smoothstep(0.16, 0.0, dMain);
+    // Variable canyon width: some sections are dramatic narrow gorges, others open into VERY WIDE chasms!
+    const widthVar = smoothstep(-0.28, 0.48, c.sample(wx * 0.00036 + 14.2, wy * 0.00036 - 27.8));
+    const mainWidth = 0.16 + widthVar * 0.24; // 0.16 (tight gorge) -> 0.40 (huge wide Grand Canyon!)
+
+    // Main winding deep canyon chasm
+    const dMain = Math.abs(c.sample(cx * 0.00076, cy * 0.00076));
+    const mainGorge = smoothstep(mainWidth, 0.0, dMain);
 
     // Branching jagged side ravines & deep inlets cutting into the canyon walls
-    const dBranch = Math.abs(c.sample(cx * 0.00175 + 48.2, cy * 0.00175 - 29.5));
-    const branchMask = smoothstep(0.28, 0.02, dMain); // Side inlets branch off near the main canyon!
-    const sideInlet = smoothstep(0.11, 0.0, dBranch) * branchMask * 0.88;
+    const dBranch = Math.abs(c.sample(cx * 0.00165 + 48.2, cy * 0.00165 - 29.5));
+    const branchMask = smoothstep(mainWidth + 0.16, 0.02, dMain);
+    const sideInlet = smoothstep(0.14 + widthVar * 0.06, 0.0, dBranch) * branchMask * 0.90;
 
     return Math.max(mainGorge, sideInlet) * mask;
   }
@@ -367,12 +376,12 @@
       // Deep layered canyons & branching ravines ONLY inside large Mesa regions!
       const canyon = sampleMesaCanyon(wx, wy, heat);
       if (canyon > 0.005) {
-        // Stepped/benched ravine walls cascading down to a narrow canyon river at the very bottom!
-        const cSteps = canyon * 4.5;
+        // Plunge VERY deep through 8-12 crisp stepped canyon strata layers down to the canyon river!
+        const cSteps = canyon * 6.5;
         const cFl = Math.floor(cSteps);
         const cFr = cSteps - cFl;
-        const steppedCanyon = (cFl + smoothstep(0.12, 0.88, cFr)) / 4.5;
-        h -= steppedCanyon * 1.08;
+        const steppedCanyon = (cFl + smoothstep(0.14, 0.86, cFr)) / 6.5;
+        h -= steppedCanyon * 1.68;
       }
     }
 
@@ -460,11 +469,11 @@
     return Math.max(-5, Math.min(5, baseHeat - altCool));
   }
 
-  /** Local water table: wetter climates form lakes & seas, dry deserts & mesa canyons stay mostly dry */
+  /** Local water table: wetter climates form lakes & seas, deep Mesa canyons stay dry until the bottom river! */
   function getWaterLevel(heat, moist) {
     const tDesert = smoothstep(2.2, 3.1, heat);
     const tMesa = smoothstep(1.3, 1.85, heat) * (1.0 - tDesert);
-    return -0.50 + (moist - 0.5) * 0.16 - tDesert * 0.26 - tMesa * 0.22;
+    return -0.50 + (moist - 0.5) * 0.16 - tDesert * 0.26 - tMesa * 0.82;
   }
 
   function getGroundBiomeName(heat, moist) {
@@ -697,7 +706,9 @@
       c = lerp3(c, grass[idx], tGrass);
       c = lerp3(c, mesa[idx], tMesa);
       c = lerp3(c, desert[idx], tDesert);
-      const elev = tierLevel <= -2 ? 1.04 : tierLevel === -1 ? 1.02 : tierLevel === 1 ? 0.92 : 1.0;
+      // Darken deep canyon inner strata walls (-4..-7) so deep chasms feel dramatically recessed!
+      const elev = tierLevel <= -4 ? Math.max(0.56, 0.92 + (tierLevel + 3) * 0.09)
+        : tierLevel <= -2 ? 1.04 : tierLevel === -1 ? 1.02 : tierLevel === 1 ? 0.92 : 1.0;
       const m = elev * (useSun ? sunMult : 1.0);
       return [(c[0] + dryShift * 18) * m, (c[1] - dryShift * 6) * m, (c[2] - dryShift * 10) * m];
     };
