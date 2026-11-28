@@ -290,6 +290,17 @@ fn make_guy(id: u32, wx: f32, wy: f32, force_team: Option<Team>, ut: UnitType) -
     }
 }
 
+fn draw_quad_curve(p0: Vec2, p1: Vec2, p2: Vec2, thickness: f32, col: Color) {
+    let mut prev = p0;
+    for step in 1..=6 {
+        let t = step as f32 / 6.0;
+        let mt = 1.0 - t;
+        let cur = p0 * (mt * mt) + p1 * (2.0 * mt * t) + p2 * (t * t);
+        draw_line(prev.x, prev.y, cur.x, cur.y, thickness, col);
+        prev = cur;
+    }
+}
+
 fn draw_guy(g: &Guy) {
     let is_hobbit = g.ut == UnitType::Hobbit;
     let leap_arc = if g.leap_active {
@@ -318,10 +329,22 @@ fn draw_guy(g: &Guy) {
         0.0
     };
 
-    let dx = g.x + sway + g.lunge_dx * lunge_arc * 11.0;
-    let dy = g.y - air_y + g.lunge_dy * lunge_arc * 8.0;
     let s = g.scale;
     let f = g.facing;
+
+    // Soft ground shadow
+    let sh_sc = (1.0 - air_y / 65.0).max(0.55);
+    draw_ellipse(
+        g.x + sway * 0.25,
+        g.y + 2.0 * s,
+        32.0 * s * sh_sc,
+        10.0 * s * sh_sc,
+        0.0,
+        Color::from_rgba(15, 15, 22, (40.0 * sh_sc) as u8),
+    );
+
+    let dx = g.x + sway + g.lunge_dx * lunge_arc * 11.0;
+    let dy = g.y - air_y + g.lunge_dy * lunge_arc * 8.0;
 
     let is_flash = g.hit_flash > 0.0;
     let col = if is_flash { WHITE } else { team_color(g.team) };
@@ -329,79 +352,171 @@ fn draw_guy(g: &Guy) {
 
     let head_y = if is_hobbit { -102.0 } else { -136.0 };
 
-    // Legs
-    draw_line(dx - 12.0 * s * f, dy - 36.0 * s, dx - 15.0 * s * f, dy - 2.0 * s, 7.5 * s, col);
-    draw_line(dx + 12.0 * s * f, dy - 36.0 * s, dx + 9.0 * s * f, dy - 2.0 * s, 7.5 * s, col);
+    // Curved noodle legs + cute flat-bottomed feet (matches fluffy.html!)
+    draw_quad_curve(
+        vec2(dx - 12.0 * s * f, dy - 36.0 * s),
+        vec2(dx - 11.0 * s * f, dy - 16.0 * s),
+        vec2(dx - 16.0 * s * f, dy - 3.0 * s),
+        7.6 * s,
+        col,
+    );
+    draw_line(dx - 17.0 * s * f, dy - 2.0 * s, dx - 4.0 * s * f, dy - 2.0 * s, 8.0 * s, col);
 
-    // Arms & Weapons
+    draw_quad_curve(
+        vec2(dx + 12.0 * s * f, dy - 36.0 * s),
+        vec2(dx + 14.0 * s * f, dy - 16.0 * s),
+        vec2(dx + 8.0 * s * f, dy - 3.0 * s),
+        7.6 * s,
+        col,
+    );
+    draw_line(dx + 7.0 * s * f, dy - 2.0 * s, dx + 20.0 * s * f, dy - 2.0 * s, 8.0 * s, col);
+
+    // Curved noodle arms + round ball hands + weapons
     let arm_y = if is_hobbit { -78.0 } else { -100.0 };
-    draw_line(dx - 13.0 * s * f, dy + arm_y * s, dx - 40.0 * s * f, dy + (arm_y + 36.0) * s, 7.2 * s, col);
+    if g.ut != UnitType::Archer && g.ut != UnitType::Rpg && g.ut != UnitType::Sniper {
+        draw_quad_curve(
+            vec2(dx - 13.0 * s * f, dy + arm_y * s),
+            vec2(dx - 40.0 * s * f, dy + (arm_y + 10.0) * s),
+            vec2(dx - 44.0 * s * f, dy + (arm_y + 38.0) * s),
+            7.6 * s,
+            col,
+        );
+        draw_circle(dx - 44.0 * s * f, dy + (arm_y + 40.0) * s, 7.2 * s, col);
+    }
 
     match g.ut {
         UnitType::Archer => {
-            let bx = dx + 38.0 * s * f;
+            let bx = dx + 36.0 * s * f;
             let by = dy - 126.0 * s;
-            draw_line(dx + 13.0 * s * f, dy - 100.0 * s, bx, by, 7.2 * s, col);
-            draw_line(bx - 22.0 * s * f, by - 30.0 * s, bx + 20.0 * s * f, by + 26.0 * s, 6.5 * s, col);
+            // Both arms hold the upward-pointed 1-color bow
+            draw_quad_curve(
+                vec2(dx - 13.0 * s * f, dy - 100.0 * s),
+                vec2(dx + 4.0 * s * f, dy - 108.0 * s),
+                vec2(bx - 16.0 * s * f, by + 12.0 * s),
+                7.4 * s,
+                col,
+            );
+            draw_circle(bx - 16.0 * s * f, by + 12.0 * s, 6.8 * s, col);
+            draw_quad_curve(
+                vec2(dx + 13.0 * s * f, dy - 100.0 * s),
+                vec2(dx + 28.0 * s * f, dy - 108.0 * s),
+                vec2(bx + 6.0 * s * f, by - 4.0 * s),
+                7.4 * s,
+                col,
+            );
+            draw_circle(bx + 6.0 * s * f, by - 4.0 * s, 6.8 * s, col);
+            // Big curved 1-color bow pointed up
+            let top = vec2(bx - 39.0 * s * f, by - 28.0 * s);
+            let bot = vec2(bx + 26.0 * s * f, by + 40.0 * s);
+            let ctrl = vec2(bx + 24.0 * s * f, by - 26.0 * s);
+            draw_quad_curve(top, ctrl, bot, 7.4 * s, col);
+            draw_line(top.x, top.y, bx - 16.0 * s * f, by + 12.0 * s, 3.2 * s, col);
+            draw_line(bx - 16.0 * s * f, by + 12.0 * s, bot.x, bot.y, 3.2 * s, col);
         }
         UnitType::Gun => {
             let gx = dx + 46.0 * s * f;
             let gy = dy - 96.0 * s;
-            draw_line(dx + 13.0 * s * f, dy - 100.0 * s, gx, gy, 7.2 * s, col);
+            draw_quad_curve(
+                vec2(dx + 13.0 * s * f, dy - 100.0 * s),
+                vec2(dx + 30.0 * s * f, dy - 98.0 * s),
+                vec2(gx, gy),
+                7.4 * s,
+                col,
+            );
+            draw_circle(gx, gy, 6.8 * s, col);
             let gun_col = if is_flash { WHITE } else { Color::from_rgba(20, 22, 26, 255) };
-            draw_line(gx, gy - 4.0 * s, gx + 28.0 * s * f, gy - 4.0 * s, 11.0 * s, gun_col);
-            draw_line(gx + 2.0 * s * f, gy, gx, gy + 14.0 * s, 9.0 * s, gun_col);
+            draw_line(gx - 4.0 * s * f, gy - 6.0 * s, gx + 28.0 * s * f, gy - 6.0 * s, 12.0 * s, gun_col);
+            draw_line(gx + 1.0 * s * f, gy - 2.0 * s, gx - 2.0 * s * f, gy + 16.0 * s, 10.0 * s, gun_col);
             if g.muzzle_flash > 0.0 {
-                draw_circle(gx + 36.0 * s * f, gy - 4.0 * s, 14.0 * s * g.muzzle_flash, Color::from_rgba(250, 204, 21, 240));
+                let mf = g.muzzle_flash;
+                let mx = gx + 30.0 * s * f;
+                let my = gy - 6.0 * s;
+                draw_triangle(vec2(mx, my - 6.0 * s), vec2(mx + 42.0 * s * f * mf, my), vec2(mx, my + 6.0 * s), Color::from_rgba(250, 204, 21, 245));
+                draw_triangle(vec2(mx, my - 3.0 * s), vec2(mx + 26.0 * s * f * mf, my), vec2(mx, my + 3.0 * s), Color::from_rgba(255, 253, 230, 255));
             }
         }
         UnitType::Sniper => {
-            let gx = dx + 44.0 * s * f;
-            let gy = dy - 98.0 * s;
+            let gx = dx + 46.0 * s * f;
+            let gy = dy - 96.0 * s;
+            draw_line(dx - 13.0 * s * f, dy - 100.0 * s, dx + 13.0 * s * f, dy - 94.0 * s, 7.0 * s, col);
             draw_line(dx + 13.0 * s * f, dy - 100.0 * s, gx, gy, 7.0 * s, col);
-            let gun_col = if is_flash { WHITE } else { Color::from_rgba(18, 20, 24, 255) };
-            draw_line(gx - 38.0 * s * f, gy - 2.0 * s, gx + 68.0 * s * f, gy - 2.0 * s, 8.5 * s, gun_col);
-            draw_line(gx - 8.0 * s * f, gy - 14.0 * s, gx + 24.0 * s * f, gy - 14.0 * s, 7.0 * s, gun_col);
+            let r_dark = if is_flash { WHITE } else { Color::from_rgba(15, 17, 21, 255) };
+            let r_mid = if is_flash { WHITE } else { Color::from_rgba(38, 43, 52, 255) };
+            draw_line(gx - 48.0 * s * f, gy - 4.0 * s, gx + 66.0 * s * f, gy - 4.0 * s, 9.0 * s, r_dark);
+            draw_line(gx - 20.0 * s * f, gy - 17.0 * s, gx + 14.0 * s * f, gy - 17.0 * s, 8.0 * s, r_mid);
             if g.muzzle_flash > 0.0 {
-                draw_circle(gx + 74.0 * s * f, gy - 2.0 * s, 18.0 * s * g.muzzle_flash, Color::from_rgba(254, 249, 195, 245));
+                let mf = g.muzzle_flash;
+                let mx = gx + 70.0 * s * f;
+                let my = gy - 4.0 * s;
+                draw_triangle(vec2(mx, my - 8.0 * s), vec2(mx + 52.0 * s * f * mf, my), vec2(mx, my + 8.0 * s), Color::from_rgba(250, 204, 21, 245));
             }
         }
         UnitType::Rpg => {
             let rx = dx + 14.0 * s * f;
             let ry = dy - 120.0 * s;
-            draw_line(dx + 13.0 * s * f, dy - 100.0 * s, rx + 18.0 * s * f, ry + 8.0 * s, 7.0 * s, col);
+            draw_line(dx - 13.0 * s * f, dy - 100.0 * s, dx + 7.0 * s * f, dy - 110.0 * s, 7.0 * s, col);
+            draw_line(dx + 13.0 * s * f, dy - 100.0 * s, dx + 31.0 * s * f, dy - 110.0 * s, 7.0 * s, col);
             let tube = if is_flash { WHITE } else { Color::from_rgba(36, 40, 48, 255) };
+            let deep = if is_flash { WHITE } else { Color::from_rgba(11, 13, 17, 255) };
             let green = if is_flash { WHITE } else { Color::from_rgba(63, 125, 58, 255) };
-            draw_line(rx - 38.0 * s * f, ry, rx + 38.0 * s * f, ry, 14.0 * s, tube);
+            draw_line(rx - 44.0 * s * f, ry, rx - 34.0 * s * f, ry, 18.0 * s, deep);
+            draw_line(rx - 36.0 * s * f, ry, rx + 38.0 * s * f, ry, 14.5 * s, tube);
+            draw_line(rx - 6.0 * s * f, ry + 7.0 * s, rx - 6.0 * s * f, ry + 19.0 * s, 7.5 * s, deep);
+            draw_line(rx + 18.0 * s * f, ry + 7.0 * s, rx + 18.0 * s * f, ry + 19.0 * s, 7.5 * s, deep);
             if g.attack_cd < 1.0 {
-                draw_circle(rx + 50.0 * s * f, ry, 11.0 * s, green);
+                draw_triangle(
+                    vec2(rx + 40.0 * s * f, ry - 11.0 * s),
+                    vec2(rx + 74.0 * s * f, ry),
+                    vec2(rx + 40.0 * s * f, ry + 11.0 * s),
+                    green,
+                );
             }
         }
+        UnitType::Shield => {
+            draw_line(dx + 13.0 * s * f, dy - 100.0 * s, dx + 34.0 * s * f, dy - 84.0 * s, 7.6 * s, col);
+        }
         _ => {
-            draw_line(dx + 13.0 * s * f, dy + arm_y * s, dx + 40.0 * s * f, dy + (arm_y + 36.0) * s, 7.2 * s, col);
+            draw_quad_curve(
+                vec2(dx + 13.0 * s * f, dy + arm_y * s),
+                vec2(dx + 40.0 * s * f, dy + (arm_y + 10.0) * s),
+                vec2(dx + 44.0 * s * f, dy + (arm_y + 38.0) * s),
+                7.6 * s,
+                col,
+            );
+            draw_circle(dx + 44.0 * s * f, dy + (arm_y + 40.0) * s, 7.2 * s, col);
         }
     }
 
-    // Stacked balls
-    draw_circle(dx, dy - 58.0 * s, 30.0 * s, col);
+    // Stacked balls (Hobbit skips middle chest ball!)
+    draw_ellipse(dx - 1.0 * s * f, dy - 58.0 * s, 31.0 * s, 29.0 * s, 0.0, col);
     if !is_hobbit {
-        draw_circle(dx, dy - 98.0 * s, 18.0 * s, col);
+        draw_ellipse(dx, dy - 98.0 * s, 19.0 * s, 17.0 * s, 0.0, col);
     }
-    draw_circle(dx + 1.0 * s * f, dy + head_y * s, 27.0 * s, col);
-    // Nose nub
-    draw_line(dx + 20.0 * s * f, dy + (head_y + 3.0) * s, dx + 36.0 * s * f, dy + (head_y + 3.5) * s, 12.0 * s, col);
+    draw_ellipse(dx + 1.0 * s * f, dy + head_y * s, 28.0 * s, 26.5 * s, 0.0, col);
+    // Smooth nose nub
+    draw_line(dx + 21.0 * s * f, dy + (head_y + 3.0) * s, dx + 37.0 * s * f, dy + (head_y + 3.5) * s, 12.5 * s, col);
 
     // One big simple eye
-    let ex = dx + 4.0 * s * f;
+    let ex = dx + 3.5 * s * f;
     let ey = dy + (head_y - 2.0) * s;
-    draw_circle(ex, ey, 14.5 * s, WHITE);
-    draw_circle(ex + 4.5 * s * f, ey, 7.0 * s, if is_flash { WHITE } else { Color::from_rgba(17, 17, 20, 255) });
+    draw_ellipse(ex, ey, 14.8 * s, 15.6 * s, 0.0, WHITE);
+    draw_ellipse(ex + 4.5 * s * f, ey, 7.2 * s, 7.6 * s, 0.0, if is_flash { WHITE } else { Color::from_rgba(17, 17, 20, 255) });
 
     // 2-Color Helmet & Shield for Shield Tank
     if g.ut == UnitType::Shield {
-        draw_circle(dx, dy + (head_y - 16.0) * s, 21.0 * s, dark);
-        draw_rectangle(dx + 26.0 * s * f - if f < 0.0 { 26.0 * s } else { 0.0 }, dy - 114.0 * s, 26.0 * s, 68.0 * s, dark);
-        draw_rectangle(dx + 30.0 * s * f - if f < 0.0 { 18.0 * s } else { 0.0 }, dy - 106.0 * s, 18.0 * s, 52.0 * s, col);
+        // Plume + helmet dome
+        draw_circle(dx - 22.0 * s * f, dy + (head_y - 32.0) * s, 11.0 * s, col);
+        draw_ellipse(dx, dy + (head_y - 14.0) * s, 28.0 * s, 17.0 * s, 0.0, dark);
+        draw_line(dx - 24.0 * s * f, dy + (head_y - 6.0) * s, dx + 26.0 * s * f, dy + (head_y - 10.0) * s, 4.2 * s, col);
+        // Heater shield
+        let sx = dx + 40.0 * s * f;
+        let sy = dy - 80.0 * s;
+        draw_rectangle(sx - 18.0 * s, sy - 34.0 * s, 36.0 * s, 44.0 * s, dark);
+        draw_triangle(vec2(sx - 18.0 * s, sy + 10.0 * s), vec2(sx + 18.0 * s, sy + 10.0 * s), vec2(sx, sy + 42.0 * s), dark);
+        draw_rectangle(sx - 12.0 * s, sy - 27.0 * s, 24.0 * s, 34.0 * s, col);
+        draw_triangle(vec2(sx - 12.0 * s, sy + 7.0 * s), vec2(sx + 12.0 * s, sy + 7.0 * s), vec2(sx, sy + 30.0 * s), col);
+        draw_line(sx, sy - 26.0 * s, sx, sy + 28.0 * s, 4.8 * s, dark);
+        draw_line(sx - 12.0 * s, sy - 4.0 * s, sx + 12.0 * s, sy - 4.0 * s, 4.8 * s, dark);
     }
 }
 
@@ -1120,9 +1235,10 @@ async fn main() {
 
         let sx = if screen_shake > 0.0 { rand::gen_range(-screen_shake, screen_shake) } else { 0.0 };
         let sy = if screen_shake > 0.0 { rand::gen_range(-screen_shake, screen_shake) } else { 0.0 };
+        // Fix upright Y-down Macroquad camera (positive zoom.y = +Y downward, NOT upside down!)
         set_camera(&Camera2D {
             target: vec2(cam_x + sx, cam_y + sy),
-            zoom: vec2(2.0 * cam_zoom / sw, -2.0 * cam_zoom / sh),
+            zoom: vec2(2.0 * cam_zoom / sw, 2.0 * cam_zoom / sh),
             ..Default::default()
         });
 
@@ -1200,31 +1316,31 @@ async fn main() {
 
         // --- SCREEN-SPACE HUD ---
         set_default_camera();
-        draw_rectangle(0.0, 0.0, sw, 46.0, Color::from_rgba(255, 255, 255, 232));
-        let mut bx = 10.0;
+        draw_rectangle(0.0, 0.0, sw, 46.0, Color::from_rgba(255, 255, 255, 236));
+        let mut bx = 8.0;
         for u in UnitType::all() {
             let active = active_unit == u;
-            let bw = 82.0;
+            let bw = 74.0;
             if active {
                 draw_rectangle(bx, 7.0, bw, 32.0, Color::from_rgba(20, 22, 26, 255));
             }
             if is_mouse_button_pressed(MouseButton::Left) && mpos.x >= bx && mpos.x <= bx + bw && mpos.y >= 7.0 && mpos.y <= 39.0 {
                 active_unit = u;
             }
-            draw_text(u.label(), bx + 6.0, 28.0, 17.0, if active { WHITE } else { Color::from_rgba(40, 46, 56, 255) });
-            bx += bw + 4.0;
+            draw_text(u.label(), bx + 5.0, 27.0, 15.5, if active { WHITE } else { Color::from_rgba(40, 46, 56, 255) });
+            bx += bw + 3.0;
         }
 
         let status = format!(
-            "Blue: {}  Red: {}  Z: {}  |  Brush: {:.0} ([/])  |  {}  |  FPS: {}",
+            "B:{} R:{} Z:{} | Brush:{:.0} | {} | {} FPS",
             blue_list.len(),
             red_list.len(),
             zombie_list.len(),
             brush_size,
-            if battle_active { "FIGHTING (Space:Reset)" } else { "SETUP (Space:Fight)" },
+            if battle_active { "FIGHT (Space:Reset)" } else { "SETUP (Space:Fight)" },
             get_fps()
         );
-        draw_text(&status, bx + 12.0, 28.0, 18.0, Color::from_rgba(20, 22, 26, 255));
+        draw_text(&status, bx + 10.0, 27.0, 16.5, Color::from_rgba(20, 22, 26, 255));
 
         next_frame().await;
     }
