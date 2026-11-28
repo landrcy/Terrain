@@ -98,6 +98,7 @@
     keys: new Set(),
     chunkCache: new Map(),
     archivedChunks: new Map(),   // Compressed Blob archive of previously visited chunk pics
+    pendingSwaps: new Map(),     // Staged dirty chunks swapped atomically -> zero lag AND zero seams!
     restoringKeys: new Set(),
     editChunks: new Map(),
     freecam: null,
@@ -201,10 +202,10 @@
     }
 
     state.lastPaintWorld = { wx: worldX, wy: worldY };
-    // Mark ALL dependent chunks dirty (includes 64px PAD_SIDE + 280px stacked cliff overhang above!)
-    const padX = R + PAD_SIDE * CELL + 16;
-    const padTop = R + 280;
-    const padBot = R + PAD_SIDE * CELL + 16;
+    // Mark ALL dependent chunks dirty (exact PAD_SIDE + scaled cliff overhang above!)
+    const padX = R + PAD_SIDE * CELL + 8;
+    const padTop = R + Math.ceil(190 * state.heightScale) + 32;
+    const padBot = R + PAD_SIDE * CELL + 8;
     const cx0 = Math.floor((worldX - padX) / TILE_WORLD);
     const cx1 = Math.floor((worldX + padX) / TILE_WORLD);
     const cy0 = Math.floor((worldY - padTop) / TILE_WORLD);
@@ -214,6 +215,7 @@
         const key = `${cx},${cy}`;
         const existing = state.chunkCache.get(key);
         if (existing) existing.dirty = true;
+        state.pendingSwaps.delete(key);
         state.archivedChunks.delete(getArchiveKey(cx, cy));
       }
     }
@@ -1779,30 +1781,40 @@
       }
     }
 
-    // Atomic dirty batch: bake all dirty painted chunks together so neighbors NEVER mismatch!
+    // Time-budgeted atomic dirty batch: stays locked at high FPS while NEVER showing half-updated seams!
     if (toBake.length > 0) {
       if (hasDirty) {
-        const dirtyList = toBake.filter((m) => m.dirty);
+        const dirtyList = toBake.filter((m) => m.dirty && !state.pendingSwaps.has(m.key));
         dirtyList.sort((a, b) => a.d2 - b.d2);
-        const ready = [];
+        const budgetMs = 7.5;
         for (let i = 0; i < dirtyList.length; i++) {
           const m = dirtyList[i];
           const baked = bakeChunk(m.cx, m.cy);
           if (baked.hasWater) anyVisibleWater = true;
-          ready.push({ m, baked, aKey: getArchiveKey(m.cx, m.cy) });
+          state.pendingSwaps.set(m.key, { baked, aKey: getArchiveKey(m.cx, m.cy) });
+          if (performance.now() - frameStart >= budgetMs) break;
         }
-        // Swap all updated dirty chunks in at the exact same instant -> zero half-updated seams!
-        for (let i = 0; i < ready.length; i++) {
-          const { m, baked, aKey } = ready[i];
-          const prev = state.chunkCache.get(m.key);
-          if (prev && prev.bitmap && typeof prev.bitmap.close === 'function') prev.bitmap.close();
-          state.chunkCache.set(m.key, {
-            canvas: baked.canvas,
-            hasWater: baked.hasWater,
-            archiveKey: aKey,
-            dirty: false,
-            lastUsed: state.frameCount,
-          });
+        // Check if ALL visible dirty chunks are now ready -> atomic swap in one frame!
+        let stillWaiting = false;
+        for (let i = 0; i < toBake.length; i++) {
+          if (toBake[i].dirty && !state.pendingSwaps.has(toBake[i].key)) {
+            stillWaiting = true;
+            break;
+          }
+        }
+        if (!stillWaiting && state.pendingSwaps.size > 0) {
+          for (const [key, item] of state.pendingSwaps.entries()) {
+            const prev = state.chunkCache.get(key);
+            if (prev && prev.bitmap && typeof prev.bitmap.close === 'function') prev.bitmap.close();
+            state.chunkCache.set(key, {
+              canvas: item.baked.canvas,
+              hasWater: item.baked.hasWater,
+              archiveKey: item.aKey,
+              dirty: false,
+              lastUsed: state.frameCount,
+            });
+          }
+          state.pendingSwaps.clear();
         }
       } else {
         toBake.sort((a, b) => a.d2 - b.d2);
@@ -1967,9 +1979,9 @@
       state.lastMouse = { x: e.clientX, y: e.clientY };
     } else if (state.painting) {
       const dist = Math.hypot(e.clientX - state.lastMouse.x, e.clientY - state.lastMouse.y);
-      if (dist >= 6) {
+      if (dist >= 14) {
         const { wx, wy } = screenToWorld(e.clientX, e.clientY);
-        applyPaintBrush(wx, wy, state.tool, 0.72);
+        applyPaintBrush(wx, wy, state.tool, 0.95);
         state.lastMouse = { x: e.clientX, y: e.clientY };
       }
     }
