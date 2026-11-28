@@ -2327,6 +2327,33 @@
           ctx.fillStyle = pattern || style.baseColor;
           ctx.fill(currLayer.topPath, 'evenodd');
 
+          // Cookie baked golden-brown crust rim sampled from the outer edge of cookie.png!
+          if (currKey === 'cookie' && this.params.useTextures) {
+            ctx.save();
+            ctx.clip(currLayer.topPath, 'evenodd');
+            ctx.lineJoin = 'round';
+            ctx.lineCap = 'round';
+            let edgePat = this.patternCache.get('cookie_edge');
+            if (!edgePat && global.TerrainVoronoi.getCookieEdgeTile) {
+              edgePat = ctx.createPattern(global.TerrainVoronoi.getCookieEdgeTile(), 'repeat');
+              if (edgePat) this.patternCache.set('cookie_edge', edgePat);
+            }
+            if (edgePat) {
+              ctx.globalAlpha = 0.62;
+              ctx.strokeStyle = edgePat;
+              ctx.lineWidth = 28;
+              ctx.stroke(currLayer.topPath);
+              ctx.globalAlpha = 0.94;
+              ctx.lineWidth = 15;
+              ctx.stroke(currLayer.topPath);
+            }
+            ctx.globalAlpha = 1;
+            ctx.strokeStyle = 'rgba(138, 72, 22, 0.38)';
+            ctx.lineWidth = 6.5;
+            ctx.stroke(currLayer.topPath);
+            ctx.restore();
+          }
+
           // Silky-smooth 3D rolling hill shading clipped cleanly inside the top face
           if (currLayer.hillShadingChunks && currLayer.hillShadingChunks.size > 0) {
             ctx.save();

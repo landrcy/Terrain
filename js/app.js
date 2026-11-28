@@ -16,8 +16,8 @@
   const engine = new global.TerrainEngine();
   const sfx = new global.SoundFX();
 
-  // Keys 1-7 ordered from flat ground Ice up to tallest Basalt
-  const STYLE_KEYS_SHORTCUT = ['ice', 'mesa', 'moss', 'matte', 'stone', 'glacier', 'basalt'];
+  // Keys 1-8 ordered from flat ground Ice up to tallest Basalt
+  const STYLE_KEYS_SHORTCUT = ['ice', 'mesa', 'moss', 'cookie', 'matte', 'stone', 'glacier', 'basalt'];
 
   const state = {
     tool: 'brush',
@@ -579,7 +579,7 @@
       return;
     }
 
-    if (key >= '1' && key <= '7') {
+    if (key >= '1' && key <= '8') {
       setActiveElement(STYLE_KEYS_SHORTCUT[Number(key) - 1], true);
       return;
     }
@@ -828,6 +828,10 @@
   updateSoundUI();
 
   window.addEventListener('resize', resizeCanvas);
+  window.addEventListener('terrain-textures-updated', () => {
+    engine.patternCache.clear();
+    requestRender();
+  });
 
   // Initialize on a clean blank infinite canvas
   resizeCanvas();

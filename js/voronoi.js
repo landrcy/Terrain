@@ -12,7 +12,7 @@
   'use strict';
 
   // Strict ascending height order (flat ground Ice -> lowest Mesa -> tallest Basalt)
-  const LAYER_ORDER = ['ice', 'mesa', 'moss', 'matte', 'stone', 'glacier', 'basalt'];
+  const LAYER_ORDER = ['ice', 'mesa', 'moss', 'cookie', 'matte', 'stone', 'glacier', 'basalt'];
 
   const STYLES = {
     ice: {
@@ -76,6 +76,27 @@
       defaultSmooth: 5,
       noiseProfile: 'none',
       edgeDescription: '2nd low · Soft + details',
+    },
+    cookie: {
+      key: 'cookie',
+      name: 'Cookie',
+      height: 13,
+      bg: '#ffffff',
+      gridColor: 'rgba(20, 24, 32, 0.065)',
+      baseColor: '#d9a76a',
+      palette: ['#d9a76a', '#cfa064', '#e0b379'],
+      groutColor: 'transparent',
+      groutWidth: 0,
+      wallColor: '#b87639',
+      wallBottomColor: '#874f1f',
+      wallLipColor: '#d89b58',
+      outlineColor: '#5c3314',
+      highlightColor: 'rgba(255, 238, 205, 0.28)',
+      textureType: 'cookie',
+      defaultRockiness: 0.26,
+      defaultSmooth: 2,
+      noiseProfile: 'stone',
+      edgeDescription: 'Baked cookie · Chunks + crust',
     },
     matte: {
       key: 'matte',
@@ -618,12 +639,177 @@
       if (style.textureType === 'ice') drawIceSheetTile(ctx, size);
       else if (style.textureType === 'voronoi') drawVoronoiLayer(ctx, style, 'stone');
       else if (style.textureType === 'moss') drawMossTile(ctx, size);
+      else if (style.textureType === 'cookie') drawCookieMiddleTile(ctx, size);
       else if (style.textureType === 'mesa') drawMesaTile(ctx, size);
       else if (style.textureType === 'glacier') drawGlacierTile(ctx, style, size);
       else if (style.textureType === 'basalt') drawBasaltTile(ctx, style, size);
     }
 
     tileCache.set(cacheKey, canvas);
+    return canvas;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Cookie Photo-Synthesized Seamless Middle Tile + Baked Crust Edge Tile
+  // ---------------------------------------------------------------------------
+  let cookieImg = null;
+  let cookieImgReady = false;
+  let cookieEdgeTileCanvas = null;
+
+  function loadCookieSourceImage() {
+    if (cookieImg || typeof Image === 'undefined') return;
+    cookieImg = new Image();
+    cookieImg.onload = () => {
+      cookieImgReady = true;
+      // Invalidate cached fallback cookie tiles so the real photo-synthesized texture takes over!
+      for (const k of Array.from(tileCache.keys())) {
+        if (k.startsWith('cookie_')) tileCache.delete(k);
+      }
+      cookieEdgeTileCanvas = null;
+      if (typeof window !== 'undefined' && window.dispatchEvent) {
+        window.dispatchEvent(new CustomEvent('terrain-textures-updated', { detail: { styleKey: 'cookie' } }));
+      }
+    };
+    cookieImg.src = 'assets/cookie.png';
+  }
+  loadCookieSourceImage();
+
+  /** Build a feathered circular patch cropped from cookieImg at (sx, sy, radius) */
+  function makeFeatheredPatch(img, sx, sy, srcR, outSize) {
+    const c = document.createElement('canvas');
+    c.width = outSize;
+    c.height = outSize;
+    const pctx = c.getContext('2d');
+    pctx.drawImage(img, sx - srcR, sy - srcR, srcR * 2, srcR * 2, 0, 0, outSize, outSize);
+    pctx.globalCompositeOperation = 'destination-in';
+    const g = pctx.createRadialGradient(outSize * 0.5, outSize * 0.5, outSize * 0.16, outSize * 0.5, outSize * 0.5, outSize * 0.5);
+    g.addColorStop(0, 'rgba(0,0,0,1)');
+    g.addColorStop(0.62, 'rgba(0,0,0,0.92)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    pctx.fillStyle = g;
+    pctx.fillRect(0, 0, outSize, outSize);
+    return c;
+  }
+
+  function stampWrappedPatch(ctx, patch, cx, cy, drawSize, rot, flipX, tileSize) {
+    for (let oy = -tileSize; oy <= tileSize; oy += tileSize) {
+      for (let ox = -tileSize; ox <= tileSize; ox += tileSize) {
+        const px = cx + ox;
+        const py = cy + oy;
+        if (px + drawSize < 0 || px - drawSize > tileSize || py + drawSize < 0 || py - drawSize > tileSize) continue;
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(rot);
+        if (flipX) ctx.scale(-1, 1);
+        ctx.drawImage(patch, -drawSize * 0.5, -drawSize * 0.5, drawSize, drawSize);
+        ctx.restore();
+      }
+    }
+  }
+
+  /** Seamless 512x512 randomized middle-of-cookie tile (chocolate chunks + cracked dough) */
+  function drawCookieMiddleTile(ctx, size = 512) {
+    const rand = global.TerrainNoise.mulberry32(4242);
+
+    // Base warm baked dough fill
+    ctx.fillStyle = '#dcb078';
+    ctx.fillRect(0, 0, size, size);
+
+    if (cookieImgReady && cookieImg && cookieImg.naturalWidth > 0) {
+      const iw = cookieImg.naturalWidth;
+      const ih = cookieImg.naturalHeight;
+      const midX = iw * 0.5;
+      const midY = ih * 0.5;
+      const minDim = Math.min(iw, ih);
+
+      // Base cover from center of cookie so zero gaps exist
+      const baseR = minDim * 0.28;
+      const basePatch = makeFeatheredPatch(cookieImg, midX, midY, baseR, 256);
+      for (let gy = 0; gy < 3; gy++) {
+        for (let gx = 0; gx < 3; gx++) {
+          const cx = ((gx + 0.5) / 3) * size + (rand() - 0.5) * 44;
+          const cy = ((gy + 0.5) / 3) * size + (rand() - 0.5) * 44;
+          stampWrappedPatch(ctx, basePatch, cx, cy, 290, rand() * Math.PI * 2, rand() > 0.5, size);
+        }
+      }
+
+      // Layer 36 randomized middle patches (dough + chocolate chunks + cookie cracks)
+      const patchPool = [];
+      for (let p = 0; p < 12; p++) {
+        const ang = (p / 12) * Math.PI * 2 + rand() * 0.4;
+        const dist = minDim * (0.04 + rand() * 0.16); // stays strictly in the middle of the cookie!
+        const srcR = minDim * (0.14 + rand() * 0.08);
+        patchPool.push(makeFeatheredPatch(cookieImg, midX + Math.cos(ang) * dist, midY + Math.sin(ang) * dist, srcR, 192));
+      }
+
+      for (let i = 0; i < 38; i++) {
+        const patch = patchPool[i % patchPool.length];
+        const cx = rand() * size;
+        const cy = rand() * size;
+        const drawSize = 115 + rand() * 95;
+        const rot = rand() * Math.PI * 2;
+        stampWrappedPatch(ctx, patch, cx, cy, drawSize, rot, rand() > 0.5, size);
+      }
+      return;
+    }
+
+    // Immediate procedural fallback while cookie.png loads
+    for (let i = 0; i < 90; i++) {
+      const x = rand() * size, y = rand() * size, r = 10 + rand() * 24;
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(205, 148, 86, 0.22)' : 'rgba(244, 212, 162, 0.22)';
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (let i = 0; i < 24; i++) {
+      const x = rand() * size, y = rand() * size, s = 12 + rand() * 14;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(rand() * Math.PI);
+      ctx.fillStyle = '#4e2d1b';
+      ctx.fillRect(-s * 0.5, -s * 0.5, s, s * 0.85);
+      ctx.restore();
+    }
+  }
+
+  /** Seamless 256x256 baked golden-brown crust edge tile sampled from the outer rim of cookie.png */
+  function getCookieEdgeTile() {
+    if (cookieEdgeTileCanvas) return cookieEdgeTileCanvas;
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    const rand = global.TerrainNoise.mulberry32(9911);
+
+    ctx.fillStyle = '#c88747';
+    ctx.fillRect(0, 0, size, size);
+
+    if (cookieImgReady && cookieImg && cookieImg.naturalWidth > 0) {
+      const iw = cookieImg.naturalWidth;
+      const ih = cookieImg.naturalHeight;
+      const midX = iw * 0.5;
+      const midY = ih * 0.5;
+      const minDim = Math.min(iw, ih);
+
+      // Sample patches strictly from the golden-brown baked outer crust ring (r = 0.34..0.38 of image width)
+      const edgePatches = [];
+      for (let p = 0; p < 10; p++) {
+        const ang = (p / 10) * Math.PI * 2 + 0.15;
+        const dist = minDim * 0.365;
+        const srcR = minDim * 0.055;
+        edgePatches.push(makeFeatheredPatch(cookieImg, midX + Math.cos(ang) * dist, midY + Math.sin(ang) * dist, srcR, 96));
+      }
+
+      for (let i = 0; i < 48; i++) {
+        const patch = edgePatches[i % edgePatches.length];
+        stampWrappedPatch(ctx, patch, rand() * size, rand() * size, 64 + rand() * 44, rand() * Math.PI * 2, rand() > 0.5, size);
+      }
+      // Slight warm toasted tint so the crust reads clearly around every outer edge
+      ctx.fillStyle = 'rgba(176, 104, 38, 0.22)';
+      ctx.fillRect(0, 0, size, size);
+      cookieEdgeTileCanvas = canvas;
+    }
     return canvas;
   }
 
@@ -691,6 +877,7 @@
     LAYER_ORDER,
     STYLES,
     getPatternTile,
+    getCookieEdgeTile,
     buildSvgPattern,
   };
 })(window);
