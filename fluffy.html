@@ -10,7 +10,7 @@
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: #f7f8fa;
+      background: #e6d5b8;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       user-select: none;
       -webkit-user-select: none;
@@ -221,6 +221,7 @@
       engine.setActiveStyle('basalt');
       engine.params.showGrid = true;
       engine.params.waterGround = false;
+      engine.params.bgColor = '#e6d5b8';
 
       let W = 0, H = 0, DPR = 1;
       const camera = { x: 0, y: 0, zoom: 1.0 };
@@ -1043,12 +1044,11 @@
         const drawY = guy.y - airY + lungeY;
         const flipX = guy.facingBlend;
 
-        // Darken smoothly as HP drops (no floating HP bar!)
+        // Darken smoothly as HP drops (no outline, no floating HP bar!)
         const hpFrac = Math.max(0, Math.min(1, guy.hp / guy.maxHp));
         const dmgT = 1 - hpFrac;
         const tc = TEAM_COLORS[guy.team];
         const bodyColor = guy.hitFlash > 0 ? '#ffffff' : lerpRgb(tc.hi, tc.lo, dmgT);
-        const outlineColor = guy.hitFlash > 0 ? '#ffffff' : lerpRgb(tc.outHi, tc.outLo, dmgT);
 
         ctx.save();
         ctx.translate(drawX, drawY);
@@ -1056,82 +1056,74 @@
         ctx.scale(scaleX * sc, scaleY * sc);
         ctx.scale(flipX, 1);
 
+        ctx.strokeStyle = bodyColor;
+        ctx.fillStyle = bodyColor;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
 
         const headX = 1;
         const headY = -136;
 
-        // Clean 2-pass unified silhouette: Pass 0 = darker team outline, Pass 1 = main body fill!
-        const OUTLINE_PAD = 5.4;
-        for (let pass = 0; pass < 2; pass++) {
-          const isOutline = pass === 0;
-          const col = isOutline ? outlineColor : bodyColor;
-          const pad = isOutline ? OUTLINE_PAD : 0;
-          ctx.strokeStyle = col;
-          ctx.fillStyle = col;
+        // Static noodle legs + feet
+        ctx.lineWidth = 7.6;
+        ctx.beginPath();
+        ctx.moveTo(-12, -36);
+        ctx.bezierCurveTo(-10, -18, -14, -8, -16, -3);
+        ctx.stroke();
+        ctx.lineWidth = 8.0;
+        ctx.beginPath();
+        ctx.moveTo(-17, -2);
+        ctx.lineTo(-4, -2);
+        ctx.stroke();
 
-          // Static noodle legs + feet
-          ctx.lineWidth = 7.6 + pad * 1.5;
-          ctx.beginPath();
-          ctx.moveTo(-12, -36);
-          ctx.bezierCurveTo(-10, -18, -14, -8, -16, -3);
-          ctx.stroke();
-          ctx.lineWidth = 8.0 + pad * 1.5;
-          ctx.beginPath();
-          ctx.moveTo(-17, -2);
-          ctx.lineTo(-4, -2);
-          ctx.stroke();
+        ctx.lineWidth = 7.6;
+        ctx.beginPath();
+        ctx.moveTo(12, -36);
+        ctx.bezierCurveTo(14, -18, 12, -8, 8, -3);
+        ctx.stroke();
+        ctx.lineWidth = 8.0;
+        ctx.beginPath();
+        ctx.moveTo(7, -2);
+        ctx.lineTo(20, -2);
+        ctx.stroke();
 
-          ctx.lineWidth = 7.6 + pad * 1.5;
-          ctx.beginPath();
-          ctx.moveTo(12, -36);
-          ctx.bezierCurveTo(14, -18, 12, -8, 8, -3);
-          ctx.stroke();
-          ctx.lineWidth = 8.0 + pad * 1.5;
-          ctx.beginPath();
-          ctx.moveTo(7, -2);
-          ctx.lineTo(20, -2);
-          ctx.stroke();
+        // Static noodle arms + round hands
+        ctx.lineWidth = 7.6;
+        ctx.beginPath();
+        ctx.moveTo(-13, -100);
+        ctx.bezierCurveTo(-36, -94, -46, -80, -45, -62);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(-45, -60, 7.2, 0, Math.PI * 2);
+        ctx.fill();
 
-          // Static noodle arms + round hands
-          ctx.lineWidth = 7.6 + pad * 1.5;
-          ctx.beginPath();
-          ctx.moveTo(-13, -100);
-          ctx.bezierCurveTo(-36, -94, -46, -80, -45, -62);
-          ctx.stroke();
-          ctx.beginPath();
-          ctx.arc(-45, -60, 7.2 + pad * 0.75, 0, Math.PI * 2);
-          ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(13, -100);
+        ctx.bezierCurveTo(36, -94, 46, -80, 45, -62);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(45, -60, 7.2, 0, Math.PI * 2);
+        ctx.fill();
 
-          ctx.beginPath();
-          ctx.moveTo(13, -100);
-          ctx.bezierCurveTo(36, -94, 46, -80, 45, -62);
-          ctx.stroke();
-          ctx.beginPath();
-          ctx.arc(45, -60, 7.2 + pad * 0.75, 0, Math.PI * 2);
-          ctx.fill();
+        // 3 smooth stacked balls
+        ctx.beginPath();
+        ctx.ellipse(-1, -58, 31, 29, 0, 0, Math.PI * 2);
+        ctx.fill();
 
-          // 3 smooth stacked balls
-          ctx.beginPath();
-          ctx.ellipse(-1, -58, 31 + pad, 29 + pad, 0, 0, Math.PI * 2);
-          ctx.fill();
+        ctx.beginPath();
+        ctx.ellipse(0, -98, 19, 17, 0, 0, Math.PI * 2);
+        ctx.fill();
 
-          ctx.beginPath();
-          ctx.ellipse(0, -98, 19 + pad, 17 + pad, 0, 0, Math.PI * 2);
-          ctx.fill();
+        ctx.beginPath();
+        ctx.ellipse(headX, headY, 28, 26.5, 0, 0, Math.PI * 2);
+        ctx.fill();
 
-          ctx.beginPath();
-          ctx.ellipse(headX, headY, 28 + pad, 26.5 + pad, 0, 0, Math.PI * 2);
-          ctx.fill();
-
-          // Smooth nose nub
-          ctx.lineWidth = 12.5 + pad * 1.8;
-          ctx.beginPath();
-          ctx.moveTo(headX + 21, headY + 3);
-          ctx.lineTo(headX + 37, headY + 3.5);
-          ctx.stroke();
-        }
+        // Smooth nose nub
+        ctx.lineWidth = 12.5;
+        ctx.beginPath();
+        ctx.moveTo(headX + 21, headY + 3);
+        ctx.lineTo(headX + 37, headY + 3.5);
+        ctx.stroke();
 
         // ONE BIG SIMPLE EYE (looks at enemy during battle, or cursor during setup!)
         const eyeLocalX = headX + 2.5;
@@ -1161,12 +1153,9 @@
         ctx.scale(1, blinkOpen);
 
         ctx.fillStyle = '#ffffff';
-        ctx.strokeStyle = outlineColor;
-        ctx.lineWidth = 3.0;
         ctx.beginPath();
         ctx.ellipse(0, 0, eyeRx, eyeRy, 0, 0, Math.PI * 2);
         ctx.fill();
-        ctx.stroke();
 
         ctx.fillStyle = '#111114';
         ctx.beginPath();

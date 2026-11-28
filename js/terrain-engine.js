@@ -2649,7 +2649,7 @@
         ctx.fillStyle = '#efe7dc';
         ctx.fillRect(0, 0, viewW, viewH);
       } else {
-        ctx.fillStyle = '#ffffff';
+        ctx.fillStyle = this.params.bgColor || '#ffffff';
         ctx.fillRect(0, 0, viewW, viewH);
       }
 
