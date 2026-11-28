@@ -40,15 +40,15 @@
   //   +6 = Snow         (soft, smooth alpine snow caps)
   const TIERS = [
     { level: -1, name: 'Sandy Dirt',   tex: 'sandy',  thresh: -0.44, h: 8,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 246, 228, 0.03)', wall: '#9c784f', lip: '#bd976a', out: '#4f3a23' },
-    { level:  0, name: 'Dirt',         tex: 'dirt',   thresh: -0.26, h: 10, rock: 0.000, smooth: 2, topTint: 'rgba(255, 240, 218, 0.00)', wall: '#6e4d30', lip: '#85603e', out: '#3b2514' },
-    { level:  0, name: 'Dirt',         tex: 'dirt',   thresh: -0.10, h: 9,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 244, 224, 0.05)', wall: '#66462b', lip: '#8a6544', out: '#382213' },
-    { level:  1, name: 'Forest Dirt',  tex: 'forest', thresh:  0.06, h: 10, rock: 0.000, smooth: 2, topTint: 'rgba(20, 14, 8, 0.02)',     wall: '#4d3521', lip: '#63462d', out: '#291a0e' },
-    { level:  1, name: 'Forest Dirt',  tex: 'forest', thresh:  0.19, h: 8,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 246, 232, 0.05)', wall: '#46301d', lip: '#6a4c32', out: '#26170c' },
-    { level:  2, name: 'Low Mountain', tex: 'stone',  thresh:  0.31, h: 12, rock: 0.018, smooth: 1, topTint: 'rgba(255, 255, 255, 0.02)', wall: '#565553', lip: '#6e6d6b', out: '#2c2b2a' },
-    { level:  3, name: 'Mountain',     tex: 'stone',  thresh:  0.46, h: 14, rock: 0.034, smooth: 1, topTint: 'rgba(16, 18, 24, 0.28)',    wall: '#3a3b40', lip: '#4e5057', out: '#1a1b20' },
-    { level:  4, name: 'Basalt',       tex: 'basalt', thresh:  0.60, h: 16, rock: 0.058, smooth: 0, topTint: 'rgba(10, 12, 18, 0.06)',    wall: '#22242c', lip: '#343743', out: '#0d0e12' },
-    { level:  5, name: 'Spiky Basalt', tex: 'basalt', thresh:  0.72, h: 21, rock: 0.092, smooth: 0, topTint: 'rgba(6, 8, 14, 0.14)',      wall: '#191b22', lip: '#2b2e3a', out: '#08090c' },
-    { level:  6, name: 'Snow',         tex: 'snow',   thresh:  0.82, h: 11, rock: 0.000, smooth: 2, topTint: 'rgba(255, 255, 255, 0.12)', wall: '#b8d0e2', lip: '#e4f2fb', out: '#5a7c96' },
+    { level:  0, name: 'Dirt',         tex: 'dirt',   thresh: -0.26, h: 9,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 240, 218, 0.00)', wall: '#6e4d30', lip: '#85603e', out: '#3b2514' },
+    { level:  0, name: 'Dirt',         tex: 'dirt',   thresh: -0.10, h: 8,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 244, 224, 0.05)', wall: '#66462b', lip: '#8a6544', out: '#382213' },
+    { level:  1, name: 'Forest Dirt',  tex: 'forest', thresh:  0.04, h: 10, rock: 0.000, smooth: 2, topTint: 'rgba(20, 14, 8, 0.02)',     wall: '#4d3521', lip: '#63462d', out: '#291a0e' },
+    { level:  1, name: 'Forest Dirt',  tex: 'forest', thresh:  0.15, h: 9,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 246, 232, 0.05)', wall: '#46301d', lip: '#6a4c32', out: '#26170c' },
+    { level:  2, name: 'Low Mountain', tex: 'stone',  thresh:  0.26, h: 20, rock: 0.018, smooth: 1, topTint: 'rgba(255, 255, 255, 0.02)', wall: '#565553', lip: '#6e6d6b', out: '#2c2b2a' },
+    { level:  3, name: 'Mountain',     tex: 'stone',  thresh:  0.40, h: 26, rock: 0.034, smooth: 1, topTint: 'rgba(16, 18, 24, 0.28)',    wall: '#3a3b40', lip: '#4e5057', out: '#1a1b20' },
+    { level:  4, name: 'Basalt',       tex: 'basalt', thresh:  0.54, h: 32, rock: 0.058, smooth: 0, topTint: 'rgba(10, 12, 18, 0.06)',    wall: '#22242c', lip: '#343743', out: '#0d0e12' },
+    { level:  5, name: 'Spiky Basalt', tex: 'basalt', thresh:  0.67, h: 38, rock: 0.092, smooth: 0, topTint: 'rgba(6, 8, 14, 0.14)',      wall: '#191b22', lip: '#2b2e3a', out: '#08090c' },
+    { level:  6, name: 'Snow',         tex: 'snow',   thresh:  0.78, h: 22, rock: 0.000, smooth: 2, topTint: 'rgba(255, 255, 255, 0.12)', wall: '#b8d0e2', lip: '#e4f2fb', out: '#5a7c96' },
   ];
 
   const state = {
@@ -100,13 +100,13 @@
     const px = wx + warpX;
     const py = wy + warpY;
 
-    const continent = b.sample(wx * 0.00052 - 5.2, wy * 0.00052 + 19.7);
-    const mountainMask = Math.max(0, continent + 0.22);
-    const n1 = g.sample(px * 0.00125, py * 0.00125) * 0.64;
-    const n2 = g.sample(px * 0.0031 + 43.7, py * 0.0031 - 29.1) * 0.28;
-    const n3 = g.sample(px * 0.0072 - 17.3, py * 0.0072 + 51.9) * 0.10;
-    // Strong mountain ridges push dense cores up through +3 Basalt -> +4 Spiky Basalt -> +5 Snow!
-    const ridge = (1.0 - Math.abs(g.sample(px * 0.0019 + 88.2, py * 0.0019 - 64.5))) * 0.68 * mountainMask;
+    const continent = b.sample(wx * 0.00042 - 5.2, wy * 0.00042 + 19.7);
+    const mountainMask = Math.max(0, continent + 0.26);
+    const n1 = g.sample(px * 0.00105, py * 0.00105) * 0.64;
+    const n2 = g.sample(px * 0.0028 + 43.7, py * 0.0028 - 29.1) * 0.28;
+    const n3 = g.sample(px * 0.0066 - 17.3, py * 0.0066 + 51.9) * 0.10;
+    // Bigger, grander mountain ridges pushing dense cores up through Basalt -> Spiky Basalt -> Snow!
+    const ridge = (1.0 - Math.abs(g.sample(px * 0.0015 + 88.2, py * 0.0015 - 64.5))) * 0.72 * mountainMask;
 
     return continent * 0.44 + n1 + n2 + n3 + ridge;
   }
