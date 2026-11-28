@@ -301,6 +301,7 @@
       let nextId = 1;
       const puffs = [];
       const sparks = [];
+      const debris = []; // Shattered pieces & eye bits that settle into a puddle on the floor!
 
       // -----------------------------------------------------------------------
       // Basalt Wall Visual SDF Sampling & Collision Push-Out
@@ -651,6 +652,7 @@
       btnReset.addEventListener('click', () => {
         setBattleActive(false);
         bannerEl.classList.remove('show');
+        debris.length = 0;
         if (savedFormation && savedFormation.length > 0) {
           guys.length = 0;
           for (let i = 0; i < savedFormation.length; i++) {
@@ -669,6 +671,7 @@
           spawnPuffs(guys[i].x, guys[i].y - 12, 3, guys[i].team);
         }
         guys.length = 0;
+        debris.length = 0;
         savedFormation = null;
         engine.clearAll(false);
         updateScores();
@@ -698,6 +701,7 @@
           // Combat stats
           hp: 100,
           maxHp: 100,
+          crackVariant: Math.floor(Math.random() * 4),
           attackCooldown: Math.random() * 0.2,
           lungeT: 0,       // 0..1 forward melee bump animation
           lungeDx: 0,
@@ -780,6 +784,63 @@
             t: 0,
             dur: 0.18 + Math.random() * 0.08,
           });
+        }
+      }
+
+      // Shatter a defeated guy into a puddle of broken pieces + their little eyeball on the floor!
+      function spawnShatterPuddle(wx, wy, team, impulseX = 0, impulseY = 0) {
+        const tc = TEAM_COLORS[team];
+        const colMain = `rgb(${tc.hi[0]}, ${tc.hi[1]}, ${tc.hi[2]})`;
+        const colDark = `rgb(${tc.outHi[0]}, ${tc.outHi[1]}, ${tc.outHi[2]})`;
+
+        // 11 irregular broken body shards
+        for (let i = 0; i < 11; i++) {
+          const ang = Math.random() * Math.PI * 2;
+          const spd = 25 + Math.random() * 95;
+          const size = 2.8 + Math.random() * 4.4;
+          // Build a jagged 4-5 vertex shard polygon
+          const verts = [];
+          const vn = 4 + (i % 2);
+          for (let v = 0; v < vn; v++) {
+            const va = (v / vn) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
+            const vr = size * (0.65 + Math.random() * 0.55);
+            verts.push([Math.cos(va) * vr, Math.sin(va) * vr * 0.72]);
+          }
+          debris.push({
+            kind: 'shard',
+            x: wx + (Math.random() - 0.5) * 10,
+            y: wy + (Math.random() - 0.5) * 6,
+            z: 6 + Math.random() * 24,
+            vx: Math.cos(ang) * spd + impulseX * 0.25,
+            vy: Math.sin(ang) * spd * 0.65 + impulseY * 0.2,
+            vz: 70 + Math.random() * 115,
+            rot: Math.random() * Math.PI * 2,
+            vrot: (Math.random() - 0.5) * 14,
+            col: i % 3 === 0 ? colDark : colMain,
+            verts,
+            settled: false,
+          });
+        }
+
+        // Their little white eyeball piece rolls into the puddle too!
+        const eAng = Math.random() * Math.PI * 2;
+        const eSpd = 30 + Math.random() * 65;
+        debris.push({
+          kind: 'eye',
+          x: wx + (Math.random() - 0.5) * 6,
+          y: wy,
+          z: 26 + Math.random() * 8,
+          vx: Math.cos(eAng) * eSpd + impulseX * 0.2,
+          vy: Math.sin(eAng) * eSpd * 0.6 + impulseY * 0.15,
+          vz: 90 + Math.random() * 70,
+          rot: Math.random() * Math.PI * 2,
+          vrot: (Math.random() - 0.5) * 12,
+          settled: false,
+        });
+
+        // Keep total floor debris capped so massive 200v200 battles stay locked at 60fps
+        if (debris.length > 900) {
+          debris.splice(0, debris.length - 900);
         }
       }
 
@@ -1044,11 +1105,11 @@
         const drawY = guy.y - airY + lungeY;
         const flipX = guy.facingBlend;
 
-        // Darken smoothly as HP drops (no outline, no floating HP bar!)
+        // Keep bright team color (no darkening — damage shows as progressive cracks!)
         const hpFrac = Math.max(0, Math.min(1, guy.hp / guy.maxHp));
-        const dmgT = 1 - hpFrac;
         const tc = TEAM_COLORS[guy.team];
-        const bodyColor = guy.hitFlash > 0 ? '#ffffff' : lerpRgb(tc.hi, tc.lo, dmgT);
+        const bodyColor = guy.hitFlash > 0 ? '#ffffff' : `rgb(${tc.hi[0]}, ${tc.hi[1]}, ${tc.hi[2]})`;
+        const crackColor = `rgb(${tc.outLo[0]}, ${tc.outLo[1]}, ${tc.outLo[2]})`;
 
         ctx.save();
         ctx.translate(drawX, drawY);
@@ -1124,6 +1185,61 @@
         ctx.moveTo(headX + 21, headY + 3);
         ctx.lineTo(headX + 37, headY + 3.5);
         ctx.stroke();
+
+        // Progressive damage cracks across belly, chest, and head as HP drops!
+        if (hpFrac < 0.85 && guy.hitFlash <= 0) {
+          ctx.save();
+          ctx.strokeStyle = crackColor;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          const v = guy.crackVariant || 0;
+          const flipC = (v & 1) ? -1 : 1;
+
+          // Stage 1 (< 85% HP): first jagged crack on belly ball
+          ctx.lineWidth = 3.2;
+          ctx.beginPath();
+          ctx.moveTo(-18 * flipC, -72);
+          ctx.lineTo(-9 * flipC, -61);
+          ctx.lineTo(-14 * flipC, -50);
+          ctx.lineTo(-4 * flipC, -42);
+          ctx.stroke();
+
+          // Stage 2 (< 58% HP): branching crack on head + second belly crack
+          if (hpFrac < 0.58) {
+            ctx.lineWidth = 3.0;
+            ctx.beginPath();
+            ctx.moveTo(-22 * flipC, -144);
+            ctx.lineTo(-12 * flipC, -135);
+            ctx.lineTo(-18 * flipC, -124);
+            ctx.moveTo(-12 * flipC, -135);
+            ctx.lineTo(-3 * flipC, -130);
+            ctx.stroke();
+
+            ctx.beginPath();
+            ctx.moveTo(-9 * flipC, -61);
+            ctx.lineTo(4 * flipC, -65);
+            ctx.lineTo(13 * flipC, -55);
+            ctx.stroke();
+          }
+
+          // Stage 3 (< 32% HP): heavy shatter cracks across chest, belly & top of head!
+          if (hpFrac < 0.32) {
+            ctx.lineWidth = 3.4;
+            ctx.beginPath();
+            ctx.moveTo(16 * flipC, -80);
+            ctx.lineTo(6 * flipC, -67);
+            ctx.lineTo(14 * flipC, -49);
+            ctx.lineTo(22 * flipC, -43);
+            ctx.moveTo(-12 * flipC, -106);
+            ctx.lineTo(0, -98);
+            ctx.lineTo(11 * flipC, -91);
+            ctx.moveTo(4 * flipC, -161);
+            ctx.lineTo(-4 * flipC, -149);
+            ctx.lineTo(8 * flipC, -141);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
 
         // ONE BIG SIMPLE EYE (looks at enemy during battle, or cursor during setup!)
         const eyeLocalX = headX + 2.5;
@@ -1243,7 +1359,8 @@
 
                   if (nearest.hp <= 0) {
                     deadSet.add(nearest);
-                    spawnPuffs(nearest.x, nearest.y - 14, 9, nearest.team);
+                    spawnPuffs(nearest.x, nearest.y - 14, 7, nearest.team);
+                    spawnShatterPuddle(nearest.x, nearest.y, nearest.team, ux * 150, uy * 110);
                   }
                 }
               } else {
@@ -1337,6 +1454,57 @@
         ctx.scale(camera.zoom, camera.zoom * ySquash);
 
         drawCenterDivider();
+
+        // Update & draw shattered puddles of broken pieces on the arena floor!
+        for (let i = 0; i < debris.length; i++) {
+          const d = debris[i];
+          if (!d.settled) {
+            d.x += d.vx * dt;
+            d.y += d.vy * dt;
+            d.vz -= 520 * dt;
+            d.z += d.vz * dt;
+            d.rot += d.vrot * dt;
+            if (d.z <= 0) {
+              d.z = 0;
+              if (Math.abs(d.vz) > 38) {
+                d.vz = -d.vz * 0.34;
+                d.vx *= 0.52;
+                d.vy *= 0.52;
+                d.vrot *= 0.5;
+              } else {
+                d.vz = 0;
+                d.vx = 0;
+                d.vy = 0;
+                d.vrot = 0;
+                d.settled = true;
+              }
+            }
+          }
+
+          ctx.save();
+          ctx.translate(d.x, d.y - d.z);
+          ctx.rotate(d.rot);
+          if (d.kind === 'eye') {
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath();
+            ctx.arc(0, 0, 3.6, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#111114';
+            ctx.beginPath();
+            ctx.arc(1.1, 0.2, 1.7, 0, Math.PI * 2);
+            ctx.fill();
+          } else {
+            ctx.fillStyle = d.col;
+            ctx.beginPath();
+            ctx.moveTo(d.verts[0][0], d.verts[0][1]);
+            for (let v = 1; v < d.verts.length; v++) {
+              ctx.lineTo(d.verts[v][0], d.verts[v][1]);
+            }
+            ctx.closePath();
+            ctx.fill();
+          }
+          ctx.restore();
+        }
 
         // Puffs
         for (let i = puffs.length - 1; i >= 0; i--) {
