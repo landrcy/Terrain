@@ -574,13 +574,14 @@
         floorCtx.translate(fx, fy);
         floorCtx.rotate(d.rot);
         if (d.kind === 'eye') {
+          const er = d.eyeR || 3.6;
           floorCtx.fillStyle = '#ffffff';
           floorCtx.beginPath();
-          floorCtx.arc(0, 0, 3.6, 0, Math.PI * 2);
+          floorCtx.arc(0, 0, er, 0, Math.PI * 2);
           floorCtx.fill();
           floorCtx.fillStyle = '#111114';
           floorCtx.beginPath();
-          floorCtx.arc(1.1, 0.2, 1.7, 0, Math.PI * 2);
+          floorCtx.arc(er * 0.3, er * 0.06, er * 0.48, 0, Math.PI * 2);
           floorCtx.fill();
         } else {
           floorCtx.fillStyle = d.col;
@@ -1983,6 +1984,24 @@
         SFX.sniper();
       }
 
+      // Giant-sized billowing dust clouds when a 5x Giant stomps!
+      function spawnGiantDust(wx, wy, count = 20) {
+        for (let i = 0; i < count; i++) {
+          const ang = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
+          const spd = 65 + Math.random() * 145;
+          puffs.push({
+            x: wx + Math.cos(ang) * (18 + Math.random() * 24),
+            y: wy + Math.sin(ang) * (10 + Math.random() * 14),
+            vx: Math.cos(ang) * spd,
+            vy: Math.sin(ang) * spd * 0.55 - (18 + Math.random() * 28),
+            r: 11 + Math.random() * 13, // Giant-sized dust clouds!
+            col: 'rgba(156, 134, 102, ',
+            t: 0,
+            dur: 0.45 + Math.random() * 0.32,
+          });
+        }
+      }
+
       // Giant Stomp Shockwave AOE!
       function triggerGiantStomp(giant, deadSet) {
         const AOE_RADIUS = 130;
@@ -1992,11 +2011,11 @@
           y: giant.y,
           maxR: AOE_RADIUS,
           t: 0,
-          dur: 0.36,
+          dur: 0.42,
           col: `rgba(${tc.hi[0]}, ${tc.hi[1]}, ${tc.hi[2]}, `,
         });
-        screenShake = Math.min(10, screenShake + 5.5);
-        spawnDustKick(giant.x, giant.y, 12);
+        screenShake = Math.min(12, screenShake + 6.5);
+        spawnGiantDust(giant.x, giant.y, 20);
         SFX.stomp();
 
         for (let j = 0; j < guys.length; j++) {
@@ -2021,7 +2040,7 @@
               } else {
                 deadSet.add(target);
                 spawnPuffs(target.x, target.y - 14, target.unitType === 'giant' ? 14 : 7, target.team);
-                spawnShatterPuddle(target.x, target.y, target.team, ux * 240, uy * 180);
+                spawnShatterPuddle(target.x, target.y, target.team, ux * 240, uy * 180, target.unitType === 'giant');
               }
             }
           }
@@ -2135,7 +2154,7 @@
               } else {
                 deadSet.add(target);
                 spawnPuffs(target.x, target.y - 14, target.unitType === 'giant' ? 14 : 7, target.team);
-                spawnShatterPuddle(target.x, target.y, target.team, ux * 220, uy * 160);
+                spawnShatterPuddle(target.x, target.y, target.team, ux * 220, uy * 160, target.unitType === 'giant');
               }
             }
           }
@@ -2143,13 +2162,14 @@
       }
 
       // Shatter a defeated guy into a puddle of broken pieces + their little eyeball on the floor!
-      function spawnShatterPuddle(wx, wy, team, impulseX = 0, impulseY = 0) {
+      function spawnShatterPuddle(wx, wy, team, impulseX = 0, impulseY = 0, isGiant = false) {
         const tc = TEAM_COLORS[team];
         const colMain = `rgb(${tc.hi[0]}, ${tc.hi[1]}, ${tc.hi[2]})`;
         const colDark = `rgb(${tc.outHi[0]}, ${tc.outHi[1]}, ${tc.outHi[2]})`;
+        const pScale = isGiant ? 3.8 : 1.0;
 
         // In mega-battles with many bouncing shards already in flight, stamp directly onto floorCanvas (0ms!)
-        if (debris.length > 160) {
+        if (!isGiant && debris.length > 160) {
           for (let i = 0; i < 6; i++) {
             const ang = Math.random() * Math.PI * 2;
             const r = 4 + Math.random() * 14;
@@ -2163,16 +2183,16 @@
               verts: [[-sz, -sz * 0.6], [sz, -sz * 0.4], [sz * 0.6, sz * 0.7], [-sz * 0.8, sz * 0.5]],
             });
           }
-          stampDebrisToFloor({ kind: 'eye', x: wx + (Math.random() - 0.5) * 14, y: wy + (Math.random() - 0.5) * 8, rot: Math.random() * 6 });
+          stampDebrisToFloor({ kind: 'eye', x: wx + (Math.random() - 0.5) * 14, y: wy + (Math.random() - 0.5) * 8, rot: Math.random() * 6, eyeR: 3.6 });
           return;
         }
 
-        // 11 irregular broken body shards
-        for (let i = 0; i < 11; i++) {
+        // Irregular broken body shards (massive chunks for Giants!)
+        const shardCount = isGiant ? 18 : 11;
+        for (let i = 0; i < shardCount; i++) {
           const ang = Math.random() * Math.PI * 2;
-          const spd = 25 + Math.random() * 95;
-          const size = 2.8 + Math.random() * 4.4;
-          // Build a jagged 4-5 vertex shard polygon
+          const spd = (25 + Math.random() * 95) * (isGiant ? 1.85 : 1.0);
+          const size = (2.8 + Math.random() * 4.4) * pScale;
           const verts = [];
           const vn = 4 + (i % 2);
           for (let v = 0; v < vn; v++) {
@@ -2182,12 +2202,12 @@
           }
           debris.push({
             kind: 'shard',
-            x: wx + (Math.random() - 0.5) * 10,
-            y: wy + (Math.random() - 0.5) * 6,
-            z: 6 + Math.random() * 24,
+            x: wx + (Math.random() - 0.5) * 14 * pScale,
+            y: wy + (Math.random() - 0.5) * 8 * pScale,
+            z: (6 + Math.random() * 24) * (isGiant ? 2.5 : 1.0),
             vx: Math.cos(ang) * spd + impulseX * 0.25,
             vy: Math.sin(ang) * spd * 0.65 + impulseY * 0.2,
-            vz: 70 + Math.random() * 115,
+            vz: (70 + Math.random() * 115) * (isGiant ? 1.6 : 1.0),
             rot: Math.random() * Math.PI * 2,
             vrot: (Math.random() - 0.5) * 14,
             col: i % 3 === 0 ? colDark : colMain,
@@ -2196,17 +2216,18 @@
           });
         }
 
-        // Their little white eyeball piece rolls into the puddle too!
+        // Their white eyeball piece rolls into the puddle too (giant eyeball for Giants!)
         const eAng = Math.random() * Math.PI * 2;
-        const eSpd = 30 + Math.random() * 65;
+        const eSpd = (30 + Math.random() * 65) * (isGiant ? 1.6 : 1.0);
         debris.push({
           kind: 'eye',
-          x: wx + (Math.random() - 0.5) * 6,
+          eyeR: isGiant ? 15.0 : 3.6,
+          x: wx + (Math.random() - 0.5) * 8 * pScale,
           y: wy,
-          z: 26 + Math.random() * 8,
+          z: (26 + Math.random() * 8) * (isGiant ? 2.6 : 1.0),
           vx: Math.cos(eAng) * eSpd + impulseX * 0.2,
           vy: Math.sin(eAng) * eSpd * 0.6 + impulseY * 0.15,
-          vz: 90 + Math.random() * 70,
+          vz: (90 + Math.random() * 70) * (isGiant ? 1.5 : 1.0),
           rot: Math.random() * Math.PI * 2,
           vrot: (Math.random() - 0.5) * 12,
           settled: false,
@@ -2902,7 +2923,7 @@
                       } else {
                         deadSet.add(nearest);
                         spawnPuffs(nearest.x, nearest.y - 14, nearest.unitType === 'giant' ? 14 : 7, nearest.team);
-                        spawnShatterPuddle(nearest.x, nearest.y, nearest.team, ux * 150, uy * 110);
+                        spawnShatterPuddle(nearest.x, nearest.y, nearest.team, ux * 150, uy * 110, nearest.unitType === 'giant');
                       }
                     }
                   }
@@ -3012,7 +3033,7 @@
                 } else {
                   deadSet.add(target);
                   spawnPuffs(target.x, target.y - 14, isG ? 14 : 7, target.team);
-                  spawnShatterPuddle(target.x, target.y, target.team, ux * 150, uy * 110);
+                  spawnShatterPuddle(target.x, target.y, target.team, ux * 150, uy * 110, isG);
                 }
                 hit = true;
                 return true;
@@ -3077,7 +3098,7 @@
                     } else {
                       deadSet.add(target);
                       spawnPuffs(target.x, target.y - 14, isG ? 14 : 8, target.team);
-                      spawnShatterPuddle(target.x, target.y, target.team, ux * 280, uy * 200);
+                      spawnShatterPuddle(target.x, target.y, target.team, ux * 280, uy * 200, isG);
                     }
                   }
                   if (b.remDmg <= 0.5) {
@@ -3098,7 +3119,7 @@
                     } else {
                       deadSet.add(target);
                       spawnPuffs(target.x, target.y - 14, isG ? 14 : 7, target.team);
-                      spawnShatterPuddle(target.x, target.y, target.team, ux * 200, uy * 140);
+                      spawnShatterPuddle(target.x, target.y, target.team, ux * 200, uy * 140, isG);
                     }
                   }
                   removed = true;
@@ -3303,13 +3324,14 @@
           ctx.translate(d.x, d.y - d.z);
           ctx.rotate(d.rot);
           if (d.kind === 'eye') {
+            const er = d.eyeR || 3.6;
             ctx.fillStyle = '#ffffff';
             ctx.beginPath();
-            ctx.arc(0, 0, 3.6, 0, Math.PI * 2);
+            ctx.arc(0, 0, er, 0, Math.PI * 2);
             ctx.fill();
             ctx.fillStyle = '#111114';
             ctx.beginPath();
-            ctx.arc(1.1, 0.2, 1.7, 0, Math.PI * 2);
+            ctx.arc(er * 0.3, er * 0.06, er * 0.48, 0, Math.PI * 2);
             ctx.fill();
           } else {
             ctx.fillStyle = d.col;

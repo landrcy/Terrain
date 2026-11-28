@@ -850,8 +850,23 @@ async fn main() {
                             guys[i].hop_side *= -1.0;
                             let gx = guys[i].x; let gy = guys[i].y;
                             let gteam = guys[i].team;
-                            shockwaves.push(Shockwave { x: gx, y: gy, max_r: 130.0, t: 0.0, dur: 0.36, col: team_color(gteam) });
-                            screen_shake = (screen_shake + 5.5).min(10.0);
+                            shockwaves.push(Shockwave { x: gx, y: gy, max_r: 130.0, t: 0.0, dur: 0.42, col: team_color(gteam) });
+                            screen_shake = (screen_shake + 6.5).min(12.0);
+                            // Giant-sized billowing dust clouds on every stomp!
+                            for p_i in 0..20 {
+                                let ang = (p_i as f32 / 20.0) * std::f32::consts::TAU + rand::gen_range(-0.18, 0.18);
+                                let spd = rand::gen_range(65.0, 210.0);
+                                puffs.push(Puff {
+                                    x: gx + ang.cos() * rand::gen_range(16.0, 40.0),
+                                    y: gy + ang.sin() * rand::gen_range(10.0, 24.0),
+                                    vx: ang.cos() * spd,
+                                    vy: ang.sin() * spd * 0.55 - rand::gen_range(18.0, 44.0),
+                                    r: rand::gen_range(12.0, 25.0),
+                                    col: Color::from_rgba(156, 134, 102, 145),
+                                    t: 0.0,
+                                    dur: rand::gen_range(0.45, 0.78),
+                                });
+                            }
                             let cx0 = (gx / CELL_SIZE).floor() as i32;
                             let cy0 = (gy / CELL_SIZE).floor() as i32;
                             for dy_c in -4..=4 {
@@ -1265,7 +1280,23 @@ async fn main() {
             let rad = 18.0 + (1.0 - (1.0 - t).powi(3)) * (shockwaves[i].max_r - 18.0);
             let mut c = shockwaves[i].col;
             c.a = 0.68 * (1.0 - t);
-            draw_ellipse_lines(shockwaves[i].x, shockwaves[i].y, rad, rad * 0.62, 0.0, 4.5, c);
+            draw_ellipse_lines(shockwaves[i].x, shockwaves[i].y, rad, rad * 0.62, 0.0, 5.5, c);
+        }
+
+        // Giant-sized dust clouds & puffs!
+        let mut i = puffs.len();
+        while i > 0 {
+            i -= 1;
+            puffs[i].t += dt / puffs[i].dur;
+            if puffs[i].t >= 1.0 { puffs.swap_remove(i); continue; }
+            puffs[i].x += puffs[i].vx * dt;
+            puffs[i].y += puffs[i].vy * dt;
+            puffs[i].vx *= 0.90;
+            puffs[i].vy *= 0.90;
+            let mut c = puffs[i].col;
+            c.a *= 1.0 - puffs[i].t;
+            let r = puffs[i].r * (0.7 + puffs[i].t * 0.85);
+            draw_circle(puffs[i].x, puffs[i].y, r, c);
         }
 
         // Y-sort & draw guys
