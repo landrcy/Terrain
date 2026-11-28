@@ -116,6 +116,7 @@ struct Guy {
     retreat_check_t: f32,
     retreat_dx: f32,
     retreat_dy: f32,
+    slow_t: f32,
     target_idx: Option<usize>,
     retarget_t: f32,
     alive: bool,
@@ -341,6 +342,7 @@ fn make_guy(id: u32, wx: f32, wy: f32, force_team: Option<Team>, ut: UnitType) -
         retreat_check_t: rand::gen_range(0.35, 0.8),
         retreat_dx: 0.0,
         retreat_dy: 0.0,
+        slow_t: 0.0,
         target_idx: None,
         retarget_t: rand::gen_range(0.0, 0.16),
         alive: true,
@@ -920,6 +922,7 @@ async fn main() {
                 guys[i].lunge_t = (guys[i].lunge_t - dt * 5.5).max(0.0);
                 guys[i].attack_cd = (guys[i].attack_cd - dt).max(0.0);
                 guys[i].leap_cd = (guys[i].leap_cd - dt).max(0.0);
+                guys[i].slow_t = (guys[i].slow_t - dt).max(0.0);
 
                 // Knockback velocity
                 let vx = guys[i].vx;
@@ -1008,7 +1011,7 @@ async fn main() {
                     if dx.abs() > 2.0 { guys[i].facing = if dx >= 0.0 { 1.0 } else { -1.0 }; }
 
                     let ut = guys[i].ut;
-                    let hp_mult = 0.70 + 0.30 * (guys[i].hp / guys[i].max_hp).clamp(0.0, 1.0);
+                    let hp_mult = (0.70 + 0.30 * (guys[i].hp / guys[i].max_hp).clamp(0.0, 1.0)) * if guys[i].slow_t > 0.0 { 0.80 } else { 1.0 };
                     let giant_bonus = if t_ut == UnitType::Giant { 42.0 } else { 0.0 };
                     let is_ranged = matches!(ut, UnitType::Archer | UnitType::Gun | UnitType::Rpg | UnitType::Sniper | UnitType::Arsenal);
 
@@ -1238,17 +1241,17 @@ async fn main() {
                                                 y: sy,
                                                 ang,
                                                 spd: rand::gen_range(205.0, 295.0),
-                                                turn_rate: td * rand::gen_range(1.4, 4.0),
+                                                turn_rate: td * rand::gen_range(0.35, 0.95),
                                                 wobble_phase: rand::gen_range(0.0, std::f32::consts::TAU),
-                                                wobble_freq: rand::gen_range(9.0, 16.0),
-                                                wobble_amp: rand::gen_range(1.6, 4.0),
+                                                wobble_freq: rand::gen_range(7.0, 12.0),
+                                                wobble_amp: rand::gen_range(0.4, 1.0),
                                                 r: rand::gen_range(5.0, 9.0),
                                                 t: 0.0,
                                                 dur: rand::gen_range(0.34, 0.52),
                                                 trail: vec![vec2(sx, sy)],
                                                 sample_acc: 0.0,
                                                 team: Some(my_team),
-                                                dmg: rand::gen_range(14.0, 20.0),
+                                                dmg: rand::gen_range(7.0, 10.0),
                                                 hit_ids: Vec::new(),
                                             });
                                         }
@@ -1575,6 +1578,7 @@ async fn main() {
                                         swirl_smokes[i].hit_ids.push(guys[j].id);
                                         guys[j].hp -= swirl_smokes[i].dmg;
                                         guys[j].hit_flash = 1.0;
+                                        guys[j].slow_t = guys[j].slow_t.max(1.4);
                                         let kbm = if is_g { 0.05 } else { 0.45 };
                                         guys[j].vx += a.cos() * 70.0 * kbm;
                                         guys[j].vy += a.sin() * 55.0 * kbm;

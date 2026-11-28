@@ -2131,6 +2131,7 @@
           retreatCheckTimer: 0.35 + Math.random() * 0.45,
           retreatDx: 0,
           retreatDy: 0,
+          slowTimer: 0,
           muzzleFlash: 0,
           hitFlash: 0,
           targetEnemy: null,
@@ -2485,10 +2486,10 @@
             y: sy,
             ang,
             spd,
-            turnRate: turnDir * (1.4 + Math.random() * 2.6),
+            turnRate: turnDir * (0.35 + Math.random() * 0.60),
             wobblePhase: Math.random() * Math.PI * 2,
-            wobbleFreq: 9 + Math.random() * 7,
-            wobbleAmp: 1.6 + Math.random() * 2.4,
+            wobbleFreq: 7 + Math.random() * 5,
+            wobbleAmp: 0.4 + Math.random() * 0.6,
             r: 5.0 + Math.random() * 4.0,
             t: 0,
             dur: 0.34 + Math.random() * 0.18,
@@ -2496,7 +2497,7 @@
             maxTrail: 6,
             sampleAcc: 0,
             team: shooter.team,
-            dmg: 14 + Math.random() * 6,
+            dmg: 7 + Math.random() * 3,
             hitIds: new Set(),
           });
         }
@@ -3349,6 +3350,7 @@
           if (g.lungeT > 0) g.lungeT = Math.max(0, g.lungeT - dt * 5.5);
           if (g.attackCooldown > 0) g.attackCooldown -= dt;
           if (g.leapCooldown > 0) g.leapCooldown -= dt;
+          if (g.slowTimer > 0) g.slowTimer = Math.max(0, g.slowTimer - dt);
 
           // Apply knockback velocity decay
           if (Math.abs(g.vx) > 0.5 || Math.abs(g.vy) > 0.5) {
@@ -3459,7 +3461,7 @@
               if (isRanged && g.retreatTimer > 0) {
                 // Fleeing from nearby enemy crowd — CANNOT shoot while running!
                 const hpFrac = Math.max(0, Math.min(1, g.hp / g.maxHp));
-                const hpSpeedMult = 0.70 + 0.30 * hpFrac;
+                const hpSpeedMult = (0.70 + 0.30 * hpFrac) * (g.slowTimer > 0 ? 0.80 : 1.0);
                 g.x += g.retreatDx * g.speed * 1.08 * hpSpeedMult * dt;
                 g.y += g.retreatDy * g.speed * 1.08 * hpSpeedMult * dt;
                 if (Math.abs(g.retreatDx) > 0.08) g.facing = g.retreatDx >= 0 ? 1 : -1;
@@ -3527,7 +3529,7 @@
               } else if (isGiant) {
                 // Giant ALWAYS runs straight at enemies and stomps on every stride (shockwave AOE)!
                 const hpFrac = Math.max(0, Math.min(1, g.hp / g.maxHp));
-                const hpSpeedMult = 0.70 + 0.30 * hpFrac;
+                const hpSpeedMult = (0.70 + 0.30 * hpFrac) * (g.slowTimer > 0 ? 0.80 : 1.0);
                 if (bestDist > 42 + targetGiantBonus) {
                   let dirX = dx / bestDist;
                   let dirY = dy / bestDist;
@@ -3640,7 +3642,7 @@
               } else {
                 // Chase enemy: speed drops smoothly down to 70% as HP approaches 0!
                 const hpFrac = Math.max(0, Math.min(1, g.hp / g.maxHp));
-                const hpSpeedMult = 0.70 + 0.30 * hpFrac;
+                const hpSpeedMult = (0.70 + 0.30 * hpFrac) * (g.slowTimer > 0 ? 0.80 : 1.0);
                 let dirX = dx / bestDist;
                 let dirY = dy / bestDist;
                 const ff = flowFields[g.team];
@@ -3958,6 +3960,7 @@
                 s.hitIds.add(target.id);
                 target.hp -= s.dmg;
                 target.hitFlash = 1.0;
+                target.slowTimer = Math.max(target.slowTimer, 1.4);
                 const kbMult = isG ? 0.05 : 0.45;
                 target.vx += Math.cos(s.ang) * 70 * kbMult;
                 target.vy += Math.sin(s.ang) * 55 * kbMult;
