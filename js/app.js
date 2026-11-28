@@ -15,6 +15,25 @@
 
   const engine = new global.TerrainEngine();
   const sfx = new global.SoundFX();
+  const freecam = new global.WebGLFreecam(
+    document.getElementById('webgl-canvas'),
+    document.getElementById('freecam-hud')
+  );
+
+  function toggleFreecam() {
+    sfx.unlock();
+    if (freecam.active) {
+      freecam.exit();
+      sfx.tick();
+      requestRender();
+    } else {
+      brushCursor.classList.remove('visible');
+      engine.updateHoverPreview(null, null, 0);
+      if (freecam.enter(engine, state.camera, state.viewW, state.viewH)) {
+        sfx.whoosh();
+      }
+    }
+  }
 
   // Keys 1-8 ordered from flat ground Ice up to tallest Basalt
   const STYLE_KEYS_SHORTCUT = ['ice', 'mesa', 'moss', 'cookie', 'matte', 'stone', 'glacier', 'basalt'];
@@ -550,6 +569,14 @@
 
     const key = e.key.toLowerCase();
 
+    if (key === 'u') {
+      e.preventDefault();
+      toggleFreecam();
+      return;
+    }
+
+    if (freecam.active) return;
+
     if (e.code === 'Space' && !state.spaceHeld) {
       e.preventDefault();
       state.spaceHeld = true;
@@ -638,6 +665,10 @@
   document.getElementById('btn-redo').addEventListener('click', () => {
     sfx.unlock();
     if (engine.redo()) { sfx.tick(); requestRender(); }
+  });
+  document.getElementById('btn-freecam').addEventListener('click', toggleFreecam);
+  document.getElementById('btn-exit-freecam').addEventListener('click', () => {
+    if (freecam.active) toggleFreecam();
   });
   document.getElementById('btn-ground-mesa').addEventListener('click', () => {
     engine.toggleGroundMesa(true);
@@ -830,6 +861,7 @@
   window.addEventListener('resize', resizeCanvas);
   window.addEventListener('terrain-textures-updated', () => {
     engine.patternCache.clear();
+    freecam.invalidateTextures();
     requestRender();
   });
 

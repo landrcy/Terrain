@@ -328,7 +328,7 @@
     /** Vertical lift (px) for each rising 3D hill tier (0 = lower hill, 1 = mid ridge, 2 = high peak) */
     getHillTierStep(styleKey, tierIdx) {
       const hillAmt = this.params.hillAnomalies || 0;
-      if (hillAmt <= 0.02 || styleKey === 'ice' || this.params.smoothHills) return 0;
+      if (hillAmt <= 0.02 || styleKey === 'ice' || styleKey === 'cookie' || this.params.smoothHills) return 0;
       const baseH = this.getLayerHeight(styleKey);
       if (baseH <= 0.5) return 0;
       const stepBase = Math.max(5.5, Math.min(18, baseH * 0.48)) * (0.65 + hillAmt * 0.7);
@@ -342,7 +342,7 @@
     _rebuildHillShadingChunk(layer, cx, cy, hillAmt) {
       const ck = chunkKey(cx, cy);
       const wArr = layer.workChunks.get(ck);
-      if (!wArr || hillAmt <= 0.02 || layer.styleKey === 'ice') {
+      if (!wArr || hillAmt <= 0.02 || layer.styleKey === 'ice' || layer.styleKey === 'cookie') {
         layer.hillShadingChunks.delete(ck);
         return;
       }
@@ -1618,8 +1618,9 @@
 
         // Determine which chunks need effChunk recomputed
         const hillAmt = this.params.hillAnomalies || 0;
-        const useSmoothHills = key !== 'ice' && hillAmt > 0.02 && this.params.smoothHills;
-        const useRaisedHills = key !== 'ice' && hillAmt > 0.02 && !this.params.smoothHills;
+        const noHills = key === 'ice' || key === 'cookie';
+        const useSmoothHills = !noHills && hillAmt > 0.02 && this.params.smoothHills;
+        const useRaisedHills = !noHills && hillAmt > 0.02 && !this.params.smoothHills;
         const thresh1 = 0.50 - hillAmt * 0.72;
         const thresh2 = thresh1 + 0.28;
         const thresh3 = thresh2 + 0.26;
@@ -2236,8 +2237,21 @@
               ctx.closePath();
 
               const midZ = (prevHeight + currHeight) * 0.5;
-              ctx.fillStyle = midZ < sc.fullH * 0.48 ? style.wallBottomColor : style.wallColor;
-              ctx.fill();
+              if (sc.styleKey === 'cookie' && this.params.useTextures) {
+                let edgePat = this.patternCache.get('cookie_edge');
+                if (!edgePat && global.TerrainVoronoi.getCookieEdgeTile) {
+                  edgePat = ctx.createPattern(global.TerrainVoronoi.getCookieEdgeTile(), 'repeat');
+                  if (edgePat) this.patternCache.set('cookie_edge', edgePat);
+                }
+                ctx.fillStyle = edgePat || style.wallColor;
+                ctx.fill();
+                // Warm toasted shadow tint on the vertical cookie side so it reads as a 3D baked crust wall
+                ctx.fillStyle = midZ < sc.fullH * 0.48 ? 'rgba(92, 46, 12, 0.34)' : 'rgba(116, 60, 18, 0.22)';
+                ctx.fill();
+              } else {
+                ctx.fillStyle = midZ < sc.fullH * 0.48 ? style.wallBottomColor : style.wallColor;
+                ctx.fill();
+              }
 
               if (style.wallLipColor && sc.styleKey === currKey && dz >= 3) {
                 const lipH = Math.min(3.8, dz * 0.65);
@@ -2392,7 +2406,7 @@
           ctx.restore();
 
           // 3d. Draw Real 3D Rising Hill Tiers (actually lifting higher vertically!)
-          if (currKey !== 'ice' && (this.params.hillAnomalies || 0) > 0.02 && !this.params.smoothHills) {
+          if (currKey !== 'ice' && currKey !== 'cookie' && (this.params.hillAnomalies || 0) > 0.02 && !this.params.smoothHills) {
             let baseH = currHeight;
             let parentPath = currLayer.topPath;
             for (let t = 0; t < currLayer.hillTiers.length; t++) {
