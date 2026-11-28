@@ -24,6 +24,7 @@
   const CELL = TILE_WORLD / GRID; // 8px
   const PAD_SIDE = 8;             // 64px margin (supports seamless r=4 morphological opening!)
   const MAX_CACHED_CHUNKS = 360;
+  const MAX_ARCHIVED_PICS = 1600; // Saved compressed WebP chunk pics for instant reload!
   const EDIT_RES = 24;            // 24x24 delta grid per chunk (16px spacing -> fast, seamless painting!)
   const EDIT_CELL = TILE_WORLD / EDIT_RES; // 16px
 
@@ -95,7 +96,10 @@
     lastMouse: { x: 0, y: 0 },
     keys: new Set(),
     chunkCache: new Map(),
+    archivedChunks: new Map(),   // Compressed Blob archive of previously visited chunk pics
+    restoringKeys: new Set(),
     editChunks: new Map(),
+    freecam: null,
     frameCount: 0,
     tiles: {},
   };
@@ -195,7 +199,7 @@
       }
     }
 
-    // Invalidate touched chunks + 1-chunk margin for padding/cliff overhang
+    // Invalidate touched chunks + 1-chunk margin in BOTH hot cache and saved picture archive
     const pad = R + 96;
     const cx0 = Math.floor((worldX - pad) / TILE_WORLD);
     const cx1 = Math.floor((worldX + pad) / TILE_WORLD);
@@ -204,8 +208,13 @@
     for (let cy = cy0; cy <= cy1; cy++) {
       for (let cx = cx0; cx <= cx1; cx++) {
         state.chunkCache.delete(`${cx},${cy}`);
+        state.archivedChunks.delete(getArchiveKey(cx, cy));
       }
     }
+  }
+
+  function getArchiveKey(cx, cy) {
+    return `${state.seed}|${Math.round(state.heightScale * 100)}|${state.viewAngle}|${state.outlineWidth.toFixed(1)}|${cx},${cy}`;
   }
 
   function getViewMetrics() {
@@ -1442,10 +1451,43 @@
     const toDrop = arr.length - MAX_CACHED_CHUNKS;
     let dropped = 0;
     for (let i = 0; i < arr.length && dropped < toDrop; i++) {
-      if (arr[i][1].lastUsed >= state.frameCount - 2) break;
-      state.chunkCache.delete(arr[i][0]);
+      const [key, entry] = arr[i];
+      if (entry.lastUsed >= state.frameCount - 2) break;
+      state.chunkCache.delete(key);
+      // Save evicted chunk picture as compressed WebP Blob so revisiting reloads instantly!
+      if (entry.canvas && typeof entry.canvas.toBlob === 'function' && entry.archiveKey && !state.archivedChunks.has(entry.archiveKey)) {
+        const aKey = entry.archiveKey;
+        entry.canvas.toBlob((blob) => {
+          if (!blob) return;
+          if (state.archivedChunks.size >= MAX_ARCHIVED_PICS) {
+            const oldestKey = state.archivedChunks.keys().next().value;
+            if (oldestKey !== undefined) state.archivedChunks.delete(oldestKey);
+          }
+          state.archivedChunks.set(aKey, blob);
+        }, 'image/webp', 0.90);
+      } else if (entry.bitmap && typeof entry.bitmap.close === 'function') {
+        entry.bitmap.close();
+      }
       dropped++;
     }
+  }
+
+  function restoreArchivedChunk(cx, cy, key, aKey) {
+    const blob = state.archivedChunks.get(aKey);
+    if (!blob || state.restoringKeys.has(key)) return false;
+    state.restoringKeys.add(key);
+    createImageBitmap(blob).then((bitmap) => {
+      state.restoringKeys.delete(key);
+      if (getArchiveKey(cx, cy) !== aKey) {
+        bitmap.close();
+        return;
+      }
+      state.chunkCache.set(key, { canvas: bitmap, bitmap, archiveKey: aKey, lastUsed: state.frameCount });
+    }).catch(() => {
+      state.restoringKeys.delete(key);
+      state.archivedChunks.delete(aKey);
+    });
+    return true;
   }
 
   let lastNow = performance.now();
@@ -1454,6 +1496,11 @@
   const elPerf = document.getElementById('hud-perf');
 
   function loop(now) {
+    if (state.freecam && state.freecam.active) {
+      lastNow = now;
+      requestAnimationFrame(loop);
+      return;
+    }
     const frameStart = performance.now();
     const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
     lastNow = now;
@@ -1495,13 +1542,23 @@
       }
     }
 
-    // Fast 6.8ms per-frame baking budget (loads 3-4 chunks/frame while keeping 120-165 FPS!)
+    // Fast 6.8ms per-frame baking budget (plus instant off-thread reload of saved chunk pics!)
     if (missing.length > 0) {
       missing.sort((a, b) => a.d2 - b.d2);
       const budgetMs = state.frameCount <= 4 ? 32 : 6.8;
       for (let i = 0; i < missing.length; i++) {
         const m = missing[i];
-        state.chunkCache.set(m.key, { canvas: bakeChunk(m.cx, m.cy), lastUsed: state.frameCount });
+        const aKey = getArchiveKey(m.cx, m.cy);
+        // If we already saved this chunk's picture earlier, reload it off-thread (0ms main-thread bake!)
+        if (state.archivedChunks.has(aKey)) {
+          restoreArchivedChunk(m.cx, m.cy, m.key, aKey);
+          continue;
+        }
+        state.chunkCache.set(m.key, {
+          canvas: bakeChunk(m.cx, m.cy),
+          archiveKey: aKey,
+          lastUsed: state.frameCount,
+        });
         if (performance.now() - frameStart >= budgetMs) break;
       }
       evictOldChunks();
@@ -1585,7 +1642,12 @@
       fpsDisplay = Math.round(fpsFrames / fpsAccum);
       fpsAccum = 0;
       fpsFrames = 0;
-      if (elPerf) elPerf.textContent = `${fpsDisplay} FPS · ${state.chunkCache.size} chunks`;
+      if (elPerf) {
+        const saved = state.archivedChunks.size;
+        elPerf.textContent = saved > 0
+          ? `${fpsDisplay} FPS · ${state.chunkCache.size} chunks · ${saved} saved`
+          : `${fpsDisplay} FPS · ${state.chunkCache.size} chunks`;
+      }
     }
     if (elCoords) {
       const wx = Math.round((state.viewW * 0.5 - state.cam.x) / zx);
@@ -1666,6 +1728,7 @@
     btnClearPaint.addEventListener('click', () => {
       state.editChunks.clear();
       state.chunkCache.clear();
+      state.archivedChunks.clear();
       state.frameCount = 0;
     });
   }
@@ -1739,9 +1802,99 @@
     stone: global.TerrainVoronoi.getCellCenterLookup('stone'),
     basalt: global.TerrainVoronoi.getCellCenterLookup('basalt'),
   };
+  // 3D Freecam sampler (matches 2D stepped tiers, heat, moisture, altitude cooling, and painted edits!)
+  function sample3DForFreecam(wx, wy, hScale) {
+    const baseHeat = sampleHeat(wx, wy);
+    const moist = sampleMoisture(wx, wy);
+    const v = sampleDirtHeight(wx, wy, baseHeat);
+    const effHeat = getEffectiveHeat(baseHeat, v);
+    const waterLvl = getWaterLevel(baseHeat, moist);
+
+    // Accumulate stepped tier height smoothly so 3D matches 2D terraced mountains!
+    let elevY = 0;
+    let topTier = null;
+    for (let t = 0; t < TIERS.length; t++) {
+      const tier = TIERS[t];
+      if (tier.level === 6 && effHeat > -3.0) continue;
+      if (tier.level < 0 && v < waterLvl) continue;
+      const d = (v - tier.thresh) / 0.032;
+      if (d > 0) {
+        const blend = d >= 1 ? 1 : d * d * (3 - 2 * d);
+        elevY += tier.h * hScale * 1.15 * blend;
+        if (d > 0.35) topTier = tier;
+      }
+    }
+
+    if (v < waterLvl) {
+      // Submerged seabed below WATER_Y (3.5)
+      const depth = Math.min(1, (waterLvl - v) / 0.25);
+      return { y: 3.0 - depth * 18, r: 0.42, g: 0.46, b: 0.38 };
+    }
+
+    // Color matching 2D biomes
+    let r, g, b;
+    if (!topTier || topTier.tex === 'ground') {
+      const tGrass = smoothstep(-1.75, -1.25, baseHeat);
+      const tMesa = smoothstep(1.25, 1.75, baseHeat);
+      const tDesert = smoothstep(2.25, 2.75, baseHeat);
+      const tCold = smoothstep(-2.4, -3.6, baseHeat);
+      const md = (moist - 0.5) * 2.0;
+      r = (52 - tCold * 8 - md * 6) / 255;
+      g = (90 - tCold * 4 + md * 10) / 255;
+      b = (46 + tCold * 12 + md * 4) / 255;
+      r += ((112 - md * 26) / 255 - r) * tGrass;
+      g += ((166 + md * 14) / 255 - g) * tGrass;
+      b += ((68 - md * 8) / 255 - b) * tGrass;
+      r += (198 / 255 - r) * tMesa;
+      g += (104 / 255 - g) * tMesa;
+      b += (64 / 255 - b) * tMesa;
+      r += (234 / 255 - r) * tDesert;
+      g += (174 / 255 - g) * tDesert;
+      b += (118 / 255 - b) * tDesert;
+    } else if (topTier.level === 2) {
+      r = 0.50; g = 0.49; b = 0.48;
+    } else if (topTier.level === 3) {
+      r = 0.34; g = 0.35; b = 0.37;
+    } else if (topTier.level === 4) {
+      r = 0.21; g = 0.22; b = 0.26;
+    } else if (topTier.level === 5) {
+      r = 0.14; g = 0.15; b = 0.19;
+    } else {
+      r = 0.94; g = 0.97; b = 1.0;
+    }
+
+    return { y: elevY + 5.0, r, g, b };
+  }
+
   initNoise(state.seed);
   resize();
   state.cam.x = state.viewW * 0.5;
   state.cam.y = state.viewH * 0.5;
+
+  if (global.DirtFreecam) {
+    state.freecam = new global.DirtFreecam({
+      sample3D: sample3DForFreecam,
+      getHeightScale: () => state.heightScale,
+      getCenterWorld: () => {
+        const { ySquash } = getViewMetrics();
+        const zx = state.cam.zoom;
+        const zy = state.cam.zoom * ySquash;
+        return {
+          wx: (state.viewW * 0.5 - state.cam.x) / zx,
+          wy: (state.viewH * 0.5 - state.cam.y) / zy,
+        };
+      },
+      setCenterWorld: (wx, wy) => {
+        const { ySquash } = getViewMetrics();
+        const zx = state.cam.zoom;
+        const zy = state.cam.zoom * ySquash;
+        state.cam.x = state.viewW * 0.5 - wx * zx;
+        state.cam.y = state.viewH * 0.5 - wy * zy;
+      },
+    });
+    const btnFreecam = document.getElementById('btn-freecam');
+    if (btnFreecam) btnFreecam.addEventListener('click', () => state.freecam.toggle());
+  }
+
   requestAnimationFrame(loop);
 })(window);
