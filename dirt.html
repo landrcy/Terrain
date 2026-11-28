@@ -88,6 +88,90 @@
       display: inline-block;
     }
     #dirt-canvas.painting { cursor: crosshair; }
+    .world-settings-panel {
+      position: fixed;
+      top: 62px;
+      right: 16px;
+      width: 280px;
+      max-height: calc(100vh - 150px);
+      overflow-y: auto;
+      z-index: 25;
+      background: rgba(252, 250, 246, 0.92);
+      backdrop-filter: blur(14px);
+      border: 1px solid rgba(0, 0, 0, 0.1);
+      border-radius: 16px;
+      padding: 14px 16px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+      display: none;
+      flex-direction: column;
+      gap: 10px;
+      font-size: 12px;
+      color: var(--text);
+    }
+    .world-settings-panel.open { display: flex; }
+    .ws-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-weight: 700;
+      font-size: 13px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+    }
+    .ws-section {
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      margin-top: 4px;
+    }
+    .ws-row {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .ws-row-top {
+      display: flex;
+      justify-content: space-between;
+      font-weight: 600;
+      font-size: 11.5px;
+    }
+    .ws-row-top .val {
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .ws-row input[type="range"] {
+      width: 100%;
+      accent-color: #8d6642;
+      margin: 0;
+    }
+    .ws-seed-row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+    .ws-seed-row input[type="number"] {
+      flex: 1;
+      padding: 4px 8px;
+      border: 1px solid rgba(0, 0, 0, 0.16);
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      background: #fff;
+      color: var(--text);
+    }
+    .ws-btn {
+      padding: 5px 10px;
+      border: 1px solid rgba(0, 0, 0, 0.14);
+      border-radius: 8px;
+      background: #fff;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      color: var(--text);
+    }
+    .ws-btn:hover { background: #f2efe9; }
     .mini-slider {
       display: flex;
       align-items: center;
@@ -165,6 +249,9 @@
         <button class="pill-action-btn" id="btn-freecam" title="Toggle 3D WebGL Freecam (U)">
           <span>3D (U)</span>
         </button>
+        <button class="pill-action-btn" id="btn-world-settings" title="Customize world generation & biome settings">
+          <span>⚙ Settings</span>
+        </button>
         <button class="pill-action-btn" id="btn-new-seed" title="Generate new infinite world seed (R)">
           <span>New Seed (R)</span>
         </button>
@@ -186,6 +273,75 @@
       <span class="leg-item"><span class="leg-dot" style="background:#383b44;"></span>4 Basalt</span>
       <span class="leg-item"><span class="leg-dot" style="background:#1e2028;"></span>5 Spiky Basalt</span>
       <span class="leg-item"><span class="leg-dot" style="background:#f2f8fd;"></span>6 Snow (-3..-5)</span>
+    </div>
+
+    <div class="world-settings-panel" id="world-settings-panel" aria-label="World Generation Settings">
+      <div class="ws-header">
+        <span>World Settings</span>
+        <button class="ws-btn" id="btn-ws-reset">↺ Reset</button>
+      </div>
+
+      <div class="ws-row">
+        <div class="ws-row-top"><span>World Seed</span></div>
+        <div class="ws-seed-row">
+          <input type="number" id="ws-seed" value="0" />
+          <button class="ws-btn" id="btn-ws-seed">Apply</button>
+        </div>
+      </div>
+
+      <div class="ws-section">Climate &amp; Biomes</div>
+      <label class="ws-row">
+        <div class="ws-row-top"><span>Heat Offset</span><span class="val" id="val-ws-heat">0.0</span></div>
+        <input type="range" id="ws-heat" min="-5" max="5" step="0.2" value="0" />
+      </label>
+      <label class="ws-row">
+        <div class="ws-row-top"><span>Moisture Offset</span><span class="val" id="val-ws-moist">0%</span></div>
+        <input type="range" id="ws-moist" min="-50" max="50" step="5" value="0" />
+      </label>
+      <label class="ws-row">
+        <div class="ws-row-top"><span>Biome Size</span><span class="val" id="val-ws-biome-size">100%</span></div>
+        <input type="range" id="ws-biome-size" min="50" max="250" step="10" value="100" />
+      </label>
+      <label class="ws-row">
+        <div class="ws-row-top"><span>Mesa Size</span><span class="val" id="val-ws-mesa-size">100%</span></div>
+        <input type="range" id="ws-mesa-size" min="0" max="150" step="10" value="100" />
+      </label>
+      <label class="ws-row">
+        <div class="ws-row-top"><span>Altitude Cooling</span><span class="val" id="val-ws-alt-cool">100%</span></div>
+        <input type="range" id="ws-alt-cool" min="0" max="200" step="10" value="100" />
+      </label>
+
+      <div class="ws-section">Terrain &amp; Water</div>
+      <label class="ws-row">
+        <div class="ws-row-top"><span>Mountain Height</span><span class="val" id="val-ws-mtn">100%</span></div>
+        <input type="range" id="ws-mtn" min="20" max="220" step="10" value="100" />
+      </label>
+      <label class="ws-row">
+        <div class="ws-row-top"><span>Canyon Depth</span><span class="val" id="val-ws-canyon-depth">100%</span></div>
+        <input type="range" id="ws-canyon-depth" min="0" max="180" step="10" value="100" />
+      </label>
+      <label class="ws-row">
+        <div class="ws-row-top"><span>Canyon Width</span><span class="val" id="val-ws-canyon-width">100%</span></div>
+        <input type="range" id="ws-canyon-width" min="30" max="200" step="10" value="100" />
+      </label>
+      <label class="ws-row">
+        <div class="ws-row-top"><span>River Width</span><span class="val" id="val-ws-river">100%</span></div>
+        <input type="range" id="ws-river" min="0" max="220" step="10" value="100" />
+      </label>
+      <label class="ws-row">
+        <div class="ws-row-top"><span>Ocean Level</span><span class="val" id="val-ws-ocean">0.00</span></div>
+        <input type="range" id="ws-ocean" min="-30" max="35" step="2" value="0" />
+      </label>
+      <label class="ws-row">
+        <div class="ws-row-top"><span>Min Biome Size</span><span class="val" id="val-ws-min-biome">4</span></div>
+        <input type="range" id="ws-min-biome" min="0" max="4" step="1" value="4" />
+      </label>
+
+      <div class="ws-section">Painting</div>
+      <label class="ws-row">
+        <div class="ws-row-top"><span>Brush Strength</span><span class="val" id="val-ws-brush-str">100%</span></div>
+        <input type="range" id="ws-brush-str" min="25" max="300" step="25" value="100" />
+      </label>
     </div>
 
     <div class="dirt-bottom-bar">

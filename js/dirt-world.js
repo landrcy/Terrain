@@ -95,6 +95,20 @@
     heightScale: 1.0,
     viewAngle: 60,
     outlineWidth: 1.7,
+    cfg: {
+      heatOffset: 0.0,
+      moistOffset: 0.0,
+      biomeSize: 1.0,       // 0.5 .. 2.5 (higher = bigger biomes!)
+      mesaSize: 1.0,        // 0.0 .. 1.5
+      altCooling: 1.0,      // 0.0 .. 2.0
+      mountainScale: 1.0,   // 0.2 .. 2.2
+      canyonDepth: 1.0,     // 0.0 .. 1.8
+      canyonWidth: 1.0,     // 0.3 .. 2.0
+      riverWidth: 1.0,      // 0.0 .. 2.2
+      oceanLevel: 0.0,      // -0.30 .. +0.35
+      minBiomeRadius: 4,    // 0 .. 4
+      brushStrength: 1.0,   // 0.25 .. 3.0
+    },
     dragging: false,
     painting: false,
     tool: 'pan',        // 'pan' | 'heat_up' | 'heat_down' | 'moist_up' | 'moist_down' | 'raise' | 'lower'
@@ -126,7 +140,12 @@
     state.riverNoise = new global.TerrainNoise.Noise2D(seed + 49157);
     state.canyonNoise = new global.TerrainNoise.Noise2D(seed + 61231);
     state.chunkCache.clear();
+    state.archivedChunks.clear();
+    state.pendingSwaps.clear();
+    state.pendingDabs.length = 0;
     state.editChunks.clear();
+    const seedEl = document.getElementById('ws-seed');
+    if (seedEl) seedEl.value = seed;
   }
 
   // ---------------------------------------------------------------------------
@@ -179,13 +198,15 @@
     const prop = (tool === 'heat_up' || tool === 'heat_down') ? 'heat'
       : (tool === 'moist_up' || tool === 'moist_down') ? 'moist'
       : 'h';
-    const deltaAmt =
+    const str = state.cfg.brushStrength;
+    const deltaAmt = (
       tool === 'heat_up' ? 0.55 * dtScale :
       tool === 'heat_down' ? -0.55 * dtScale :
       tool === 'moist_up' ? 0.14 * dtScale :
       tool === 'moist_down' ? -0.14 * dtScale :
       tool === 'raise' ? 0.085 * dtScale :
-      -0.085 * dtScale;
+      -0.085 * dtScale
+    ) * str;
     const minClamp = prop === 'heat' ? -10 : prop === 'moist' ? -1.2 : -1.8;
     const maxClamp = prop === 'heat' ? 10 : prop === 'moist' ? 1.2 : 1.8;
 
@@ -263,7 +284,7 @@
    * Widens into coastal estuaries & deltas as rivers lead into the Ocean!
    */
   function sampleRiver(wx, wy, baseH) {
-    if (baseH > 0.50) return { depth: 0, bank: 0 };
+    if (baseH > 0.50 || state.cfg.riverWidth <= 0.01) return { depth: 0, bank: 0 };
     const r = state.riverNoise;
     const w = state.warpNoise;
     const oceanVal = sampleOceanField(wx, wy);
@@ -279,8 +300,9 @@
     const dist2 = Math.abs(r.sample(rx * 0.00078 + 37.5, ry * 0.00078 - 61.2));
 
     const elevFade = baseH > 0.25 ? Math.max(0, 1 - (baseH - 0.25) / 0.25) : 1.0;
-    const chanW1 = (0.034 + Math.max(0, 0.22 - baseH) * 0.026 + coastBoost * 0.028) * elevFade;
-    const chanW2 = (0.020 + coastBoost * 0.024) * elevFade * smoothstep(-0.08, 0.35, coastBoost + 0.12);
+    const rwMult = state.cfg.riverWidth;
+    const chanW1 = (0.034 + Math.max(0, 0.22 - baseH) * 0.026 + coastBoost * 0.028) * elevFade * rwMult;
+    const chanW2 = (0.020 + coastBoost * 0.024) * elevFade * smoothstep(-0.08, 0.35, coastBoost + 0.12) * rwMult;
 
     const d1 = (chanW1 > 0.004 && dist1 < chanW1) ? 1.0 - (dist1 / chanW1) : 0;
     const b1 = (chanW1 > 0.004 && dist1 < chanW1 * 4.2) ? Math.max(0, 1.0 - dist1 / (chanW1 * 4.2)) : 0;
@@ -318,7 +340,8 @@
 
     // Variable canyon width: alternates between bold gorges and HUGE wide Grand Canyon chasms!
     const widthVar = smoothstep(-0.30, 0.45, c.sample(wx * 0.00028 + 14.2, wy * 0.00028 - 27.8));
-    const mainWidth = 0.22 + widthVar * 0.28; // Wide sweeping chasms!
+    const cwMult = state.cfg.canyonWidth;
+    const mainWidth = (0.22 + widthVar * 0.28) * cwMult;
 
     // Long, continuous main canyon chasm (lower freq = ~2x longer sweeping corridors!)
     const dMain = Math.abs(c.sample(cx * 0.00042, cy * 0.00042));
@@ -327,7 +350,7 @@
     // Branching jagged side ravines & deep inlets cutting into the canyon walls
     const dBranch = Math.abs(c.sample(cx * 0.00115 + 48.2, cy * 0.00115 - 29.5));
     const branchMask = smoothstep(mainWidth + 0.20, 0.02, dMain);
-    const sideInlet = smoothstep(0.16 + widthVar * 0.08, 0.0, dBranch) * branchMask * 0.88;
+    const sideInlet = smoothstep((0.16 + widthVar * 0.08) * cwMult, 0.0, dBranch) * branchMask * 0.88;
 
     return Math.max(mainGorge, sideInlet) * mask;
   }
@@ -349,9 +372,10 @@
     const n2 = g.sample(px * 0.0028 + 43.7, py * 0.0028 - 29.1) * 0.28;
     const n3 = g.sample(px * 0.0066 - 17.3, py * 0.0066 + 51.9) * 0.10;
     // Bigger, grander mountain ridges pushing dense cores up through Basalt -> Spiky Basalt -> Snow!
-    const ridge = (1.0 - Math.abs(g.sample(px * 0.0015 + 88.2, py * 0.0015 - 64.5))) * 0.72 * mountainMask;
+    const mtnScale = state.cfg.mountainScale;
+    const ridge = (1.0 - Math.abs(g.sample(px * 0.0015 + 88.2, py * 0.0015 - 64.5))) * 0.72 * mountainMask * mtnScale;
 
-    let h = continent * 0.44 + n1 + n2 + n3 + ridge;
+    let h = continent * 0.44 + (n1 + n2 + n3) * (0.55 + 0.45 * mtnScale) + ridge;
 
     // Distinct Desert (+3..+5) terrain shape: sweeping elongated wind-carved sand dunes & wide flat basins
     const tDesert = smoothstep(2.2, 3.1, heat);
@@ -375,14 +399,14 @@
       h = h + (terraced - h) * (tMesa * 0.78);
 
       // Deep layered canyons & branching ravines ONLY inside large Mesa regions!
-      const canyon = sampleMesaCanyon(wx, wy, heat);
+      const canyon = state.cfg.canyonDepth > 0.01 ? sampleMesaCanyon(wx, wy, heat) : 0;
       if (canyon > 0.005) {
         // Plunge VERY deep through 8-12 crisp stepped canyon strata layers down to the canyon river!
         const cSteps = canyon * 6.5;
         const cFl = Math.floor(cSteps);
         const cFr = cSteps - cFl;
         const steppedCanyon = (cFl + smoothstep(0.14, 0.86, cFr)) / 6.5;
-        h -= steppedCanyon * 1.68;
+        h -= steppedCanyon * 1.68 * state.cfg.canyonDepth;
       }
     }
 
@@ -438,41 +462,44 @@
   const SUN_X = -0.72;
   const SUN_Y = -0.69;
 
-  /** Continuous climate heat map in [-5, +5] with broad organic zones + wide Mesa provinces */
+  /** Continuous climate heat map in [-5, +5] with broad organic zones + customizable Biome/Mesa size */
   function sampleHeat(wx, wy) {
     const h = state.heatNoise;
     const w = state.warpNoise;
-    const wxp = wx + w.sample(wx * 0.00045 + 61.3, wy * 0.00045 - 27.4) * 340;
-    const wyp = wy + w.sample(wx * 0.00045 - 19.8, wy * 0.00045 + 83.2) * 340;
-    const broad = h.sample(wxp * 0.00020, wyp * 0.00020);
-    const detail = h.sample(wxp * 0.00062 + 11.7, wyp * 0.00062 - 44.1) * 0.20;
-    let raw = (broad + detail) * 6.8;
+    const bInv = 1 / Math.max(0.3, state.cfg.biomeSize);
+    const wxp = wx + w.sample(wx * 0.00045 * bInv + 61.3, wy * 0.00045 * bInv - 27.4) * 340 * state.cfg.biomeSize;
+    const wyp = wy + w.sample(wx * 0.00045 * bInv - 19.8, wy * 0.00045 * bInv + 83.2) * 340 * state.cfg.biomeSize;
+    const broad = h.sample(wxp * 0.00020 * bInv, wyp * 0.00020 * bInv);
+    const detail = h.sample(wxp * 0.00062 * bInv + 11.7, wyp * 0.00062 * bInv - 44.1) * 0.20;
+    let raw = (broad + detail) * 6.8 + state.cfg.heatOffset;
     // Widen the Mesa (+2) climate band into huge sprawling red-rock provinces!
+    const mesaPullAmt = 0.62 * state.cfg.mesaSize;
     const distFromMesa = raw - 2.0;
-    if (Math.abs(distFromMesa) < 1.35) {
+    if (mesaPullAmt > 0.01 && Math.abs(distFromMesa) < 1.35) {
       const pull = 1.0 - Math.abs(distFromMesa) / 1.35;
-      raw -= distFromMesa * pull * pull * 0.62;
+      raw -= distFromMesa * pull * pull * Math.min(0.92, mesaPullAmt);
     }
     if (state.editChunks.size > 0) raw += sampleEditDelta(wx, wy, 'heat');
     return Math.max(-5, Math.min(5, raw));
   }
 
-  /** Continuous moisture / rainfall map in [0, 1] + painted moisture */
+  /** Continuous moisture / rainfall map in [0, 1] + customizable moisture offset */
   function sampleMoisture(wx, wy) {
     const m = state.moistureNoise;
     const w = state.warpNoise;
-    const wxp = wx + w.sample(wx * 0.0005 - 37.2, wy * 0.0005 + 52.8) * 280;
-    const wyp = wy + w.sample(wx * 0.0005 + 74.1, wy * 0.0005 - 18.6) * 280;
-    const broad = m.sample(wxp * 0.00027, wyp * 0.00027);
-    const detail = m.sample(wxp * 0.0008 + 23.4, wyp * 0.0008 + 19.2) * 0.24;
-    let raw = 0.5 + (broad + detail) * 0.68;
+    const bInv = 1 / Math.max(0.3, state.cfg.biomeSize);
+    const wxp = wx + w.sample(wx * 0.0005 * bInv - 37.2, wy * 0.0005 * bInv + 52.8) * 280;
+    const wyp = wy + w.sample(wx * 0.0005 * bInv + 74.1, wy * 0.0005 * bInv - 18.6) * 280;
+    const broad = m.sample(wxp * 0.00027 * bInv, wyp * 0.00027 * bInv);
+    const detail = m.sample(wxp * 0.0008 * bInv + 23.4, wyp * 0.0008 * bInv + 19.2) * 0.24;
+    let raw = 0.5 + (broad + detail) * 0.68 + state.cfg.moistOffset;
     if (state.editChunks.size > 0) raw += sampleEditDelta(wx, wy, 'moist');
     return Math.max(0, Math.min(1, raw));
   }
 
   /** Altitude cooling: higher mountain elevations naturally drop in temperature */
   function getEffectiveHeat(baseHeat, elevVal) {
-    const altCool = Math.max(0, elevVal - 0.22) * 1.45;
+    const altCool = Math.max(0, elevVal - 0.22) * 1.45 * state.cfg.altCooling;
     return Math.max(-5, Math.min(5, baseHeat - altCool));
   }
 
@@ -480,7 +507,7 @@
   function getWaterLevel(heat, moist) {
     const tDesert = smoothstep(2.2, 3.1, heat);
     const tMesa = smoothstep(1.3, 1.85, heat) * (1.0 - tDesert);
-    return -0.50 + (moist - 0.5) * 0.16 - tDesert * 0.26 - tMesa * 0.82;
+    return -0.50 + state.cfg.oceanLevel + (moist - 0.5) * 0.16 - tDesert * 0.26 - tMesa * 0.82;
   }
 
   function getGroundBiomeName(heat, moist) {
@@ -1276,8 +1303,9 @@
       // Suppress tiny biomes & specks seamlessly across chunk borders:
       // - New biome transitions require a real footprint (64px min width on smooth biomes, 48px on rock/basalt)
       // - Sub-layers within the same biome suppress tiny 32px pebbles/dots
-      const openRadius = isBiomeStart ? (snap > 0 ? 3 : 4) : 2;
-      morphOpen(scratchTierH, gridW, gridH, openRadius);
+      const minR = state.cfg.minBiomeRadius;
+      const openRadius = minR <= 0 ? 0 : (isBiomeStart ? Math.min(minR, snap > 0 ? 3 : 4) : Math.min(minR, 2));
+      if (openRadius > 0) morphOpen(scratchTierH, gridW, gridH, openRadius);
 
       // Restore silky smooth curves on smooth biomes (especially Snow!) after discrete grid opening
       if (snap === 0) {
@@ -2213,6 +2241,76 @@
   if (btnCanyon) btnCanyon.addEventListener('click', () => jumpToPreset('canyon'));
   const btnOcean = document.getElementById('btn-preset-ocean');
   if (btnOcean) btnOcean.addEventListener('click', () => jumpToPreset('ocean'));
+
+  // World Settings Drawer & Live Customizer Sliders
+  const wsPanel = document.getElementById('world-settings-panel');
+  const btnWsToggle = document.getElementById('btn-world-settings');
+  if (btnWsToggle && wsPanel) {
+    btnWsToggle.addEventListener('click', () => {
+      const open = wsPanel.classList.toggle('open');
+      btnWsToggle.classList.toggle('active', open);
+    });
+  }
+
+  function rebuildWorldLive() {
+    state.chunkCache.clear();
+    state.archivedChunks.clear();
+    state.pendingSwaps.clear();
+    state.pendingDabs.length = 0;
+    state.frameCount = 0;
+  }
+
+  const wsSeedInput = document.getElementById('ws-seed');
+  const btnWsSeed = document.getElementById('btn-ws-seed');
+  if (btnWsSeed && wsSeedInput) {
+    btnWsSeed.addEventListener('click', () => {
+      const parsed = parseInt(wsSeedInput.value, 10);
+      if (!Number.isNaN(parsed)) {
+        initNoise(parsed);
+        state.frameCount = 0;
+      }
+    });
+  }
+
+  const bindWsSlider = (id, valId, applyFn, formatFn, rebuild = true) => {
+    const el = document.getElementById(id);
+    const valEl = document.getElementById(valId);
+    if (!el) return;
+    el.addEventListener('input', () => {
+      const v = Number(el.value);
+      applyFn(v);
+      if (valEl) valEl.textContent = formatFn(v);
+      if (rebuild) rebuildWorldLive();
+    });
+  };
+
+  bindWsSlider('ws-heat', 'val-ws-heat', (v) => { state.cfg.heatOffset = v; }, (v) => (v > 0 ? `+${v.toFixed(1)}` : v.toFixed(1)));
+  bindWsSlider('ws-moist', 'val-ws-moist', (v) => { state.cfg.moistOffset = v / 100; }, (v) => (v > 0 ? `+${v}%` : `${v}%`));
+  bindWsSlider('ws-biome-size', 'val-ws-biome-size', (v) => { state.cfg.biomeSize = v / 100; }, (v) => `${v}%`);
+  bindWsSlider('ws-mesa-size', 'val-ws-mesa-size', (v) => { state.cfg.mesaSize = v / 100; }, (v) => `${v}%`);
+  bindWsSlider('ws-alt-cool', 'val-ws-alt-cool', (v) => { state.cfg.altCooling = v / 100; }, (v) => `${v}%`);
+  bindWsSlider('ws-mtn', 'val-ws-mtn', (v) => { state.cfg.mountainScale = v / 100; }, (v) => `${v}%`);
+  bindWsSlider('ws-canyon-depth', 'val-ws-canyon-depth', (v) => { state.cfg.canyonDepth = v / 100; }, (v) => `${v}%`);
+  bindWsSlider('ws-canyon-width', 'val-ws-canyon-width', (v) => { state.cfg.canyonWidth = v / 100; }, (v) => `${v}%`);
+  bindWsSlider('ws-river', 'val-ws-river', (v) => { state.cfg.riverWidth = v / 100; }, (v) => `${v}%`);
+  bindWsSlider('ws-ocean', 'val-ws-ocean', (v) => { state.cfg.oceanLevel = v / 100; }, (v) => (v > 0 ? `+${(v / 100).toFixed(2)}` : (v / 100).toFixed(2)));
+  bindWsSlider('ws-min-biome', 'val-ws-min-biome', (v) => { state.cfg.minBiomeRadius = v; }, (v) => `${v}`);
+  bindWsSlider('ws-brush-str', 'val-ws-brush-str', (v) => { state.cfg.brushStrength = v / 100; }, (v) => `${v}%`, false);
+
+  const btnWsReset = document.getElementById('btn-ws-reset');
+  if (btnWsReset) {
+    btnWsReset.addEventListener('click', () => {
+      const defaults = [
+        ['ws-heat', 0], ['ws-moist', 0], ['ws-biome-size', 100], ['ws-mesa-size', 100],
+        ['ws-alt-cool', 100], ['ws-mtn', 100], ['ws-canyon-depth', 100], ['ws-canyon-width', 100],
+        ['ws-river', 100], ['ws-ocean', 0], ['ws-min-biome', 4], ['ws-brush-str', 100],
+      ];
+      for (const [id, val] of defaults) {
+        const el = document.getElementById(id);
+        if (el) { el.value = String(val); el.dispatchEvent(new Event('input')); }
+      }
+    });
+  }
 
   document.getElementById('slider-height').addEventListener('input', (e) => {
     const v = Number(e.target.value);
