@@ -425,18 +425,17 @@
       h -= oceanDrop * 1.38;
     }
 
-    // TRUE 3D RIVER CARVING: indent terrain smoothly down into a real recessed riverbed below waterLevel!
-    if (h < 0.46) {
+    // TRUE 3D RIVER CARVING: gently indent shallow riverbanks just below local waterLevel (not deep chasms!)
+    if (h < 0.24) {
       const rv = sampleRiver(wx, wy, h);
       if (rv.bank > 0) {
-        // Gentle recessed valley banks leading down to the river
         const bankCurve = rv.bank * rv.bank;
-        const valleyDip = bankCurve * 0.22;
-        h -= valleyDip;
-        // Deep sculpted riverbed trench dropping cleanly below waterLevel -> real animated river water!
+        h -= bankCurve * 0.10;
         if (rv.depth > 0) {
-          const riverBed = -0.84; // Safely below waterLevel in all climates (even desert oases!)
-          const trench = smoothstep(0.0, 0.78, rv.depth);
+          // Sit cleanly just below the local water surface (shallow 1-2 layer bank, never deep canyon!)
+          const localWater = -0.50 + state.cfg.oceanLevel - tDesert * 0.26;
+          const riverBed = localWater - 0.06;
+          const trench = smoothstep(0.0, 0.75, rv.depth);
           if (riverBed < h) {
             h = h + (riverBed - h) * trench;
           }
