@@ -485,13 +485,455 @@
       let nextId = 1;
       const puffs = [];
       const arrows = [];       // Flying arcing bow lines
-      const stuckArrows = [];  // Simple lines stuck into the ground at an angle!
       const bullets = [];      // Super fast yellow gun bullets!
       const rockets = [];      // Flying RPG rockets!
       const paintDrops = [];   // Flying liquid paint droplets from RPG explosions!
-      const paintSplats = [];  // Permanent team-colored paint splatters on the tan ground!
       const shockwaves = [];   // Giant stomp & RPG shockwave rings!
-      const debris = [];       // Shattered pieces & eye bits that settle into a puddle on the floor!
+      const debris = [];       // Bouncing shattered pieces (baked onto static floor once settled!)
+
+      // -----------------------------------------------------------------------
+      // 1. Baked Static Floor Canvas (0ms/frame for unlimited paint splats, stuck arrows, & settled debris!)
+      // -----------------------------------------------------------------------
+      const FLOOR_W = 3600;
+      const FLOOR_H = 2600;
+      const FLOOR_HALF_W = FLOOR_W * 0.5;
+      const FLOOR_HALF_H = FLOOR_H * 0.5;
+      const floorCanvas = document.createElement('canvas');
+      floorCanvas.width = FLOOR_W;
+      floorCanvas.height = FLOOR_H;
+      const floorCtx = floorCanvas.getContext('2d');
+      let floorHasMarks = false;
+
+      function clearFloorLayer() {
+        if (floorHasMarks) {
+          floorCtx.clearRect(0, 0, FLOOR_W, FLOOR_H);
+          floorHasMarks = false;
+        }
+      }
+
+      function stampPaintSplatToFloor(x, y, blobs, col) {
+        const fx = x + FLOOR_HALF_W;
+        const fy = y + FLOOR_HALF_H;
+        if (fx < -60 || fx > FLOOR_W + 60 || fy < -60 || fy > FLOOR_H + 60) return;
+        floorCtx.fillStyle = col;
+        for (let b = 0; b < blobs.length; b++) {
+          const bl = blobs[b];
+          floorCtx.beginPath();
+          floorCtx.ellipse(fx + bl.dx, fy + bl.dy, bl.rx, bl.ry, 0, 0, Math.PI * 2);
+          floorCtx.fill();
+        }
+        floorHasMarks = true;
+      }
+
+      function stampStuckArrowToFloor(x, y, ang, col) {
+        const fx = x + FLOOR_HALF_W;
+        const fy = y + FLOOR_HALF_H;
+        if (fx < -20 || fx > FLOOR_W + 20 || fy < -20 || fy > FLOOR_H + 20) return;
+        // Tiny 90% transparent ground implant circle
+        floorCtx.fillStyle = 'rgba(20, 18, 15, 0.10)';
+        floorCtx.beginPath();
+        floorCtx.ellipse(fx, fy, 4.2, 2.2, 0, 0, Math.PI * 2);
+        floorCtx.fill();
+        // 75% exposed line (25% buried into the ground!)
+        floorCtx.strokeStyle = col;
+        floorCtx.lineCap = 'round';
+        floorCtx.lineWidth = 2.4;
+        floorCtx.beginPath();
+        floorCtx.moveTo(fx, fy);
+        floorCtx.lineTo(fx - Math.cos(ang) * 11.2, fy - Math.sin(ang) * 11.2);
+        floorCtx.stroke();
+        floorHasMarks = true;
+      }
+
+      function stampDebrisToFloor(d) {
+        const fx = d.x + FLOOR_HALF_W;
+        const fy = d.y + FLOOR_HALF_H;
+        if (fx < -20 || fx > FLOOR_W + 20 || fy < -20 || fy > FLOOR_H + 20) return;
+        floorCtx.save();
+        floorCtx.translate(fx, fy);
+        floorCtx.rotate(d.rot);
+        if (d.kind === 'eye') {
+          floorCtx.fillStyle = '#ffffff';
+          floorCtx.beginPath();
+          floorCtx.arc(0, 0, 3.6, 0, Math.PI * 2);
+          floorCtx.fill();
+          floorCtx.fillStyle = '#111114';
+          floorCtx.beginPath();
+          floorCtx.arc(1.1, 0.2, 1.7, 0, Math.PI * 2);
+          floorCtx.fill();
+        } else {
+          floorCtx.fillStyle = d.col;
+          floorCtx.beginPath();
+          floorCtx.moveTo(d.verts[0][0], d.verts[0][1]);
+          for (let v = 1; v < d.verts.length; v++) {
+            floorCtx.lineTo(d.verts[v][0], d.verts[v][1]);
+          }
+          floorCtx.closePath();
+          floorCtx.fill();
+        }
+        floorCtx.restore();
+        floorHasMarks = true;
+      }
+
+      // -----------------------------------------------------------------------
+      // 2. Spatial Hash Grid (O(N) separation, targeting, & projectile hits!)
+      // -----------------------------------------------------------------------
+      const GRID_SIZE = 72;
+      const spatialGrid = new Map();
+
+      function rebuildSpatialGrid() {
+        spatialGrid.clear();
+        for (let i = 0; i < guys.length; i++) {
+          const g = guys[i];
+          const cx = Math.floor(g.x / GRID_SIZE);
+          const cy = Math.floor(g.y / GRID_SIZE);
+          const key = (cx + 32768) * 65536 + (cy + 32768);
+          let cell = spatialGrid.get(key);
+          if (!cell) {
+            cell = [];
+            spatialGrid.set(key, cell);
+          }
+          cell.push(g);
+        }
+      }
+
+      function forEachGuyInRadius(wx, wy, radius, fn) {
+        const minCx = Math.floor((wx - radius) / GRID_SIZE);
+        const maxCx = Math.floor((wx + radius) / GRID_SIZE);
+        const minCy = Math.floor((wy - radius) / GRID_SIZE);
+        const maxCy = Math.floor((wy + radius) / GRID_SIZE);
+        for (let cy = minCy; cy <= maxCy; cy++) {
+          for (let cx = minCx; cx <= maxCx; cx++) {
+            const cell = spatialGrid.get((cx + 32768) * 65536 + (cy + 32768));
+            if (!cell) continue;
+            for (let i = 0; i < cell.length; i++) {
+              if (fn(cell[i]) === true) return;
+            }
+          }
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // 3. Offscreen Unit Sprite Cache (1 drawImage blit instead of 25 vector paths per guy!)
+      // -----------------------------------------------------------------------
+      const SPRITE_W = 220;
+      const SPRITE_H = 220;
+      const SPRITE_OX = 100; // Local x=0 maps to SPRITE_OX
+      const SPRITE_OY = 204; // Local y=0 (feet) maps to SPRITE_OY
+      const SPRITE_RES = 1.5; // Crisp high-DPI pre-render
+      const spriteCache = new Map();
+
+      function getUnitSprite(team, unitType, isFlash, rpgLoaded) {
+        const key = `${team}|${unitType}|${isFlash ? 1 : 0}|${unitType === 'rpg' ? (rpgLoaded ? 1 : 0) : 0}`;
+        let cached = spriteCache.get(key);
+        if (cached) return cached;
+
+        const c = document.createElement('canvas');
+        c.width = Math.round(SPRITE_W * SPRITE_RES);
+        c.height = Math.round(SPRITE_H * SPRITE_RES);
+        const sctx = c.getContext('2d');
+        sctx.scale(SPRITE_RES, SPRITE_RES);
+        sctx.translate(SPRITE_OX, SPRITE_OY);
+
+        const tc = TEAM_COLORS[team];
+        const bodyColor = isFlash ? '#ffffff' : `rgb(${tc.hi[0]}, ${tc.hi[1]}, ${tc.hi[2]})`;
+        const isHobbit = unitType === 'hobbit';
+        const headX = 1;
+        const headY = isHobbit ? -102 : -136;
+
+        sctx.strokeStyle = bodyColor;
+        sctx.fillStyle = bodyColor;
+        sctx.lineCap = 'round';
+        sctx.lineJoin = 'round';
+
+        // Legs + feet
+        sctx.lineWidth = 7.6;
+        sctx.beginPath();
+        sctx.moveTo(-12, -36);
+        sctx.bezierCurveTo(-10, -18, -14, -8, -16, -3);
+        sctx.stroke();
+        sctx.lineWidth = 8.0;
+        sctx.beginPath();
+        sctx.moveTo(-17, -2);
+        sctx.lineTo(-4, -2);
+        sctx.stroke();
+
+        sctx.lineWidth = 7.6;
+        sctx.beginPath();
+        sctx.moveTo(12, -36);
+        sctx.bezierCurveTo(14, -18, 12, -8, 8, -3);
+        sctx.stroke();
+        sctx.lineWidth = 8.0;
+        sctx.beginPath();
+        sctx.moveTo(7, -2);
+        sctx.lineTo(20, -2);
+        sctx.stroke();
+
+        // Arms & weapon
+        sctx.lineWidth = 7.6;
+        if (unitType === 'archer') {
+          const bowX = 36, bowY = -126;
+          sctx.beginPath();
+          sctx.moveTo(-13, -100);
+          sctx.quadraticCurveTo(4, -108, bowX - 16, bowY + 12);
+          sctx.stroke();
+          sctx.beginPath();
+          sctx.arc(bowX - 16, bowY + 12, 6.8, 0, Math.PI * 2);
+          sctx.fill();
+
+          sctx.beginPath();
+          sctx.moveTo(13, -100);
+          sctx.quadraticCurveTo(28, -108, bowX + 6, bowY - 4);
+          sctx.stroke();
+          sctx.beginPath();
+          sctx.arc(bowX + 6, bowY - 4, 6.8, 0, Math.PI * 2);
+          sctx.fill();
+
+          sctx.save();
+          sctx.translate(bowX, bowY);
+          sctx.rotate(-0.76);
+          sctx.strokeStyle = bodyColor;
+          sctx.lineWidth = 7.4;
+          sctx.beginPath();
+          sctx.moveTo(-9, -48);
+          sctx.quadraticCurveTo(32, 0, -9, 48);
+          sctx.stroke();
+          sctx.lineWidth = 3.2;
+          sctx.beginPath();
+          sctx.moveTo(-9, -48);
+          sctx.lineTo(-20, 0);
+          sctx.lineTo(-9, 48);
+          sctx.stroke();
+          sctx.restore();
+        } else if (unitType === 'shield') {
+          sctx.beginPath();
+          sctx.moveTo(-13, -100);
+          sctx.bezierCurveTo(-34, -94, -44, -80, -43, -64);
+          sctx.stroke();
+          sctx.beginPath();
+          sctx.arc(-43, -62, 7.2, 0, Math.PI * 2);
+          sctx.fill();
+
+          sctx.beginPath();
+          sctx.moveTo(13, -100);
+          sctx.quadraticCurveTo(28, -94, 34, -84);
+          sctx.stroke();
+        } else if (unitType === 'gun') {
+          sctx.beginPath();
+          sctx.moveTo(-13, -100);
+          sctx.bezierCurveTo(-34, -94, -44, -80, -43, -64);
+          sctx.stroke();
+          sctx.beginPath();
+          sctx.arc(-43, -62, 7.2, 0, Math.PI * 2);
+          sctx.fill();
+
+          sctx.beginPath();
+          sctx.moveTo(13, -100);
+          sctx.quadraticCurveTo(30, -98, 45, -96);
+          sctx.stroke();
+          sctx.beginPath();
+          sctx.arc(46, -96, 6.8, 0, Math.PI * 2);
+          sctx.fill();
+
+          sctx.save();
+          sctx.translate(46, -96);
+          sctx.fillStyle = isFlash ? '#ffffff' : '#14161a';
+          sctx.beginPath();
+          sctx.moveTo(-4, -2);
+          sctx.lineTo(8, -2);
+          sctx.lineTo(5, 18);
+          sctx.lineTo(-7, 18);
+          sctx.closePath();
+          sctx.fill();
+          sctx.beginPath();
+          sctx.roundRect(-6, -13, 34, 13, 3);
+          sctx.fill();
+          sctx.restore();
+
+          sctx.strokeStyle = bodyColor;
+          sctx.fillStyle = bodyColor;
+        } else if (unitType === 'rpg') {
+          sctx.beginPath();
+          sctx.moveTo(-13, -100);
+          sctx.quadraticCurveTo(-2, -108, 6, -110);
+          sctx.stroke();
+          sctx.beginPath();
+          sctx.arc(7, -110, 6.8, 0, Math.PI * 2);
+          sctx.fill();
+
+          sctx.beginPath();
+          sctx.moveTo(13, -100);
+          sctx.quadraticCurveTo(26, -106, 30, -110);
+          sctx.stroke();
+          sctx.beginPath();
+          sctx.arc(31, -110, 6.8, 0, Math.PI * 2);
+          sctx.fill();
+
+          sctx.save();
+          sctx.translate(14, -120);
+          const blkTube = isFlash ? '#ffffff' : '#242830';
+          const blkDeep = isFlash ? '#ffffff' : '#0b0d11';
+          const rpgGreen = isFlash ? '#ffffff' : '#3f7d3a';
+
+          sctx.fillStyle = blkDeep;
+          sctx.beginPath();
+          sctx.moveTo(-46, -11);
+          sctx.lineTo(-34, -7);
+          sctx.lineTo(-34, 7);
+          sctx.lineTo(-46, 11);
+          sctx.closePath();
+          sctx.fill();
+
+          sctx.fillStyle = blkTube;
+          sctx.beginPath();
+          sctx.roundRect(-36, -7.5, 76, 15, 3);
+          sctx.fill();
+
+          sctx.fillStyle = blkDeep;
+          sctx.fillRect(-10, 7, 8, 13);
+          sctx.fillRect(14, 7, 8, 13);
+          sctx.fillRect(-20, -8.5, 6, 17);
+          sctx.fillRect(28, -8.5, 8, 17);
+          sctx.fillRect(20, -14, 4, 7);
+
+          if (rpgLoaded) {
+            sctx.fillStyle = rpgGreen;
+            sctx.beginPath();
+            sctx.moveTo(39, -5);
+            sctx.lineTo(52, -11.5);
+            sctx.lineTo(74, 0);
+            sctx.lineTo(52, 11.5);
+            sctx.lineTo(39, 5);
+            sctx.closePath();
+            sctx.fill();
+          }
+          sctx.restore();
+
+          sctx.strokeStyle = bodyColor;
+          sctx.fillStyle = bodyColor;
+        } else if (isHobbit) {
+          sctx.beginPath();
+          sctx.moveTo(-16, -78);
+          sctx.bezierCurveTo(-36, -74, -44, -60, -42, -46);
+          sctx.stroke();
+          sctx.beginPath();
+          sctx.arc(-42, -44, 6.8, 0, Math.PI * 2);
+          sctx.fill();
+
+          sctx.beginPath();
+          sctx.moveTo(16, -78);
+          sctx.bezierCurveTo(36, -74, 44, -60, 42, -46);
+          sctx.stroke();
+          sctx.beginPath();
+          sctx.arc(42, -44, 6.8, 0, Math.PI * 2);
+          sctx.fill();
+        } else {
+          sctx.beginPath();
+          sctx.moveTo(-13, -100);
+          sctx.bezierCurveTo(-36, -94, -46, -80, -45, -62);
+          sctx.stroke();
+          sctx.beginPath();
+          sctx.arc(-45, -60, 7.2, 0, Math.PI * 2);
+          sctx.fill();
+
+          sctx.beginPath();
+          sctx.moveTo(13, -100);
+          sctx.bezierCurveTo(36, -94, 46, -80, 45, -62);
+          sctx.stroke();
+          sctx.beginPath();
+          sctx.arc(45, -60, 7.2, 0, Math.PI * 2);
+          sctx.fill();
+        }
+
+        // Stacked balls
+        sctx.beginPath();
+        sctx.ellipse(-1, -58, 31, 29, 0, 0, Math.PI * 2);
+        sctx.fill();
+        if (!isHobbit) {
+          sctx.beginPath();
+          sctx.ellipse(0, -98, 19, 17, 0, 0, Math.PI * 2);
+          sctx.fill();
+        }
+        sctx.beginPath();
+        sctx.ellipse(headX, headY, 28, 26.5, 0, 0, Math.PI * 2);
+        sctx.fill();
+
+        // Smooth nose nub
+        sctx.lineWidth = 12.5;
+        sctx.beginPath();
+        sctx.moveTo(headX + 21, headY + 3);
+        sctx.lineTo(headX + 37, headY + 3.5);
+        sctx.stroke();
+
+        // Knight Helmet + Heater Shield (2-color palette!)
+        if (unitType === 'shield') {
+          const teamMain = isFlash ? '#ffffff' : `rgb(${tc.hi[0]}, ${tc.hi[1]}, ${tc.hi[2]})`;
+          const teamDark = isFlash ? '#ffffff' : `rgb(${tc.outHi[0]}, ${tc.outHi[1]}, ${tc.outHi[2]})`;
+
+          sctx.save();
+          sctx.translate(headX, headY);
+          sctx.fillStyle = teamMain;
+          sctx.beginPath();
+          sctx.moveTo(-8, -26);
+          sctx.quadraticCurveTo(-24, -46, -40, -34);
+          sctx.quadraticCurveTo(-28, -26, -16, -22);
+          sctx.closePath();
+          sctx.fill();
+
+          sctx.fillStyle = teamDark;
+          sctx.beginPath();
+          sctx.arc(0, -3, 30, Math.PI * 0.96, Math.PI * 2.02);
+          sctx.lineTo(28, -10);
+          sctx.quadraticCurveTo(10, -17, -14, -14);
+          sctx.quadraticCurveTo(-26, -8, -30, 8);
+          sctx.closePath();
+          sctx.fill();
+
+          sctx.strokeStyle = teamMain;
+          sctx.lineWidth = 4.2;
+          sctx.beginPath();
+          sctx.moveTo(-26, -1);
+          sctx.quadraticCurveTo(-14, -14, 26, -12);
+          sctx.stroke();
+          sctx.restore();
+
+          sctx.save();
+          sctx.translate(40, -80);
+          sctx.rotate(0.06);
+          sctx.beginPath();
+          sctx.moveTo(-18, -36);
+          sctx.quadraticCurveTo(2, -41, 20, -34);
+          sctx.lineTo(22, 4);
+          sctx.quadraticCurveTo(18, 28, 1, 42);
+          sctx.quadraticCurveTo(-16, 28, -20, 4);
+          sctx.closePath();
+          sctx.fillStyle = teamDark;
+          sctx.fill();
+
+          sctx.beginPath();
+          sctx.moveTo(-12, -28);
+          sctx.quadraticCurveTo(2, -32, 14, -26);
+          sctx.lineTo(15, 2);
+          sctx.quadraticCurveTo(12, 20, 1, 31);
+          sctx.quadraticCurveTo(-10, 20, -13, 2);
+          sctx.closePath();
+          sctx.fillStyle = teamMain;
+          sctx.fill();
+
+          sctx.strokeStyle = teamDark;
+          sctx.lineWidth = 5.0;
+          sctx.beginPath();
+          sctx.moveTo(1, -27);
+          sctx.lineTo(1, 30);
+          sctx.moveTo(-12, -4);
+          sctx.lineTo(14, -4);
+          sctx.stroke();
+          sctx.restore();
+        }
+
+        spriteCache.set(key, c);
+        return c;
+      }
 
       // -----------------------------------------------------------------------
       // Basalt Wall Visual SDF Sampling & Collision Push-Out
@@ -773,10 +1215,33 @@
         return { getSteerDir };
       }
 
+      const FLOW_TEAMS = ['blue', 'red', 'zombie'];
+      let flowTeamCursor = 0;
+
       function rebuildFlowFields() {
-        flowFields.blue   = buildTeamFlowField('blue');
-        flowFields.red    = buildTeamFlowField('red');
-        flowFields.zombie = buildTeamFlowField('zombie');
+        for (let i = 0; i < 3; i++) {
+          const t = FLOW_TEAMS[i];
+          let hasOwn = false;
+          for (let j = 0; j < guys.length; j++) { if (guys[j].team === t) { hasOwn = true; break; } }
+          flowFields[t] = hasOwn ? buildTeamFlowField(t) : null;
+        }
+      }
+
+      // Staggered 1-team-at-a-time rebuild so Basalt flow fields never cause frame spikes!
+      function rebuildNextFlowField() {
+        if (engine.layers.basalt.effChunks.size === 0) return;
+        for (let tries = 0; tries < 3; tries++) {
+          const t = FLOW_TEAMS[flowTeamCursor];
+          flowTeamCursor = (flowTeamCursor + 1) % 3;
+          let hasOwn = false;
+          for (let j = 0; j < guys.length; j++) { if (guys[j].team === t) { hasOwn = true; break; } }
+          if (hasOwn) {
+            flowFields[t] = buildTeamFlowField(t);
+            return;
+          } else {
+            flowFields[t] = null;
+          }
+        }
       }
 
       // -----------------------------------------------------------------------
@@ -846,12 +1311,11 @@
         bannerEl.classList.remove('show');
         debris.length = 0;
         arrows.length = 0;
-        stuckArrows.length = 0;
         bullets.length = 0;
         rockets.length = 0;
         paintDrops.length = 0;
-        paintSplats.length = 0;
         shockwaves.length = 0;
+        clearFloorLayer();
         screenShake = 0;
         if (savedFormation && savedFormation.length > 0) {
           guys.length = 0;
@@ -873,12 +1337,11 @@
         guys.length = 0;
         debris.length = 0;
         arrows.length = 0;
-        stuckArrows.length = 0;
         bullets.length = 0;
         rockets.length = 0;
         paintDrops.length = 0;
-        paintSplats.length = 0;
         shockwaves.length = 0;
+        clearFloorLayer();
         screenShake = 0;
         savedFormation = null;
         engine.clearAll(false);
@@ -933,6 +1396,7 @@
           muzzleFlash: 0,
           hitFlash: 0,
           targetEnemy: null,
+          retargetTimer: Math.random() * 0.16,
           stuckInMe: [],
 
           // Hops (Zombie hops 50% faster!)
@@ -1220,7 +1684,7 @@
         }
       }
 
-      // Paint splat helper: creates an organic liquid paint splatter on the tan arena floor!
+      // Paint splat helper: stamps an organic liquid paint splatter directly onto the static floor canvas (0ms/frame)!
       function addPaintSplat(x, y, baseR, col) {
         if (isBlocked(x, y, 2)) return;
         const blobs = [{ dx: 0, dy: 0, rx: baseR, ry: baseR * 0.66 }];
@@ -1236,8 +1700,7 @@
             ry: br * 0.68,
           });
         }
-        paintSplats.push({ x, y, col, blobs });
-        if (paintSplats.length > 520) paintSplats.shift();
+        stampPaintSplatToFloor(x, y, blobs, col);
       }
 
       function fireRocket(shooter, target) {
@@ -1670,16 +2133,17 @@
         ctx.fill();
         ctx.restore();
 
-        // 2. Red or Blue smooth character body
+        // 2. Blit cached high-DPI unit sprite (1 single GPU drawImage call instead of 25 vector paths!)
         const drawX = guy.x + singleArcSway + lungeX;
         const drawY = guy.y - airY + lungeY;
         const flipX = guy.facingBlend;
 
-        // Keep bright team color (no darkening — damage shows as progressive cracks!)
         const hpFrac = Math.max(0, Math.min(1, guy.hp / guy.maxHp));
         const tc = TEAM_COLORS[guy.team];
-        const bodyColor = guy.hitFlash > 0 ? '#ffffff' : `rgb(${tc.hi[0]}, ${tc.hi[1]}, ${tc.hi[2]})`;
         const crackColor = `rgb(${tc.outLo[0]}, ${tc.outLo[1]}, ${tc.outLo[2]})`;
+        const isFlash = guy.hitFlash > 0;
+        const headX = 1;
+        const headY = isHobbit ? -102 : -136;
 
         ctx.save();
         ctx.translate(drawX, drawY);
@@ -1687,300 +2151,43 @@
         ctx.scale(scaleX * sc, scaleY * sc);
         ctx.scale(flipX, 1);
 
-        ctx.strokeStyle = bodyColor;
-        ctx.fillStyle = bodyColor;
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
+        const sprite = getUnitSprite(guy.team, guy.unitType, isFlash, guy.attackCooldown < 1.0);
+        ctx.drawImage(sprite, -SPRITE_OX, -SPRITE_OY, SPRITE_W, SPRITE_H);
 
-        const headX = 1;
-        const headY = isHobbit ? -102 : -136; // Hobbit has NO middle ball — head sits right on the belly!
-
-        // Static noodle legs + feet
-        ctx.lineWidth = 7.6;
-        ctx.beginPath();
-        ctx.moveTo(-12, -36);
-        ctx.bezierCurveTo(-10, -18, -14, -8, -16, -3);
-        ctx.stroke();
-        ctx.lineWidth = 8.0;
-        ctx.beginPath();
-        ctx.moveTo(-17, -2);
-        ctx.lineTo(-4, -2);
-        ctx.stroke();
-
-        ctx.lineWidth = 7.6;
-        ctx.beginPath();
-        ctx.moveTo(12, -36);
-        ctx.bezierCurveTo(14, -18, 12, -8, 8, -3);
-        ctx.stroke();
-        ctx.lineWidth = 8.0;
-        ctx.beginPath();
-        ctx.moveTo(7, -2);
-        ctx.lineTo(20, -2);
-        ctx.stroke();
-
-        // Static noodle arms + round hands (Bow guy holds a 1-color bow pointed UP with BOTH hands, no arrow!)
-        ctx.lineWidth = 7.6;
-        if (guy.unitType === 'archer') {
-          // Bow pivot positioned up-and-forward, tilted upward at ~ -42 deg!
-          const bowX = 36;
-          const bowY = -126;
-
-          // Back arm reaches up-forward to pull the string!
-          ctx.beginPath();
-          ctx.moveTo(-13, -100);
-          ctx.quadraticCurveTo(4, -108, bowX - 16, bowY + 12);
-          ctx.stroke();
-          ctx.beginPath();
-          ctx.arc(bowX - 16, bowY + 12, 6.8, 0, Math.PI * 2);
-          ctx.fill();
-
-          // Front arm reaches up-forward to hold the bow grip!
-          ctx.beginPath();
-          ctx.moveTo(13, -100);
-          ctx.quadraticCurveTo(28, -108, bowX + 6, bowY - 4);
-          ctx.stroke();
-          ctx.beginPath();
-          ctx.arc(bowX + 6, bowY - 4, 6.8, 0, Math.PI * 2);
-          ctx.fill();
-
-          // Bigger 1-color bow (same team color, pointed UP, no arrow!)
+        // Gun muzzle flash starburst (only while firing!)
+        if (guy.unitType === 'gun' && guy.muzzleFlash > 0) {
+          const mf = guy.muzzleFlash;
+          const scM = 0.65 + mf * 0.55;
           ctx.save();
-          ctx.translate(bowX, bowY);
-          ctx.rotate(-0.76); // Pointed up!
-          ctx.strokeStyle = bodyColor;
-          ctx.lineWidth = 7.4;
+          ctx.translate(76, -102.5);
+          ctx.scale(scM, scM);
+          ctx.fillStyle = `rgba(250, 204, 21, ${Math.min(1, mf * 1.3).toFixed(2)})`;
           ctx.beginPath();
-          ctx.moveTo(-9, -48);
-          ctx.quadraticCurveTo(32, 0, -9, 48);
-          ctx.stroke();
-
-          // Simple string in the same 1 color
-          ctx.lineWidth = 3.2;
-          ctx.beginPath();
-          ctx.moveTo(-9, -48);
-          ctx.lineTo(-20, 0);
-          ctx.lineTo(-9, 48);
-          ctx.stroke();
-          ctx.restore();
-        } else if (guy.unitType === 'shield') {
-          // Back/left arm hangs sturdy at his side
-          ctx.beginPath();
-          ctx.moveTo(-13, -100);
-          ctx.bezierCurveTo(-34, -94, -44, -80, -43, -64);
-          ctx.stroke();
-          ctx.beginPath();
-          ctx.arc(-43, -62, 7.2, 0, Math.PI * 2);
-          ctx.fill();
-
-          // Front arm reaches forward to brace the big shield!
-          ctx.beginPath();
-          ctx.moveTo(13, -100);
-          ctx.quadraticCurveTo(28, -94, 34, -84);
-          ctx.stroke();
-        } else if (guy.unitType === 'gun') {
-          // Back arm hangs at his side
-          ctx.beginPath();
-          ctx.moveTo(-13, -100);
-          ctx.bezierCurveTo(-34, -94, -44, -80, -43, -64);
-          ctx.stroke();
-          ctx.beginPath();
-          ctx.arc(-43, -62, 7.2, 0, Math.PI * 2);
-          ctx.fill();
-
-          // Front arm aims straight out holding the black handheld pistol!
-          ctx.beginPath();
-          ctx.moveTo(13, -100);
-          ctx.quadraticCurveTo(30, -98, 45, -96);
-          ctx.stroke();
-          ctx.beginPath();
-          ctx.arc(46, -96, 6.8, 0, Math.PI * 2);
-          ctx.fill();
-
-          // Super simple black handheld pistol (flashes pure white on hit!)
-          ctx.save();
-          ctx.translate(46, -96);
-          const gunCol = guy.hitFlash > 0 ? '#ffffff' : '#14161a';
-          ctx.fillStyle = gunCol;
-          // Grip handle
-          ctx.beginPath();
-          ctx.moveTo(-4, -2);
-          ctx.lineTo(8, -2);
-          ctx.lineTo(5, 18);
-          ctx.lineTo(-7, 18);
+          ctx.moveTo(0, -4);
+          ctx.lineTo(14, -22);
+          ctx.lineTo(14, -9);
+          ctx.lineTo(42, 0);
+          ctx.lineTo(14, 9);
+          ctx.lineTo(14, 22);
+          ctx.lineTo(0, 4);
           ctx.closePath();
           ctx.fill();
-          // Slide / barrel
+          ctx.fillStyle = `rgba(255, 253, 230, ${Math.min(1, mf * 1.4).toFixed(2)})`;
           ctx.beginPath();
-          ctx.roundRect(-6, -13, 34, 13, 3);
-          ctx.fill();
-
-          // Punchy cartoony spiky starburst muzzle flash when firing!
-          if (guy.muzzleFlash > 0) {
-            const mf = guy.muzzleFlash;
-            const scM = 0.65 + mf * 0.55;
-            ctx.save();
-            ctx.translate(30, -6.5);
-            ctx.scale(scM, scM);
-
-            // Outer bright orange-yellow spiky burst
-            ctx.fillStyle = `rgba(250, 204, 21, ${Math.min(1, mf * 1.3).toFixed(2)})`;
-            ctx.beginPath();
-            ctx.moveTo(0, -4);
-            ctx.lineTo(14, -22);
-            ctx.lineTo(14, -9);
-            ctx.lineTo(42, 0);
-            ctx.lineTo(14, 9);
-            ctx.lineTo(14, 22);
-            ctx.lineTo(0, 4);
-            ctx.closePath();
-            ctx.fill();
-
-            // Inner hot white-yellow core star
-            ctx.fillStyle = `rgba(255, 253, 230, ${Math.min(1, mf * 1.4).toFixed(2)})`;
-            ctx.beginPath();
-            ctx.moveTo(0, -2.5);
-            ctx.lineTo(9, -11);
-            ctx.lineTo(9, -4.5);
-            ctx.lineTo(25, 0);
-            ctx.lineTo(9, 4.5);
-            ctx.lineTo(9, 11);
-            ctx.lineTo(0, 2.5);
-            ctx.closePath();
-            ctx.fill();
-
-            ctx.restore();
-          }
-          ctx.restore();
-
-          // Restore body color for stacked balls
-          ctx.strokeStyle = bodyColor;
-          ctx.fillStyle = bodyColor;
-        } else if (guy.unitType === 'rpg') {
-          // Both arms reach up to hold the 3-color RPG launcher on his shoulder!
-          ctx.beginPath();
-          ctx.moveTo(-13, -100);
-          ctx.quadraticCurveTo(-2, -108, 6, -110);
-          ctx.stroke();
-          ctx.beginPath();
-          ctx.arc(7, -110, 6.8, 0, Math.PI * 2);
-          ctx.fill();
-
-          ctx.beginPath();
-          ctx.moveTo(13, -100);
-          ctx.quadraticCurveTo(26, -106, 30, -110);
-          ctx.stroke();
-          ctx.beginPath();
-          ctx.arc(31, -110, 6.8, 0, Math.PI * 2);
-          ctx.fill();
-
-          // 3-Color RPG Launcher: 2 shades of black (#242830 tube + #0c0e12 grips/exhaust) + 1 army green (#3f7d3a warhead)!
-          ctx.save();
-          ctx.translate(14, -120);
-          const isFlash = guy.hitFlash > 0;
-          const blkTube = isFlash ? '#ffffff' : '#242830';   // Shade 1 of black (dark charcoal)
-          const blkDeep = isFlash ? '#ffffff' : '#0b0d11';   // Shade 2 of black (deep jet black)
-          const rpgGreen = isFlash ? '#ffffff' : '#3f7d3a';  // 1 Green for the RPG warhead!
-
-          // Rear flared exhaust cone (deep black)
-          ctx.fillStyle = blkDeep;
-          ctx.beginPath();
-          ctx.moveTo(-46, -11);
-          ctx.lineTo(-34, -7);
-          ctx.lineTo(-34, 7);
-          ctx.lineTo(-46, 11);
+          ctx.moveTo(0, -2.5);
+          ctx.lineTo(9, -11);
+          ctx.lineTo(9, -4.5);
+          ctx.lineTo(25, 0);
+          ctx.lineTo(9, 4.5);
+          ctx.lineTo(9, 11);
+          ctx.lineTo(0, 2.5);
           ctx.closePath();
           ctx.fill();
-
-          // Main launcher tube (dark charcoal black)
-          ctx.fillStyle = blkTube;
-          ctx.beginPath();
-          ctx.roundRect(-36, -7.5, 76, 15, 3);
-          ctx.fill();
-
-          // Grips, collar rings, & iron sight (deep jet black)
-          ctx.fillStyle = blkDeep;
-          ctx.fillRect(-10, 7, 8, 13);
-          ctx.fillRect(14, 7, 8, 13);
-          ctx.fillRect(-20, -8.5, 6, 17);
-          ctx.fillRect(28, -8.5, 8, 17);
-          ctx.fillRect(20, -14, 4, 7);
-
-          // Olive-green RPG warhead sticking out the front (reappears as reload finishes!)
-          if (guy.attackCooldown < 1.0) {
-            ctx.fillStyle = rpgGreen;
-            ctx.beginPath();
-            ctx.moveTo(39, -5);
-            ctx.lineTo(52, -11.5);
-            ctx.lineTo(74, 0);
-            ctx.lineTo(52, 11.5);
-            ctx.lineTo(39, 5);
-            ctx.closePath();
-            ctx.fill();
-          }
           ctx.restore();
-
-          ctx.strokeStyle = bodyColor;
-          ctx.fillStyle = bodyColor;
-        } else if (isHobbit) {
-          // Hobbit arms attach directly to the top of the belly (no middle chest ball!)
-          ctx.beginPath();
-          ctx.moveTo(-16, -78);
-          ctx.bezierCurveTo(-36, -74, -44, -60, -42, -46);
-          ctx.stroke();
-          ctx.beginPath();
-          ctx.arc(-42, -44, 6.8, 0, Math.PI * 2);
-          ctx.fill();
-
-          ctx.beginPath();
-          ctx.moveTo(16, -78);
-          ctx.bezierCurveTo(36, -74, 44, -60, 42, -46);
-          ctx.stroke();
-          ctx.beginPath();
-          ctx.arc(42, -44, 6.8, 0, Math.PI * 2);
-          ctx.fill();
-        } else {
-          // Standard melee arms
-          ctx.beginPath();
-          ctx.moveTo(-13, -100);
-          ctx.bezierCurveTo(-36, -94, -46, -80, -45, -62);
-          ctx.stroke();
-          ctx.beginPath();
-          ctx.arc(-45, -60, 7.2, 0, Math.PI * 2);
-          ctx.fill();
-
-          ctx.beginPath();
-          ctx.moveTo(13, -100);
-          ctx.bezierCurveTo(36, -94, 46, -80, 45, -62);
-          ctx.stroke();
-          ctx.beginPath();
-          ctx.arc(45, -60, 7.2, 0, Math.PI * 2);
-          ctx.fill();
         }
-
-        // Stacked balls (Hobbit skips the middle chest ball!)
-        ctx.beginPath();
-        ctx.ellipse(-1, -58, 31, 29, 0, 0, Math.PI * 2);
-        ctx.fill();
-
-        if (!isHobbit) {
-          ctx.beginPath();
-          ctx.ellipse(0, -98, 19, 17, 0, 0, Math.PI * 2);
-          ctx.fill();
-        }
-
-        ctx.beginPath();
-        ctx.ellipse(headX, headY, 28, 26.5, 0, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Smooth nose nub
-        ctx.lineWidth = 12.5;
-        ctx.beginPath();
-        ctx.moveTo(headX + 21, headY + 3);
-        ctx.lineTo(headX + 37, headY + 3.5);
-        ctx.stroke();
 
         // Progressive damage cracks across belly, chest, and head as HP drops!
-        if (hpFrac < 0.85 && guy.hitFlash <= 0) {
+        if (hpFrac < 0.85 && !isFlash) {
           ctx.save();
           ctx.strokeStyle = crackColor;
           ctx.lineCap = 'round';
@@ -1988,7 +2195,6 @@
           const v = guy.crackVariant || 0;
           const flipC = (v & 1) ? -1 : 1;
 
-          // Stage 1 (< 85% HP): first jagged crack on belly ball
           ctx.lineWidth = 3.2;
           ctx.beginPath();
           ctx.moveTo(-18 * flipC, -72);
@@ -1997,15 +2203,14 @@
           ctx.lineTo(-4 * flipC, -42);
           ctx.stroke();
 
-          // Stage 2 (< 58% HP): branching crack on head + second belly crack
           if (hpFrac < 0.58) {
             ctx.lineWidth = 3.0;
             ctx.beginPath();
-            ctx.moveTo(-22 * flipC, -144);
-            ctx.lineTo(-12 * flipC, -135);
-            ctx.lineTo(-18 * flipC, -124);
-            ctx.moveTo(-12 * flipC, -135);
-            ctx.lineTo(-3 * flipC, -130);
+            ctx.moveTo(-22 * flipC, headY - 8);
+            ctx.lineTo(-12 * flipC, headY + 1);
+            ctx.lineTo(-18 * flipC, headY + 12);
+            ctx.moveTo(-12 * flipC, headY + 1);
+            ctx.lineTo(-3 * flipC, headY + 6);
             ctx.stroke();
 
             ctx.beginPath();
@@ -2015,7 +2220,6 @@
             ctx.stroke();
           }
 
-          // Stage 3 (< 32% HP): heavy shatter cracks across chest, belly & top of head!
           if (hpFrac < 0.32) {
             ctx.lineWidth = 3.4;
             ctx.beginPath();
@@ -2023,12 +2227,14 @@
             ctx.lineTo(6 * flipC, -67);
             ctx.lineTo(14 * flipC, -49);
             ctx.lineTo(22 * flipC, -43);
-            ctx.moveTo(-12 * flipC, -106);
-            ctx.lineTo(0, -98);
-            ctx.lineTo(11 * flipC, -91);
-            ctx.moveTo(4 * flipC, -161);
-            ctx.lineTo(-4 * flipC, -149);
-            ctx.lineTo(8 * flipC, -141);
+            if (!isHobbit) {
+              ctx.moveTo(-12 * flipC, -106);
+              ctx.lineTo(0, -98);
+              ctx.lineTo(11 * flipC, -91);
+            }
+            ctx.moveTo(4 * flipC, headY - 25);
+            ctx.lineTo(-4 * flipC, headY - 13);
+            ctx.lineTo(8 * flipC, headY - 5);
             ctx.stroke();
           }
           ctx.restore();
@@ -2066,93 +2272,12 @@
         ctx.ellipse(0, 0, eyeRx, eyeRy, 0, 0, Math.PI * 2);
         ctx.fill();
 
-        // Full white hit-flash turns even the eye pupil pure white!
-        ctx.fillStyle = guy.hitFlash > 0 ? '#ffffff' : '#111114';
+        ctx.fillStyle = isFlash ? '#ffffff' : '#111114';
         ctx.beginPath();
         ctx.ellipse(px, py, 7.2, 7.6, 0, 0, Math.PI * 2);
         ctx.fill();
 
         ctx.restore();
-
-        // --- Knight Helmet + Heater Shield (clean 2-color team palette: team color + darker team color!) ---
-        if (guy.unitType === 'shield') {
-          const isFlash = guy.hitFlash > 0;
-          const teamMain = isFlash ? '#ffffff' : `rgb(${tc.hi[0]}, ${tc.hi[1]}, ${tc.hi[2]})`;
-          const teamDark = isFlash ? '#ffffff' : `rgb(${tc.outHi[0]}, ${tc.outHi[1]}, ${tc.outHi[2]})`;
-
-          // 1. Sleek rounded Knight Helmet sitting snugly over the top of the head
-          ctx.save();
-          ctx.translate(headX, headY);
-
-          // Team-colored plume/crest sweeping back on top of the helmet
-          ctx.fillStyle = teamMain;
-          ctx.beginPath();
-          ctx.moveTo(-8, -26);
-          ctx.quadraticCurveTo(-24, -46, -40, -34);
-          ctx.quadraticCurveTo(-28, -26, -16, -22);
-          ctx.closePath();
-          ctx.fill();
-
-          // Darker team-colored helmet dome cap
-          ctx.fillStyle = teamDark;
-          ctx.beginPath();
-          ctx.arc(0, -3, 30, Math.PI * 0.96, Math.PI * 2.02);
-          ctx.lineTo(28, -10);
-          ctx.quadraticCurveTo(10, -17, -14, -14);
-          ctx.quadraticCurveTo(-26, -8, -30, 8);
-          ctx.closePath();
-          ctx.fill();
-
-          // Bright team-color brow band stripe for clean 2-color contrast
-          ctx.strokeStyle = teamMain;
-          ctx.lineWidth = 4.2;
-          ctx.lineCap = 'round';
-          ctx.beginPath();
-          ctx.moveTo(-26, -1);
-          ctx.quadraticCurveTo(-14, -14, 26, -12);
-          ctx.stroke();
-
-          ctx.restore();
-
-          // 2. Chunky Heater Shield held proudly in front (pure 2-color team palette!)
-          ctx.save();
-          ctx.translate(40, -80);
-          ctx.rotate(0.06);
-
-          // Outer shield body in darker team color
-          ctx.beginPath();
-          ctx.moveTo(-18, -36);
-          ctx.quadraticCurveTo(2, -41, 20, -34);
-          ctx.lineTo(22, 4);
-          ctx.quadraticCurveTo(18, 28, 1, 42);
-          ctx.quadraticCurveTo(-16, 28, -20, 4);
-          ctx.closePath();
-          ctx.fillStyle = teamDark;
-          ctx.fill();
-
-          // Inner panel in bright team color
-          ctx.beginPath();
-          ctx.moveTo(-12, -28);
-          ctx.quadraticCurveTo(2, -32, 14, -26);
-          ctx.lineTo(15, 2);
-          ctx.quadraticCurveTo(12, 20, 1, 31);
-          ctx.quadraticCurveTo(-10, 20, -13, 2);
-          ctx.closePath();
-          ctx.fillStyle = teamMain;
-          ctx.fill();
-
-          // Crisp darker team-color cross emblem on shield
-          ctx.strokeStyle = teamDark;
-          ctx.lineWidth = 5.0;
-          ctx.beginPath();
-          ctx.moveTo(1, -27);
-          ctx.lineTo(1, 30);
-          ctx.moveTo(-12, -4);
-          ctx.lineTo(14, -4);
-          ctx.stroke();
-
-          ctx.restore();
-        }
 
         // Arrows that hit and stayed stuck inside this guy!
         if (guy.stuckInMe && guy.stuckInMe.length > 0) {
@@ -2161,7 +2286,7 @@
           const stickLen = 13.5 / sc;
           for (let i = 0; i < guy.stuckInMe.length; i++) {
             const sa = guy.stuckInMe[i];
-            ctx.strokeStyle = guy.hitFlash > 0 ? '#ffffff' : sa.col;
+            ctx.strokeStyle = isFlash ? '#ffffff' : sa.col;
             ctx.beginPath();
             ctx.moveTo(sa.lx, sa.ly);
             ctx.lineTo(sa.lx - Math.cos(sa.ang) * stickLen, sa.ly - Math.sin(sa.ang) * stickLen);
@@ -2186,11 +2311,14 @@
         }
         if (screenShake > 0) screenShake = Math.max(0, screenShake - dt * 26);
 
+        // Rebuild spatial hash grid once per frame (O(N) -> 10-20x faster separation, targeting & hits!)
+        rebuildSpatialGrid();
+
         if (battleActive) {
           flowTimer -= dt;
           if (flowTimer <= 0) {
-            rebuildFlowFields();
-            flowTimer = 0.24;
+            rebuildNextFlowField(); // Staggered 1 team at a time -> zero periodic spikes!
+            flowTimer = 0.18;
           }
         }
 
@@ -2216,16 +2344,32 @@
           }
 
           if (battleActive) {
-            // Find nearest living enemy
-            let nearest = null;
+            // Cached + spatial-grid nearest-enemy search (O(1) in clashes instead of O(N^2)!)
+            g.retargetTimer -= dt;
+            let nearest = g.targetEnemy;
             let bestDist = Infinity;
-            for (let j = 0; j < guys.length; j++) {
-              const o = guys[j];
-              if (o.team === g.team || deadSet.has(o)) continue;
-              const d = Math.hypot(o.x - g.x, o.y - g.y);
-              if (d < bestDist) { bestDist = d; nearest = o; }
+            if (!nearest || nearest.hp <= 0 || nearest.team === g.team || deadSet.has(nearest) || g.retargetTimer <= 0) {
+              nearest = null;
+              g.retargetTimer = 0.14 + Math.random() * 0.10;
+              // Fast local spatial grid check first
+              forEachGuyInRadius(g.x, g.y, 180, (o) => {
+                if (o.team === g.team || o.hp <= 0 || deadSet.has(o)) return;
+                const d = Math.hypot(o.x - g.x, o.y - g.y);
+                if (d < bestDist) { bestDist = d; nearest = o; }
+              });
+              // Fallback full scan only when no enemy is within 180px
+              if (!nearest) {
+                for (let j = 0; j < guys.length; j++) {
+                  const o = guys[j];
+                  if (o.team === g.team || o.hp <= 0 || deadSet.has(o)) continue;
+                  const d = Math.hypot(o.x - g.x, o.y - g.y);
+                  if (d < bestDist) { bestDist = d; nearest = o; }
+                }
+              }
+              g.targetEnemy = nearest;
+            } else {
+              bestDist = Math.hypot(nearest.x - g.x, nearest.y - g.y);
             }
-            g.targetEnemy = nearest;
 
             if (nearest) {
               const dx = nearest.x - g.x;
@@ -2435,12 +2579,11 @@
           a.vz -= a.grav * dt;
           a.z += a.vz * dt;
 
-          // Check enemy hit when diving low enough to strike a guy's body (bigger hitbox for Giants!)
+          // Check enemy hit using Spatial Hash Grid (O(1) per arrow instead of O(N)!)
           let hit = false;
           if (a.z > -4) {
-            for (let j = 0; j < guys.length; j++) {
-              const target = guys[j];
-              if (target.team === a.team || deadSet.has(target)) continue;
+            forEachGuyInRadius(a.x, a.y, 64, (target) => {
+              if (target.team === a.team || target.hp <= 0 || deadSet.has(target)) return;
               const isG = target.unitType === 'giant';
               const maxZ = isG ? 210 : 42;
               const hitR = isG ? 56 : 18;
@@ -2454,7 +2597,6 @@
                 target.vx += ux * 115 * kbMult;
                 target.vy += uy * 85 * kbMult;
 
-                // Arrow STAYS STUCK inside the enemy!
                 if (target.hp > 0) {
                   const impAng = Math.atan2(a.vy - a.vz, a.vx);
                   const flip = target.facing >= 0 ? 1 : -1;
@@ -2474,26 +2616,20 @@
                   spawnShatterPuddle(target.x, target.y, target.team, ux * 150, uy * 110);
                 }
                 hit = true;
-                break;
+                return true;
               }
-            }
+            });
           }
           if (hit) {
             arrows.splice(i, 1);
             continue;
           }
 
-          // Landed on the ground -> stick into the tan floor at its impact angle!
+          // Landed on the ground -> stamp directly onto the static floor layer (0ms/frame forever!)
           if (a.z <= 0) {
             const impactAng = Math.atan2(a.vy - a.vz, a.vx);
             if (!isBlocked(a.x, a.y, 4)) {
-              stuckArrows.push({
-                x: a.x,
-                y: a.y,
-                ang: impactAng,
-                col: a.col,
-              });
-              if (stuckArrows.length > 420) stuckArrows.shift();
+              stampStuckArrowToFloor(a.x, a.y, impactAng, a.col);
             }
             arrows.splice(i, 1);
           }
@@ -2515,9 +2651,8 @@
               removed = true;
               break;
             }
-            for (let j = 0; j < guys.length; j++) {
-              const target = guys[j];
-              if (target.team === b.team || deadSet.has(target)) continue;
+            forEachGuyInRadius(b.x, b.y + 22, 68, (target) => {
+              if (target.team === b.team || target.hp <= 0 || deadSet.has(target)) return;
               const isG = target.unitType === 'giant';
               const hitR = isG ? 58 : 16;
               const hitCy = target.y - (isG ? 95 : 22);
@@ -2537,9 +2672,9 @@
                   spawnShatterPuddle(target.x, target.y, target.team, ux * 200, uy * 140);
                 }
                 removed = true;
-                break;
+                return true;
               }
-            }
+            });
             if (!removed && b.life <= 0) {
               // Missed and hit the ground -> kick up tan dust!
               spawnDustKick(b.x, b.y + 20, 7);
@@ -2580,18 +2715,17 @@
               removed = true;
               break;
             }
-            for (let j = 0; j < guys.length; j++) {
-              const target = guys[j];
-              if (target.team === r.team || deadSet.has(target)) continue;
+            forEachGuyInRadius(r.x, r.y + 22, 72, (target) => {
+              if (target.team === r.team || target.hp <= 0 || deadSet.has(target)) return;
               const isG = target.unitType === 'giant';
               const hitR = isG ? 62 : 21;
               const hitCy = target.y - (isG ? 95 : 22);
               if (Math.hypot(target.x - r.x, hitCy - r.y) < hitR) {
                 explodeRocket(target.x, target.y, r.team, deadSet);
                 removed = true;
-                break;
+                return true;
               }
-            }
+            });
             if (!removed && r.life <= 0) {
               // Flew way off without hitting anything -> vanish quietly without exploding in empty air
               removed = true;
@@ -2621,12 +2755,12 @@
           updateScores();
         }
 
-        // Crowd separation + Basalt wall collision
+        // O(N) Spatial-Hash Crowd Separation + Basalt wall collision!
         const minSep = 20;
         for (let i = 0; i < guys.length; i++) {
-          for (let j = i + 1; j < guys.length; j++) {
-            const a = guys[i];
-            const b = guys[j];
+          const a = guys[i];
+          forEachGuyInRadius(a.x, a.y, minSep + 6, (b) => {
+            if (b.id <= a.id) return;
             const dx = b.x - a.x;
             const dy = (b.y - a.y) * 1.35;
             const d = Math.hypot(dx, dy);
@@ -2639,8 +2773,8 @@
               b.x += ux * push;
               b.y += (uy * push) / 1.35;
             }
-          }
-          pushOutOfBasalt(guys[i], GUY_WALL_RADIUS);
+          });
+          pushOutOfBasalt(a, GUY_WALL_RADIUS);
         }
 
         // 1. Render white/tan baseplate + Basalt cliffs (with subtle Giant stomp screen shake!)
@@ -2659,16 +2793,9 @@
 
         drawCenterDivider();
 
-        // Permanent team-colored paint splatters painted onto the tan floor by RPG explosions!
-        for (let i = 0; i < paintSplats.length; i++) {
-          const sp = paintSplats[i];
-          ctx.fillStyle = sp.col;
-          for (let b = 0; b < sp.blobs.length; b++) {
-            const bl = sp.blobs[b];
-            ctx.beginPath();
-            ctx.ellipse(sp.x + bl.dx, sp.y + bl.dy, bl.rx, bl.ry, 0, 0, Math.PI * 2);
-            ctx.fill();
-          }
+        // 1 single GPU blit for ALL settled paint splats, stuck arrows, & broken shard puddles!
+        if (floorHasMarks) {
+          ctx.drawImage(floorCanvas, -FLOOR_HALF_W, -FLOOR_HALF_H);
         }
 
         // Giant stomp shockwave AOE rings on the arena floor!
@@ -2679,12 +2806,10 @@
           const ease = 1 - Math.pow(1 - sw.t, 3);
           const rad = 18 + ease * (sw.maxR - 18);
           const alpha = 1 - sw.t;
-          // Soft dust fill wave
           ctx.fillStyle = `rgba(255, 250, 240, ${(0.18 * alpha).toFixed(3)})`;
           ctx.beginPath();
           ctx.ellipse(sw.x, sw.y, rad, rad * 0.62, 0, 0, Math.PI * 2);
           ctx.fill();
-          // Crisp outer shockwave ring
           ctx.strokeStyle = `${sw.col}${(0.68 * alpha).toFixed(3)})`;
           ctx.lineWidth = (5.5 * (1 - sw.t * 0.6));
           ctx.beginPath();
@@ -2692,29 +2817,25 @@
           ctx.stroke();
         }
 
-        // Update & draw shattered puddles of broken pieces on the arena floor!
-        for (let i = 0; i < debris.length; i++) {
+        // Update & draw ONLY currently-bouncing debris (stamps to static floor & removes once settled!)
+        for (let i = debris.length - 1; i >= 0; i--) {
           const d = debris[i];
-          if (!d.settled) {
-            d.x += d.vx * dt;
-            d.y += d.vy * dt;
-            d.vz -= 520 * dt;
-            d.z += d.vz * dt;
-            d.rot += d.vrot * dt;
-            if (d.z <= 0) {
-              d.z = 0;
-              if (Math.abs(d.vz) > 38) {
-                d.vz = -d.vz * 0.34;
-                d.vx *= 0.52;
-                d.vy *= 0.52;
-                d.vrot *= 0.5;
-              } else {
-                d.vz = 0;
-                d.vx = 0;
-                d.vy = 0;
-                d.vrot = 0;
-                d.settled = true;
-              }
+          d.x += d.vx * dt;
+          d.y += d.vy * dt;
+          d.vz -= 520 * dt;
+          d.z += d.vz * dt;
+          d.rot += d.vrot * dt;
+          if (d.z <= 0) {
+            d.z = 0;
+            if (Math.abs(d.vz) > 38) {
+              d.vz = -d.vz * 0.34;
+              d.vx *= 0.52;
+              d.vy *= 0.52;
+              d.vrot *= 0.5;
+            } else {
+              stampDebrisToFloor(d);
+              debris.splice(i, 1);
+              continue;
             }
           }
 
@@ -2758,30 +2879,10 @@
           ctx.fill();
         }
 
-        // Simple lines stuck 25% into the ground at their landing angle + tiny 90%-transparent implant circle!
-        ctx.lineCap = 'round';
-        ctx.lineWidth = 2.4;
-        for (let i = 0; i < stuckArrows.length; i++) {
-          const s = stuckArrows[i];
-          // Tiny 90% transparent (10% alpha) ground implant circle
-          ctx.fillStyle = 'rgba(20, 18, 15, 0.10)';
-          ctx.beginPath();
-          ctx.ellipse(s.x, s.y, 4.2, 2.2, 0, 0, Math.PI * 2);
-          ctx.fill();
-
-          // 75% of the line sticking out above ground (25% buried into the ground!)
-          const exposedLen = 11.2;
-          ctx.strokeStyle = s.col;
-          ctx.beginPath();
-          ctx.moveTo(s.x, s.y);
-          ctx.lineTo(s.x - Math.cos(s.ang) * exposedLen, s.y - Math.sin(s.ang) * exposedLen);
-          ctx.stroke();
-        }
-
-        // Y-sort little guys
-        const sorted = guys.slice().sort((a, b) => a.y - b.y);
-        for (let i = 0; i < sorted.length; i++) {
-          drawGuy(sorted[i]);
+        // Y-sort little guys (in-place sort avoids allocating a copy every frame!)
+        guys.sort((a, b) => a.y - b.y);
+        for (let i = 0; i < guys.length; i++) {
+          drawGuy(guys[i]);
         }
 
         // Super simple arcing team-colored lines — stretches dynamically when moving faster!
