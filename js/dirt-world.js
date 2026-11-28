@@ -75,22 +75,21 @@
     const w = state.warpNoise;
     const b = state.biomeNoise;
 
-    // Smooth domain warping so canyons, plains, and mountain ranges curve organically
-    const warpX = w.sample(wx * 0.0018 + 13.4, wy * 0.0018 - 7.9) * 140;
-    const warpY = w.sample(wx * 0.0018 - 29.1, wy * 0.0018 + 41.6) * 140;
+    // Broader, calmer biome frequencies so biomes span large continents and swap much less often!
+    const warpX = w.sample(wx * 0.00105 + 13.4, wy * 0.00105 - 7.9) * 190;
+    const warpY = w.sample(wx * 0.00105 - 29.1, wy * 0.00105 + 41.6) * 190;
     const px = wx + warpX;
     const py = wy + warpY;
 
-    // Regional elevation: -1 sunken Mesa basins, broad 0 Dirt plains, dense +1/+2/+3 Mountain ranges!
-    const continent = b.sample(wx * 0.00095 - 5.2, wy * 0.00095 + 19.7); // broad mountain density
-    const mountainMask = Math.max(0, continent + 0.18); // denser mountains where continent is high
-    const n1 = g.sample(px * 0.0022, py * 0.0022) * 0.62;
-    const n2 = g.sample(px * 0.0052 + 43.7, py * 0.0052 - 29.1) * 0.34;
-    const n3 = g.sample(px * 0.0112 - 17.3, py * 0.0112 + 51.9) * 0.14;
-    // Ridged peaks boost Basalt (+3) inside dense mountain ranges
-    const ridge = (1.0 - Math.abs(g.sample(px * 0.0032 + 88.2, py * 0.0032 - 64.5))) * 0.55 * mountainMask;
+    // Large sweeping regions: wide -1 Mesa basins, vast 0 Dirt plains, grand +1/+2/+3 Mountain ranges
+    const continent = b.sample(wx * 0.00052 - 5.2, wy * 0.00052 + 19.7);
+    const mountainMask = Math.max(0, continent + 0.16);
+    const n1 = g.sample(px * 0.00125, py * 0.00125) * 0.64;
+    const n2 = g.sample(px * 0.0031 + 43.7, py * 0.0031 - 29.1) * 0.28;
+    const n3 = g.sample(px * 0.0072 - 17.3, py * 0.0072 + 51.9) * 0.10;
+    const ridge = (1.0 - Math.abs(g.sample(px * 0.0019 + 88.2, py * 0.0019 - 64.5))) * 0.56 * mountainMask;
 
-    return continent * 0.38 + n1 + n2 + n3 + ridge;
+    return continent * 0.44 + n1 + n2 + n3 + ridge;
   }
 
   function getElevationInfo(wx, wy) {
@@ -246,6 +245,147 @@
    */
   const scratchField = new Float32Array(GRID_PAD * GRID_PAD);
 
+  /** Deterministic hash for non-repeating per-chunk organic texture details */
+  function chunkSeed(cx, cy, salt) {
+    let h = (Math.imul(cx, 374761393) + Math.imul(cy, 668265263) + Math.imul(salt, 2246822519) + state.seed) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return (h ^ (h >>> 16)) >>> 0;
+  }
+
+  /**
+   * Draw non-repeating, world-seeded organic surface detail inside a chunk (zero visible tile grid!).
+   * Uses a 1-chunk neighbor scatter (cx-1..cx+1) for soft blotches so nothing ever clips at chunk edges!
+   */
+  function drawOrganicSurfaceDetail(g, biome, cx, cy, worldX, worldY) {
+    if (biome === 'mesa') {
+      // Soft non-repeating warm sandstone swells & desert dunes + scattered pebbles & dry cracks
+      for (let ny = cy - 1; ny <= cy + 1; ny++) {
+        for (let nx = cx - 1; nx <= cx + 1; nx++) {
+          const rand = global.TerrainNoise.mulberry32(chunkSeed(nx, ny, 11));
+          const bx = nx * TILE_WORLD, by = ny * TILE_WORLD;
+          for (let i = 0; i < 16; i++) {
+            const x = bx + rand() * TILE_WORLD;
+            const y = by + rand() * TILE_WORLD;
+            const rx = 28 + rand() * 68;
+            const ry = 14 + rand() * 34;
+            const rot = (rand() - 0.5) * 0.55;
+            const col = rand() > 0.5 ? 'rgba(255, 240, 212, 0.14)' : 'rgba(136, 82, 38, 0.12)';
+            if (x + rx < worldX - 20 || x - rx > worldX + TILE_WORLD + 20 || y + rx < worldY - 20 || y - rx > worldY + TILE_WORLD + 20) continue;
+            g.save();
+            g.translate(x, y);
+            g.rotate(rot);
+            g.fillStyle = col;
+            g.beginPath();
+            g.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+            g.fill();
+            g.restore();
+          }
+        }
+      }
+      const rand = global.TerrainNoise.mulberry32(chunkSeed(cx, cy, 12));
+      for (let i = 0; i < 240; i++) {
+        const x = worldX + rand() * TILE_WORLD, y = worldY + rand() * TILE_WORLD, s = 0.9 + rand() * 1.6;
+        g.fillStyle = rand() > 0.48 ? 'rgba(255, 242, 218, 0.22)' : 'rgba(112, 64, 28, 0.20)';
+        g.fillRect(x, y, s, s);
+      }
+      for (let i = 0; i < 18; i++) {
+        const x = worldX + rand() * TILE_WORLD, y = worldY + rand() * TILE_WORLD, r = 1.6 + rand() * 2.8;
+        g.fillStyle = 'rgba(98, 56, 24, 0.28)';
+        g.beginPath(); g.ellipse(x + 0.6, y + 0.9, r * 1.1, r * 0.8, 0, 0, Math.PI * 2); g.fill();
+        g.fillStyle = rand() > 0.5 ? '#b98555' : '#ddb88d';
+        g.beginPath(); g.ellipse(x, y, r, r * 0.74, rand() * Math.PI, 0, Math.PI * 2); g.fill();
+      }
+      g.strokeStyle = 'rgba(104, 60, 26, 0.22)';
+      g.lineWidth = 0.95;
+      for (let i = 0; i < 14; i++) {
+        const x = worldX + rand() * TILE_WORLD, y = worldY + rand() * TILE_WORLD, a = rand() * Math.PI * 2, l = 10 + rand() * 22;
+        g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); g.stroke();
+      }
+    } else if (biome === 'dirt') {
+      // Non-repeating organic loam blotches (neighbor-scattered so 100% seamless across chunks!)
+      for (let ny = cy - 1; ny <= cy + 1; ny++) {
+        for (let nx = cx - 1; nx <= cx + 1; nx++) {
+          const rand = global.TerrainNoise.mulberry32(chunkSeed(nx, ny, 21));
+          const bx = nx * TILE_WORLD, by = ny * TILE_WORLD;
+          const cols = [
+            'rgba(166, 122, 82, 0.30)',
+            'rgba(106, 70, 42, 0.28)',
+            'rgba(182, 138, 96, 0.22)',
+            'rgba(88, 56, 32, 0.24)',
+          ];
+          for (let i = 0; i < 24; i++) {
+            const x = bx + rand() * TILE_WORLD;
+            const y = by + rand() * TILE_WORLD;
+            const rx = 18 + rand() * 44;
+            const ry = 12 + rand() * 32;
+            const rot = rand() * Math.PI;
+            const col = cols[(rand() * cols.length) | 0];
+            if (x + rx < worldX - 20 || x - rx > worldX + TILE_WORLD + 20 || y + rx < worldY - 20 || y - rx > worldY + TILE_WORLD + 20) continue;
+            g.save();
+            g.translate(x, y);
+            g.rotate(rot);
+            g.fillStyle = col;
+            g.beginPath();
+            g.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+            g.fill();
+            g.restore();
+          }
+        }
+      }
+      const rand = global.TerrainNoise.mulberry32(chunkSeed(cx, cy, 22));
+      for (let i = 0; i < 260; i++) {
+        const x = worldX + rand() * TILE_WORLD, y = worldY + rand() * TILE_WORLD, s = 0.8 + rand() * 1.5;
+        g.fillStyle = rand() > 0.48 ? 'rgba(226, 188, 146, 0.18)' : 'rgba(58, 34, 16, 0.22)';
+        g.fillRect(x, y, s, s);
+      }
+      for (let i = 0; i < 22; i++) {
+        const x = worldX + rand() * TILE_WORLD, y = worldY + rand() * TILE_WORLD, r = 1.6 + rand() * 2.8, rot = rand() * Math.PI;
+        g.fillStyle = 'rgba(52, 32, 16, 0.34)';
+        g.beginPath(); g.ellipse(x + 0.6, y + 0.9, r * 1.15, r * 0.8, rot, 0, Math.PI * 2); g.fill();
+        g.fillStyle = rand() > 0.45 ? '#a8845e' : '#6e4e32';
+        g.beginPath(); g.ellipse(x, y, r, r * 0.74, rot, 0, Math.PI * 2); g.fill();
+      }
+      g.strokeStyle = 'rgba(68, 42, 22, 0.36)';
+      g.lineWidth = 1.1;
+      for (let i = 0; i < 16; i++) {
+        const x = worldX + rand() * TILE_WORLD, y = worldY + rand() * TILE_WORLD, a = rand() * Math.PI * 2, l = 5 + rand() * 10;
+        g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); g.stroke();
+      }
+    } else {
+      // Non-repeating mineral blotches, cracks & speckles layered on Stone/Mountain/Basalt to break up any Voronoi tiling!
+      for (let ny = cy - 1; ny <= cy + 1; ny++) {
+        for (let nx = cx - 1; nx <= cx + 1; nx++) {
+          const rand = global.TerrainNoise.mulberry32(chunkSeed(nx, ny, biome === 'basalt' ? 41 : 31));
+          const bx = nx * TILE_WORLD, by = ny * TILE_WORLD;
+          for (let i = 0; i < 14; i++) {
+            const x = bx + rand() * TILE_WORLD;
+            const y = by + rand() * TILE_WORLD;
+            const rx = 24 + rand() * 58;
+            const ry = 16 + rand() * 40;
+            const rot = rand() * Math.PI;
+            const col = rand() > 0.5 ? 'rgba(255, 255, 255, 0.08)' : 'rgba(10, 12, 18, 0.16)';
+            if (x + rx < worldX - 20 || x - rx > worldX + TILE_WORLD + 20 || y + rx < worldY - 20 || y - rx > worldY + TILE_WORLD + 20) continue;
+            g.save();
+            g.translate(x, y);
+            g.rotate(rot);
+            g.fillStyle = col;
+            g.beginPath();
+            g.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+            g.fill();
+            g.restore();
+          }
+        }
+      }
+      const rand = global.TerrainNoise.mulberry32(chunkSeed(cx, cy, biome === 'basalt' ? 42 : 32));
+      g.strokeStyle = biome === 'basalt' ? 'rgba(6, 7, 12, 0.45)' : 'rgba(28, 28, 32, 0.26)';
+      g.lineWidth = 1.0;
+      for (let i = 0; i < 18; i++) {
+        const x = worldX + rand() * TILE_WORLD, y = worldY + rand() * TILE_WORLD, a = rand() * Math.PI * 2, l = 8 + rand() * 18;
+        g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); g.stroke();
+      }
+    }
+  }
+
   function bakeChunk(cx, cy) {
     const c = document.createElement('canvas');
     c.width = TILE_WORLD;
@@ -257,20 +397,16 @@
     const baseX = worldX - PAD_WORLD;
     const baseY = worldY - PAD_WORLD;
 
-    // 1. Fill full chunk with lowest -1 Mesa valley floor texture (world-aligned!)
+    // 1. Fill full chunk with lowest -1 Mesa valley floor (non-repeating organic sandstone!)
     const pats = {
-      mesa: g.createPattern(state.tiles.mesa, 'repeat'),
-      dirt: g.createPattern(state.tiles.dirt, 'repeat'),
       stone: g.createPattern(state.tiles.stone, 'repeat'),
       basalt: g.createPattern(state.tiles.basalt, 'repeat'),
     };
     g.save();
     g.translate(-worldX, -worldY);
-    g.fillStyle = pats.mesa || '#cda97e';
+    g.fillStyle = '#c59d70';
     g.fillRect(worldX, worldY, TILE_WORLD, TILE_WORLD);
-    // Subtle sunken valley shading on -1 Mesa floor
-    g.fillStyle = 'rgba(72, 42, 18, 0.10)';
-    g.fillRect(worldX, worldY, TILE_WORLD, TILE_WORLD);
+    drawOrganicSurfaceDetail(g, 'mesa', cx, cy, worldX, worldY);
 
     // 2. Sample heightfield once on padded 60x60 grid
     let maxVal = -9;
@@ -297,28 +433,18 @@
       const stepH = tier.h * hMult;
       const topH = prevH + stepH;
 
-      // Build filled top mask path using a padded marching-squares contour
-      // Close any open polylines neatly outside the visible chunk bounds
+      // Build filled top mask path (NEVER skip when loops.length === 0 — full-chunk interior plateaus must still fill!)
       const loops = extractLoops(scratchField, tier.thresh, baseX, baseY);
-      if (loops.length === 0) {
-        prevH = topH;
-        continue;
-      }
-
-      // Build unified clip/fill Path2D (for interior cells where field > thresh, also support full-chunk fill)
-      const topPath = new Path2D();
-      // Check if chunk corners are inside this tier (handles plateaus wider than a single chunk!)
       const minB = baseX, maxB = baseX + (GRID_PAD - 1) * CELL;
       const minBy = baseY, maxBy = baseY + (GRID_PAD - 1) * CELL;
 
-      // Simple bulletproof polygon fill: build closed region via cell-run scanlines or closed loops!
-      // For open contours hitting the padded boundary, stitch along the padded border clockwise!
       const closedPolys = buildClosedPolygons(loops, scratchField, tier.thresh, minB, maxB, minBy, maxBy);
       if (closedPolys.length === 0) {
         prevH = topH;
         continue;
       }
 
+      const topPath = new Path2D();
       for (let i = 0; i < closedPolys.length; i++) {
         const pts = closedPolys[i];
         topPath.moveTo(pts[0].x, pts[0].y);
@@ -389,17 +515,18 @@
         }
       }
 
-      // 3c. Top plateau face at y - topH using this tier's material texture!
+      // 3c. Top plateau face at y - topH with non-repeating organic surface detail!
       g.save();
       g.translate(0, -topH);
-      g.fillStyle = pats[tier.tex] || '#8d6642';
-      g.fill(topPath, 'evenodd');
-      g.fillStyle = tier.topTint;
+      g.fillStyle = tier.tex === 'dirt' ? '#8c6541' : (pats[tier.tex] || '#7f7d7b');
       g.fill(topPath, 'evenodd');
 
-      // Warm top-left rim highlight
       g.save();
       g.clip(topPath, 'evenodd');
+      drawOrganicSurfaceDetail(g, tier.tex, cx, cy, worldX, worldY);
+      g.fillStyle = tier.topTint;
+      g.fillRect(worldX - PAD_WORLD, worldY - PAD_WORLD, TILE_WORLD + PAD_WORLD * 2, TILE_WORLD + PAD_WORLD * 2);
+      // Warm top-left rim highlight
       g.translate(0, 1.4);
       g.strokeStyle = tier.level >= 2 ? 'rgba(255, 255, 255, 0.14)' : 'rgba(248, 226, 196, 0.22)';
       g.lineWidth = 2.2;
