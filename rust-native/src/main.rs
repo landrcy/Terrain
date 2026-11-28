@@ -584,29 +584,28 @@ async fn main() {
         if is_key_pressed(KeyCode::LeftBracket) { brush_size = (brush_size - 16.0).max(16.0); }
         if is_key_pressed(KeyCode::RightBracket) { brush_size = (brush_size + 16.0).min(240.0); }
 
-        if is_key_pressed(KeyCode::Space) {
-            if battle_active || !saved.is_empty() {
-                battle_active = false;
-                arrows.clear();
-                stuck_arrows.clear();
-                bullets.clear();
-                rockets.clear();
-                paint_drops.clear();
-                paint_splats.clear();
-                shockwaves.clear();
-                puffs.clear();
-                if !saved.is_empty() {
-                    guys.clear();
-                    for sg in &saved {
-                        guys.push(make_guy(next_id, sg.x, sg.y, Some(sg.team), sg.ut));
-                        next_id += 1;
-                    }
-                    saved.clear();
+        let do_reset = is_key_pressed(KeyCode::R) || (is_key_pressed(KeyCode::Space) && (battle_active || !saved.is_empty()));
+        if do_reset {
+            battle_active = false;
+            arrows.clear();
+            stuck_arrows.clear();
+            bullets.clear();
+            rockets.clear();
+            paint_drops.clear();
+            paint_splats.clear();
+            shockwaves.clear();
+            puffs.clear();
+            if !saved.is_empty() {
+                guys.clear();
+                for sg in &saved {
+                    guys.push(make_guy(next_id, sg.x, sg.y, Some(sg.team), sg.ut));
+                    next_id += 1;
                 }
-            } else {
-                saved = guys.iter().map(|g| SavedGuy { x: g.x, y: g.y, team: g.team, ut: g.ut }).collect();
-                battle_active = true;
+                saved.clear();
             }
+        } else if is_key_pressed(KeyCode::Space) {
+            saved = guys.iter().map(|g| SavedGuy { x: g.x, y: g.y, team: g.team, ut: g.ut }).collect();
+            battle_active = true;
         }
         if is_key_pressed(KeyCode::C) {
             battle_active = false;
