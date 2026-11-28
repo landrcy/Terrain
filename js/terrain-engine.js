@@ -352,13 +352,17 @@
     /** Vertical lift (px) for each rising 3D hill tier (0 = lower hill, 1 = mid ridge, 2 = high peak) */
     getHillTierStep(styleKey, tierIdx) {
       const hillAmt = this.params.hillAnomalies || 0;
-      if (Math.abs(hillAmt) <= 0.02 || styleKey === 'ice' || styleKey === 'cookie' || this.params.smoothHills) return 0;
+      const layer = this.layers[styleKey];
+      const hasClumps = layer && layer.clumpChunks && layer.clumpChunks.size > 0;
+      if (styleKey === 'ice') return 0;
+      if (!hasClumps && (Math.abs(hillAmt) <= 0.02 || styleKey === 'cookie' || this.params.smoothHills)) return 0;
       const baseH = this.getLayerHeight(styleKey);
       if (Math.abs(baseH) <= 0.5) return 0;
-      const sign = hillAmt < 0 ? -1 : 1;
-      const mag = Math.abs(hillAmt);
+      const effAmt = hasClumps && Math.abs(hillAmt) <= 0.02 ? 0.68 : hillAmt;
+      const sign = effAmt < 0 ? -1 : 1;
+      const mag = Math.abs(effAmt);
       const liftScale = 0.5 + Math.min(1.2, mag) * 0.42 + Math.max(0, mag - 1.2) * 0.16;
-      const stepBase = baseH * 0.36 * liftScale * sign;
+      const stepBase = Math.max(4.5, baseH * 0.38 * liftScale) * sign;
       return tierIdx === 0 ? stepBase : tierIdx === 1 ? stepBase * 0.85 : stepBase * 0.72;
     }
 
@@ -1974,7 +1978,7 @@
               const cv = cArr ? cArr[i] : 0;
               if (useRaisedHills) {
                 // Grow brush (+cv) directly raises smooth 3D positive clumps (1, 2, 3 layers UP!)
-                const hn = (hArr ? hArr[i] : 0) + cv * 0.65;
+                const hn = (hArr ? hArr[i] : 0) + cv * 0.88;
                 h1Arr[i] = smax(d + 5.5, (thresh1 - hn) * 44, 14);
                 h2Arr[i] = smax(d + 12.5, (thresh2 - hn) * 44, 12);
                 h3Arr[i] = smax(d + 19.5, (thresh3 - hn) * 44, 10);
