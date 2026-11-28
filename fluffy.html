@@ -1743,7 +1743,7 @@
           y: sy,
           vx: Math.cos(ang) * spd,
           vy: Math.sin(ang) * spd,
-          life: 0.55,
+          life: 2.5, // Keeps screaming across the whole battlefield (~5,300px) until 800 dmg is spent or hits Basalt!
         });
         shooter.muzzleFlash = 1.2;
         puffs.push({
@@ -2494,12 +2494,14 @@
             if (!nearest || nearest.hp <= 0 || nearest.team === g.team || deadSet.has(nearest) || g.retargetTimer <= 0) {
               nearest = null;
               g.retargetTimer = 0.14 + Math.random() * 0.10;
-              // Fast local spatial grid check first (only checks 110px around guy!)
+              // Fast local spatial grid check first — adds slight distance fuzz so guys randomly spread across similarly-close enemies!
               let localChecks = 0;
+              let bestScore = Infinity;
               forEachGuyInRadius(g.x, g.y, 110, (o) => {
                 if (o.team === g.team || o.hp <= 0 || deadSet.has(o)) return;
                 const d = Math.hypot(o.x - g.x, o.y - g.y);
-                if (d < bestDist) { bestDist = d; nearest = o; }
+                const score = d + Math.random() * 36;
+                if (score < bestScore) { bestScore = score; bestDist = d; nearest = o; }
                 if (++localChecks >= 24) return true;
               });
               // O(1) sampled fallback across enemy teams (NEVER scans all 4,000 guys!)
@@ -2648,7 +2650,7 @@
                       : isHobbit ? (0.34 + Math.random() * 0.14)
                       : (0.36 + Math.random() * 0.14);
 
-                    const dmg = isZombie ? (6 + Math.random() * 3)
+                    const dmg = isZombie ? (9 + Math.random() * 4.5)
                       : isShield ? (16 + Math.random() * 8)
                       : isHobbit ? (7 + Math.random() * 5)
                       : (20 + Math.random() * 10);
