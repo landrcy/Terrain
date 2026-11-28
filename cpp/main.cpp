@@ -27,14 +27,23 @@ namespace {
 
 struct ChunkJob {
     int cx, cy;
+    int lod; // 1 = detail (384u), 4 = regional (1536u), 16 = planet (6144u)
     uint32_t gen;
 };
 
 struct CompletedChunk {
     int cx, cy;
+    int lod;
     uint32_t gen;
     std::shared_ptr<BakedChunk> data;
 };
+
+inline uint64_t lodChunkKey(int lod, int cx, int cy) noexcept {
+    uint64_t a = static_cast<uint64_t>(static_cast<uint32_t>(cx) & 0xFFFFFFu);
+    uint64_t b = static_cast<uint64_t>(static_cast<uint32_t>(cy) & 0xFFFFFFu);
+    uint64_t l = static_cast<uint64_t>(lod & 0xFFu);
+    return (l << 48) | (a << 24) | b;
+}
 
 struct AppState {
     World world;
@@ -59,8 +68,8 @@ struct AppState {
     std::atomic<uint32_t> worldGen{1};
     double fps = 60.0;
 
-    std::unordered_map<int64_t, std::shared_ptr<BakedChunk>> chunkCache;
-    std::unordered_set<int64_t> inFlight;
+    std::unordered_map<uint64_t, std::shared_ptr<BakedChunk>> chunkCache;
+    std::unordered_set<uint64_t> inFlight;
 
     // Multi-threaded worker pool for instant chunk baking across all CPU cores!
     std::vector<std::thread> workers;
@@ -76,7 +85,7 @@ struct AppState {
     BITMAPINFO bmi{};
 
     void startWorkers() {
-        unsigned nThreads = std::max(2u, std::min(8u, std::thread::hardware_concurrency()));
+        unsigned nThreads = std::max(4u, std::thread::hardware_concurrency());
         for (unsigned i = 0; i < nThreads; ++i) {
             workers.emplace_back([this]() {
                 while (running.load(std::memory_order_relaxed)) {
@@ -89,10 +98,10 @@ struct AppState {
                         jobQueue.pop_front();
                     }
                     if (job.gen != worldGen.load(std::memory_order_relaxed)) continue;
-                    auto baked = bakeChunkCPU(world, job.cx, job.cy);
+                    auto baked = bakeChunkCPU(world, job.cx, job.cy, job.lod);
                     {
                         std::lock_guard lk(doneMtx);
-                        doneQueue.push_back({ job.cx, job.cy, job.gen, std::move(baked) });
+                        doneQueue.push_back({ job.cx, job.cy, job.lod, job.gen, std::move(baked) });
                     }
                 }
             });
@@ -146,23 +155,25 @@ struct AppState {
         screenToWorld(sx, sy, wx, wy);
         world.applyPaintBrush(wx, wy, brushRadius, tool, dtScale);
 
+        int lod = zoom < 0.055 ? 16 : (zoom < 0.22 ? 4 : 1);
+        float span = static_cast<float>(TILE_WORLD * lod);
         float padX = brushRadius + 32.0f;
         float padTop = brushRadius + 220.0f * world.cfg.heightScale;
         float padBot = brushRadius + 32.0f;
-        int cx0 = static_cast<int>(std::floor((wx - padX) / TILE_WORLD));
-        int cx1 = static_cast<int>(std::floor((wx + padX) / TILE_WORLD));
-        int cy0 = static_cast<int>(std::floor((wy - padTop) / TILE_WORLD));
-        int cy1 = static_cast<int>(std::floor((wy + padBot) / TILE_WORLD));
+        int cx0 = static_cast<int>(std::floor((wx - padX) / span));
+        int cx1 = static_cast<int>(std::floor((wx + padX) / span));
+        int cy0 = static_cast<int>(std::floor((wy - padTop) / span));
+        int cy1 = static_cast<int>(std::floor((wy + padBot) / span));
 
         uint32_t gen = worldGen.load();
         std::lock_guard lk(queueMtx);
         for (int cy = cy0; cy <= cy1; ++cy) {
             for (int cx = cx0; cx <= cx1; ++cx) {
-                int64_t k = chunkKey(cx, cy);
+                uint64_t k = lodChunkKey(lod, cx, cy);
                 auto it = chunkCache.find(k);
                 if (it != chunkCache.end()) it->second->dirty = true;
                 if (inFlight.insert(k).second) {
-                    jobQueue.push_front({ cx, cy, gen });
+                    jobQueue.push_front({ cx, cy, lod, gen });
                 }
             }
         }
@@ -211,7 +222,7 @@ struct AppState {
             }
             uint32_t curGen = worldGen.load();
             for (auto& c : ready) {
-                int64_t k = chunkKey(c.cx, c.cy);
+                uint64_t k = lodChunkKey(c.lod, c.cx, c.cy);
                 inFlight.erase(k);
                 if (c.gen != curGen) continue;
                 c.data->lastUsed = frameCount;
@@ -225,15 +236,19 @@ struct AppState {
         double zx = zoom;
         double zy = zoom * ySquash;
 
+        // Automatic 3-tier LOD (1x detail -> 4x regional -> 16x planet scale!) so you can scroll out forever!
+        int lod = zoom < 0.055 ? 16 : (zoom < 0.22 ? 4 : 1);
+        double chunkWorld = static_cast<double>(TILE_WORLD * lod);
+
         double minX = -camX / zx;
         double maxX = (viewW - camX) / zx;
         double minY = -camY / zy;
         double maxY = (viewH - camY) / zy;
 
-        int cx0 = static_cast<int>(std::floor(minX / TILE_WORLD)) - 1;
-        int cx1 = static_cast<int>(std::floor(maxX / TILE_WORLD)) + 1;
-        int cy0 = static_cast<int>(std::floor(minY / TILE_WORLD)) - 1;
-        int cy1 = static_cast<int>(std::floor(maxY / TILE_WORLD)) + 1;
+        int cx0 = static_cast<int>(std::floor(minX / chunkWorld)) - 1;
+        int cx1 = static_cast<int>(std::floor(maxX / chunkWorld)) + 1;
+        int cy0 = static_cast<int>(std::floor(minY / chunkWorld)) - 1;
+        int cy1 = static_cast<int>(std::floor(maxY / chunkWorld)) + 1;
 
         uint32_t curGen = worldGen.load();
         bool anyVisibleWater = false;
@@ -243,14 +258,14 @@ struct AppState {
 
         for (int cy = cy0; cy <= cy1; ++cy) {
             for (int cx = cx0; cx <= cx1; ++cx) {
-                int64_t k = chunkKey(cx, cy);
+                uint64_t k = lodChunkKey(lod, cx, cy);
                 auto it = chunkCache.find(k);
                 if (it != chunkCache.end()) {
                     it->second->lastUsed = frameCount;
                     if (it->second->hasWater) anyVisibleWater = true;
                 } else if (inFlight.find(k) == inFlight.end()) {
                     double d2 = (cx - midCx) * (cx - midCx) + (cy - midCy) * (cy - midCy);
-                    toEnqueue.push_back({ d2, { cx, cy, curGen } });
+                    toEnqueue.push_back({ d2, { cx, cy, lod, curGen } });
                 }
             }
         }
@@ -260,7 +275,7 @@ struct AppState {
                 [](const auto& a, const auto& b) { return a.first < b.first; });
             std::lock_guard lk(queueMtx);
             for (const auto& item : toEnqueue) {
-                int64_t k = chunkKey(item.second.cx, item.second.cy);
+                uint64_t k = lodChunkKey(item.second.lod, item.second.cx, item.second.cy);
                 if (inFlight.insert(k).second) {
                     jobQueue.push_back(item.second);
                 }
@@ -268,10 +283,10 @@ struct AppState {
             queueCv.notify_all();
         }
 
-        // Evict distant chunks if cache exceeds 600
-        if (chunkCache.size() > 600) {
+        // Generous 2,400-chunk cache (only ~150MB) so revisiting zoomed areas is instant!
+        if (chunkCache.size() > 2400) {
             for (auto it = chunkCache.begin(); it != chunkCache.end(); ) {
-                if (it->second->lastUsed + 120 < frameCount) it = chunkCache.erase(it);
+                if (it->second->lastUsed + 180 < frameCount) it = chunkCache.erase(it);
                 else ++it;
             }
         }
@@ -290,18 +305,18 @@ struct AppState {
         const float wScale = static_cast<float>(WS) / WaterBlobTile::WORLD_SPAN;
 
         for (int cy = cy0; cy <= cy1; ++cy) {
-            int sy0 = static_cast<int>(std::floor(camY + cy * TILE_WORLD * zy));
-            int sy1 = static_cast<int>(std::floor(camY + (cy + 1) * TILE_WORLD * zy));
+            int sy0 = static_cast<int>(std::floor(camY + cy * chunkWorld * zy));
+            int sy1 = static_cast<int>(std::floor(camY + (cy + 1) * chunkWorld * zy));
             int sh = sy1 - sy0;
             if (sh <= 0 || sy1 <= 0 || sy0 >= viewH) continue;
 
             for (int cx = cx0; cx <= cx1; ++cx) {
-                auto it = chunkCache.find(chunkKey(cx, cy));
+                auto it = chunkCache.find(lodChunkKey(lod, cx, cy));
                 if (it == chunkCache.end()) continue;
                 const BakedChunk& ch = *it->second;
 
-                int sx0 = static_cast<int>(std::floor(camX + cx * TILE_WORLD * zx));
-                int sx1 = static_cast<int>(std::floor(camX + (cx + 1) * TILE_WORLD * zx));
+                int sx0 = static_cast<int>(std::floor(camX + cx * chunkWorld * zx));
+                int sx1 = static_cast<int>(std::floor(camX + (cx + 1) * chunkWorld * zx));
                 int sw = sx1 - sx0;
                 if (sw <= 0 || sx1 <= 0 || sx0 >= viewW) continue;
 
@@ -424,9 +439,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
         ScreenToClient(hwnd, &pt);
         int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-        double factor = delta > 0 ? 1.14 : (1.0 / 1.14);
+        double factor = delta > 0 ? 1.18 : (1.0 / 1.18);
         double prev = g_app->zoom;
-        double next = std::clamp(prev * factor, 0.20, 2.80);
+        double next = std::clamp(prev * factor, 0.008, 24.0); // Keep scrolling out to planet scale or way in!
         double ratio = next / prev;
         g_app->camX = pt.x - (pt.x - g_app->camX) * ratio;
         g_app->camY = pt.y - (pt.y - g_app->camY) * ratio;
