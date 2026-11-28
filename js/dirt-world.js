@@ -82,6 +82,7 @@
     heatNoise: null,
     moistureNoise: null,
     riverNoise: null,
+    canyonNoise: null,
     cam: { x: 0, y: 0, zoom: 0.72 },
     viewW: window.innerWidth,
     viewH: window.innerHeight,
@@ -118,6 +119,7 @@
     state.heatNoise = new global.TerrainNoise.Noise2D(seed + 27409);
     state.moistureNoise = new global.TerrainNoise.Noise2D(seed + 35713);
     state.riverNoise = new global.TerrainNoise.Noise2D(seed + 49157);
+    state.canyonNoise = new global.TerrainNoise.Noise2D(seed + 61231);
     state.chunkCache.clear();
     state.editChunks.clear();
   }
@@ -262,6 +264,43 @@
     return { depth, bank };
   }
 
+  /**
+   * Deep layered canyons & branching side-ravines ONLY inside large Mesa regions!
+   * Returns 0..1 (0 = rim plateau, 1 = deep canyon gorge floor)
+   */
+  function sampleMesaCanyon(wx, wy, heat) {
+    // Strictly inside Mesa heat band (+2)
+    const tMesaCore = smoothstep(1.38, 1.82, heat) * (1.0 - smoothstep(2.18, 2.62, heat));
+    if (tMesaCore <= 0.01) return 0;
+
+    // Require a genuinely LARGE Mesa zone (check broad neighborhood is also Mesa!)
+    const hN = sampleHeat(wx, wy - 240);
+    const hS = sampleHeat(wx, wy + 240);
+    const hE = sampleHeat(wx + 240, wy);
+    const hW = sampleHeat(wx - 240, wy);
+    const minH = Math.min(hN, hS, hE, hW);
+    const maxH = Math.max(hN, hS, hE, hW);
+    const largeMask = smoothstep(1.22, 1.60, minH) * (1.0 - smoothstep(2.40, 2.78, maxH));
+    const mask = tMesaCore * largeMask;
+    if (mask <= 0.02) return 0;
+
+    const c = state.canyonNoise;
+    const w = state.warpNoise;
+    const cx = wx + w.sample(wx * 0.0011 - 22.4, wy * 0.0011 + 58.1) * 185;
+    const cy = wy + w.sample(wx * 0.0011 + 71.3, wy * 0.0011 - 34.7) * 185;
+
+    // Main winding deep canyon gorge
+    const dMain = Math.abs(c.sample(cx * 0.00088, cy * 0.00088));
+    const mainGorge = smoothstep(0.16, 0.0, dMain);
+
+    // Branching jagged side ravines & deep inlets cutting into the canyon walls
+    const dBranch = Math.abs(c.sample(cx * 0.00175 + 48.2, cy * 0.00175 - 29.5));
+    const branchMask = smoothstep(0.28, 0.02, dMain); // Side inlets branch off near the main canyon!
+    const sideInlet = smoothstep(0.11, 0.0, dBranch) * branchMask * 0.88;
+
+    return Math.max(mainGorge, sideInlet) * mask;
+  }
+
   function sampleDirtHeight(wx, wy, heatVal) {
     const g = state.noise;
     const w = state.warpNoise;
@@ -292,15 +331,28 @@
       h = h + (desertH - h) * tDesert;
     }
 
-    // Distinct Mesa (+2) terrain shape: flat-topped canyon plateaus & sharper terrace drops
+    // Distinct Mesa (+2) terrain shape: elevated flat-topped plateaus + deep layered canyons in large Mesas!
     const tMesa = smoothstep(1.25, 1.85, heat) * (1.0 - smoothstep(2.25, 2.85, heat));
-    if (tMesa > 0.001 && h < 0.24) {
+    if (tMesa > 0.001 && h < 0.28) {
+      // Lift broad Mesa plateaus slightly so canyons can slice deeply through many crisp strata layers!
+      const lifted = h + 0.18 * tMesa;
       const stepScale = 5.2;
-      const s = h * stepScale;
+      const s = lifted * stepScale;
       const floored = Math.floor(s);
       const frac = s - floored;
       const terraced = (floored + smoothstep(0.18, 0.82, frac)) / stepScale;
-      h = h + (terraced - h) * (tMesa * 0.72);
+      h = h + (terraced - h) * (tMesa * 0.78);
+
+      // Deep layered canyons & branching ravines ONLY inside large Mesa regions!
+      const canyon = sampleMesaCanyon(wx, wy, heat);
+      if (canyon > 0.005) {
+        // Stepped/benched ravine walls cascading down to a narrow canyon river at the very bottom!
+        const cSteps = canyon * 4.5;
+        const cFl = Math.floor(cSteps);
+        const cFr = cSteps - cFl;
+        const steppedCanyon = (cFl + smoothstep(0.12, 0.88, cFr)) / 4.5;
+        h -= steppedCanyon * 1.08;
+      }
     }
 
     // TRUE 3D RIVER CARVING: indent terrain smoothly down into a real recessed riverbed below waterLevel!
@@ -372,10 +424,11 @@
     return Math.max(-5, Math.min(5, baseHeat - altCool));
   }
 
-  /** Local water table: wetter climates form lakes & seas, dry deserts stay mostly sandy */
+  /** Local water table: wetter climates form lakes & seas, dry deserts & mesa canyons stay mostly dry */
   function getWaterLevel(heat, moist) {
     const tDesert = smoothstep(2.2, 3.1, heat);
-    return -0.50 + (moist - 0.5) * 0.16 - tDesert * 0.26;
+    const tMesa = smoothstep(1.3, 1.85, heat) * (1.0 - tDesert);
+    return -0.50 + (moist - 0.5) * 0.16 - tDesert * 0.26 - tMesa * 0.22;
   }
 
   function getGroundBiomeName(heat, moist) {
@@ -397,12 +450,15 @@
     }
     let level = -4;
     let name = getGroundBiomeName(baseHeat, moist);
+    if (name === 'Mesa' && sampleMesaCanyon(wx, wy, baseHeat) > 0.28) name = 'Mesa Canyon';
     for (let t = 0; t < TIERS.length; t++) {
       const tier = TIERS[t];
       if (tier.level === 6 && effHeat > -3.0) continue;
       if (v >= tier.thresh) {
         level = tier.level;
-        name = tier.tex === 'ground' ? getGroundBiomeName(baseHeat, moist) : tier.name;
+        name = tier.tex === 'ground'
+          ? (sampleMesaCanyon(wx, wy, baseHeat) > 0.28 ? 'Mesa Canyon' : getGroundBiomeName(baseHeat, moist))
+          : tier.name;
       }
     }
     return { level, name, heat: effHeat, moist, isWater: false };
@@ -945,304 +1001,6 @@
     if (cur !== field) field.set(cur.subarray(0, W * H));
   }
 
-  // ---------------------------------------------------------------------------
-  // Stylized Cartoon-Outlined Biome Props (Pine Trees, Oaks, Cacti, Boulders, Flowers)
-  // World-space jittered grid -> 100% seamless across chunk borders, baked zero-lag!
-  // ---------------------------------------------------------------------------
-  function propHash(ix, iy, salt) {
-    let h = (ix * 374761393 + iy * 668265263 + salt * 1442695041 + state.seed * 2246822519) | 0;
-    h = Math.imul(h ^ (h >>> 13), 1274126177);
-    return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
-  }
-
-  function drawPineTree(g, x, y, sc, snowy, outW) {
-    // Soft cast shadow
-    g.fillStyle = 'rgba(14, 24, 14, 0.26)';
-    g.beginPath();
-    g.ellipse(x + 5 * sc, y + 3 * sc, 11 * sc, 6.5 * sc, 0.2, 0, Math.PI * 2);
-    g.fill();
-
-    // Trunk
-    g.fillStyle = '#4a301c';
-    g.fillRect(x - 2.3 * sc, y - 5 * sc, 4.6 * sc, 6.5 * sc);
-
-    // 3 stacked dark-emerald pine tiers (bottom -> top)
-    const tiers = [
-      { dy: -5,  r: 11.5, col: '#1c3b22', hi: '#2a5432' },
-      { dy: -12, r: 9.0,  col: '#234a2a', hi: '#34693c' },
-      { dy: -18, r: 6.2,  col: snowy ? '#e6f4fc' : '#2d5e34', hi: snowy ? '#ffffff' : '#438049' },
-    ];
-    for (let i = 0; i < 3; i++) {
-      const t = tiers[i];
-      const cy = y + t.dy * sc;
-      const r = t.r * sc;
-      g.beginPath();
-      g.moveTo(x, cy - r * 1.15);
-      g.lineTo(x + r * 0.95, cy + r * 0.55);
-      g.quadraticCurveTo(x, cy + r * 0.85, x - r * 0.95, cy + r * 0.55);
-      g.closePath();
-      g.fillStyle = t.col;
-      g.fill();
-
-      // Sunlit top-left half
-      g.beginPath();
-      g.moveTo(x, cy - r * 1.15);
-      g.lineTo(x - r * 0.15, cy + r * 0.65);
-      g.lineTo(x - r * 0.95, cy + r * 0.55);
-      g.closePath();
-      g.fillStyle = t.hi;
-      g.fill();
-
-      if (outW > 0.05) {
-        g.beginPath();
-        g.moveTo(x, cy - r * 1.15);
-        g.lineTo(x + r * 0.95, cy + r * 0.55);
-        g.quadraticCurveTo(x, cy + r * 0.85, x - r * 0.95, cy + r * 0.55);
-        g.closePath();
-        g.strokeStyle = snowy && i === 2 ? '#4d738f' : '#102213';
-        g.lineWidth = Math.max(0.9, outW * 0.72);
-        g.stroke();
-      }
-    }
-  }
-
-  function drawOakTree(g, x, y, sc, moist, outW) {
-    // Cast shadow
-    g.fillStyle = 'rgba(18, 28, 12, 0.24)';
-    g.beginPath();
-    g.ellipse(x + 5.5 * sc, y + 3.5 * sc, 12 * sc, 7 * sc, 0.15, 0, Math.PI * 2);
-    g.fill();
-
-    // Trunk
-    g.fillStyle = '#684528';
-    g.fillRect(x - 2.6 * sc, y - 9 * sc, 5.2 * sc, 10.5 * sc);
-    if (outW > 0.05) {
-      g.strokeStyle = '#332010';
-      g.lineWidth = Math.max(0.8, outW * 0.65);
-      g.strokeRect(x - 2.6 * sc, y - 9 * sc, 5.2 * sc, 10.5 * sc);
-    }
-
-    // Lush emerald in wet grass, warmer sunlit olive in dry grass
-    const rBase = Math.round(68 + (1 - moist) * 44);
-    const gBase = Math.round(134 + moist * 24);
-    const bBase = Math.round(46 - (1 - moist) * 10);
-    const colDark = `rgb(${Math.max(20, rBase - 22)},${Math.max(30, gBase - 26)},${Math.max(15, bBase - 14)})`;
-    const colMain = `rgb(${rBase},${gBase},${bBase})`;
-    const colHi   = `rgb(${Math.min(255, rBase + 28)},${Math.min(255, gBase + 30)},${Math.min(255, bBase + 16)})`;
-
-    // Multi-lobe plump cartoon canopy
-    const lobes = [
-      { ox: 4.5, oy: -13, r: 7.5, col: colDark },
-      { ox: -4.5, oy: -13.5, r: 7.8, col: colMain },
-      { ox: 0, oy: -17.5, r: 8.6, col: colMain },
-      { ox: -3.0, oy: -19.2, r: 5.0, col: colHi },
-    ];
-    for (let i = 0; i < lobes.length; i++) {
-      const l = lobes[i];
-      g.beginPath();
-      g.arc(x + l.ox * sc, y + l.oy * sc, l.r * sc, 0, Math.PI * 2);
-      g.fillStyle = l.col;
-      g.fill();
-      if (i < 3 && outW > 0.05) {
-        g.strokeStyle = '#223b16';
-        g.lineWidth = Math.max(0.9, outW * 0.68);
-        g.stroke();
-      }
-    }
-  }
-
-  function drawCactus(g, x, y, sc, flip, outW) {
-    const dir = flip ? -1 : 1;
-    // Shadow
-    g.fillStyle = 'rgba(66, 38, 18, 0.24)';
-    g.beginPath();
-    g.ellipse(x + 4.5 * sc, y + 2 * sc, 7.5 * sc, 3.8 * sc, 0, 0, Math.PI * 2);
-    g.fill();
-
-    g.lineCap = 'round';
-    g.lineJoin = 'round';
-    // Outline pass then fill pass for iconic saguaro silhouette
-    const strokeCactus = (col, lw) => {
-      g.strokeStyle = col;
-      g.lineWidth = lw;
-      // Main trunk
-      g.beginPath();
-      g.moveTo(x, y);
-      g.lineTo(x, y - 16 * sc);
-      g.stroke();
-      // Right/left upper arm
-      g.beginPath();
-      g.moveTo(x, y - 7 * sc);
-      g.lineTo(x + 5.5 * dir * sc, y - 7 * sc);
-      g.lineTo(x + 5.5 * dir * sc, y - 13 * sc);
-      g.stroke();
-      // Opposite lower arm
-      g.beginPath();
-      g.moveTo(x, y - 10 * sc);
-      g.lineTo(x - 4.8 * dir * sc, y - 10 * sc);
-      g.lineTo(x - 4.8 * dir * sc, y - 14.5 * sc);
-      g.stroke();
-    };
-    if (outW > 0.05) strokeCactus('#1f421c', 6.4 * sc + outW * 1.1);
-    strokeCactus('#4a8e43', 5.4 * sc);
-    // Sunlit highlight stripe
-    g.strokeStyle = '#73bd68';
-    g.lineWidth = 1.6 * sc;
-    g.beginPath();
-    g.moveTo(x - 1.1 * sc, y - 2 * sc);
-    g.lineTo(x - 1.1 * sc, y - 15 * sc);
-    g.stroke();
-  }
-
-  function drawBoulder(g, x, y, sc, style, outW) {
-    const rx = 7.2 * sc, ry = 5.0 * sc;
-    g.fillStyle = 'rgba(18, 16, 14, 0.24)';
-    g.beginPath();
-    g.ellipse(x + 2.8 * sc, y + 2.2 * sc, rx * 1.05, ry * 0.85, 0, 0, Math.PI * 2);
-    g.fill();
-
-    const cols = style === 'mesa'
-      ? { base: '#ad5032', hi: '#d67854', out: '#4d2012' }
-      : style === 'desert'
-        ? { base: '#c48d60', hi: '#e3b184', out: '#5e3c22' }
-        : { base: '#6e7075', hi: '#94979e', out: '#27292e' };
-
-    g.beginPath();
-    g.moveTo(x - rx, y + ry * 0.25);
-    g.lineTo(x - rx * 0.55, y - ry * 0.95);
-    g.lineTo(x + rx * 0.45, y - ry * 0.82);
-    g.lineTo(x + rx, y + ry * 0.15);
-    g.lineTo(x + rx * 0.4, y + ry * 0.72);
-    g.lineTo(x - rx * 0.65, y + ry * 0.65);
-    g.closePath();
-    g.fillStyle = cols.base;
-    g.fill();
-
-    // Sunlit top facet
-    g.beginPath();
-    g.moveTo(x - rx * 0.8, y);
-    g.lineTo(x - rx * 0.55, y - ry * 0.95);
-    g.lineTo(x + rx * 0.45, y - ry * 0.82);
-    g.lineTo(x + rx * 0.1, y - ry * 0.05);
-    g.closePath();
-    g.fillStyle = cols.hi;
-    g.fill();
-
-    if (outW > 0.05) {
-      g.beginPath();
-      g.moveTo(x - rx, y + ry * 0.25);
-      g.lineTo(x - rx * 0.55, y - ry * 0.95);
-      g.lineTo(x + rx * 0.45, y - ry * 0.82);
-      g.lineTo(x + rx, y + ry * 0.15);
-      g.lineTo(x + rx * 0.4, y + ry * 0.72);
-      g.lineTo(x - rx * 0.65, y + ry * 0.65);
-      g.closePath();
-      g.strokeStyle = cols.out;
-      g.lineWidth = Math.max(0.85, outW * 0.68);
-      g.stroke();
-    }
-  }
-
-  function drawGrassTuft(g, x, y, sc, hasFlower, flowerCol) {
-    g.strokeStyle = '#386224';
-    g.lineWidth = 1.5 * sc;
-    g.lineCap = 'round';
-    g.beginPath();
-    g.moveTo(x, y); g.lineTo(x - 3.2 * sc, y - 5.2 * sc);
-    g.moveTo(x, y); g.lineTo(x + 0.4 * sc, y - 6.2 * sc);
-    g.moveTo(x, y); g.lineTo(x + 3.5 * sc, y - 4.6 * sc);
-    g.stroke();
-    if (hasFlower) {
-      g.fillStyle = flowerCol;
-      g.beginPath();
-      g.arc(x - 2.6 * sc, y - 5.5 * sc, 1.9 * sc, 0, Math.PI * 2);
-      g.arc(x + 2.8 * sc, y - 4.8 * sc, 1.6 * sc, 0, Math.PI * 2);
-      g.fill();
-    }
-  }
-
-  function drawBiomeProps(g, tier, worldX, worldY, topH, baseX, baseY, gridW, gridH, nextThresh) {
-    if (tier.level > 3 || tier.level < -3) return;
-    const PROP_CELL = 46;
-    const pad = 28;
-    const cx0 = Math.floor((worldX - pad) / PROP_CELL);
-    const cx1 = Math.ceil((worldX + TILE_WORLD + pad) / PROP_CELL);
-    const cy0 = Math.floor((worldY + topH - pad) / PROP_CELL);
-    const cy1 = Math.ceil((worldY + topH + TILE_WORLD + pad) / PROP_CELL);
-    const outW = state.outlineWidth;
-    const flowerCols = ['#fff275', '#ffffff', '#ff9ec4', '#9be2ff'];
-
-    g.save();
-    for (let gy = cy0; gy <= cy1; gy++) {
-      for (let gx = cx0; gx <= cx1; gx++) {
-        const jx = propHash(gx, gy, 1);
-        const jy = propHash(gx, gy, 2);
-        const px = (gx + 0.16 + jx * 0.68) * PROP_CELL;
-        const py = (gy + 0.16 + jy * 0.68) * PROP_CELL;
-
-        // Check grid bounds & ensure prop is safely inside this plateau (not hanging off a cliff!)
-        const igx = Math.round((px - baseX) / CELL);
-        const igy = Math.round((py - baseY) / CELL);
-        if (igx < 2 || igx >= gridW - 2 || igy < 2 || igy >= gridH - 2) continue;
-
-        const idx = igy * gridW + igx;
-        // Must be safely inside current tier AND not covered by the next tier up
-        if (scratchTierH[idx] < 0.024) continue;
-        if (scratchTierH[idx - 1] < 0.01 || scratchTierH[idx + 1] < 0.01 ||
-            scratchTierH[idx - gridW] < 0.01 || scratchTierH[idx + gridW] < 0.01) continue;
-
-        const elev = scratchH[idx];
-        if (nextThresh !== null && elev >= nextThresh - 0.025) continue;
-        // Keep props out of rivers & water
-        if (scratchRiverD[idx] > 0.02) continue;
-        const heat = scratchHeat[idx];
-        const moist = scratchMoist[idx];
-        if (elev < getWaterLevel(heat, moist) + 0.035) continue;
-
-        const rPick = propHash(gx, gy, 3);
-        const rSize = propHash(gx, gy, 4);
-        const sc = 0.82 + rSize * 0.42;
-
-        if (tier.tex === 'ground') {
-          if (heat <= -1.5) {
-            // Dark Forest: dense layered pine trees (snow-dusted below -3 heat!)
-            const density = 0.56 + moist * 0.22;
-            if (rPick < density) {
-              drawPineTree(g, px, py, sc * 1.05, heat <= -3.0, outW);
-            }
-          } else if (heat < 1.5) {
-            // Grass: oak trees (scaled by moisture) + charming wildflowers & grass tufts
-            const treeChance = 0.10 + moist * 0.26;
-            if (rPick < treeChance) {
-              drawOakTree(g, px, py, sc, moist, outW);
-            } else if (rPick < treeChance + 0.34) {
-              const fc = flowerCols[Math.floor(propHash(gx, gy, 5) * flowerCols.length)];
-              drawGrassTuft(g, px, py, sc, rSize > 0.52, fc);
-            }
-          } else if (heat < 2.5) {
-            // Mesa: faceted terracotta red-rock boulders
-            if (rPick < 0.15) {
-              drawBoulder(g, px, py, sc * 1.05, 'mesa', outW);
-            }
-          } else {
-            // Desert: iconic saguaro cacti + occasional sandy boulders
-            if (rPick < 0.11) {
-              drawCactus(g, px, py, sc, rSize > 0.5, outW);
-            } else if (rPick < 0.18) {
-              drawBoulder(g, px, py, sc * 0.85, 'desert', outW);
-            }
-          }
-        } else if (tier.level === 2 || tier.level === 3) {
-          // Low Mountain & Mountain: sparse alpine rocks
-          if (rPick < 0.08) {
-            drawBoulder(g, px, py, sc * 0.82, 'stone', outW);
-          }
-        }
-      }
-    }
-    g.restore();
-  }
-
   /** O(1) lookup of Voronoi cell-center height (so basalt/stone cliffs finish whole polygonal blocks!) */
   function sampleVoronoiCellHeight(lookup, wx, wy) {
     const sz = lookup.size;
@@ -1426,7 +1184,6 @@
       }
 
       // Fast path: when this tier solidly covers the entire chunk, skip morph/marching-squares!
-      const nextThresh = t + 1 < TIERS.length ? TIERS[t + 1].thresh : null;
       if (minClamped > 0.08) {
         scratchPrevMargin.set(scratchTierH.subarray(0, gridLen));
         g.save();
@@ -1440,7 +1197,6 @@
         }
         g.fillStyle = tier.topTint;
         g.fillRect(worldX, worldY + topH, TILE_WORLD, TILE_WORLD);
-        drawBiomeProps(g, tier, worldX, worldY, topH, baseX, baseY, gridW, gridH, nextThresh);
         g.restore();
         prevH = topH;
         continue;
@@ -1701,8 +1457,6 @@
           g.stroke();
         }
       }
-      // Stylized biome props (pines, oaks, cacti, boulders, wildflowers) on this plateau!
-      drawBiomeProps(g, tier, worldX, worldY, topH, baseX, baseY, gridW, gridH, nextThresh);
       g.restore();
 
       prevH = topH;
