@@ -2188,8 +2188,8 @@
           facingBlend: team === 'blue' ? 1 : -1,
 
           // Combat stats
-          hp: isGiant ? 1400 : isArsenal ? 420 : isBulk ? 340 : isShield ? 260 : isFlame ? 135 : isRpg ? 90 : isSavage ? 82 : isSniper ? 75 : isBomber ? 55 : isZombie ? 50 : isHobbit ? 42 : (isArcher || isGun) ? 80 : 100,
-          maxHp: isGiant ? 1400 : isArsenal ? 420 : isBulk ? 340 : isShield ? 260 : isFlame ? 135 : isRpg ? 90 : isSavage ? 82 : isSniper ? 75 : isBomber ? 55 : isZombie ? 50 : isHobbit ? 42 : (isArcher || isGun) ? 80 : 100,
+          hp: isGiant ? 1400 : isArsenal ? 420 : isBulk ? 340 : isShield ? 260 : isFlame ? 90 : isRpg ? 90 : isSavage ? 82 : isSniper ? 75 : isBomber ? 55 : isZombie ? 50 : isHobbit ? 42 : (isArcher || isGun) ? 80 : 100,
+          maxHp: isGiant ? 1400 : isArsenal ? 420 : isBulk ? 340 : isShield ? 260 : isFlame ? 90 : isRpg ? 90 : isSavage ? 82 : isSniper ? 75 : isBomber ? 55 : isZombie ? 50 : isHobbit ? 42 : (isArcher || isGun) ? 80 : 100,
           crackVariant: Math.floor(Math.random() * 4),
           attackCooldown: (isRpg || isSniper) ? (0.6 + Math.random() * 0.5) : (Math.random() * 0.25),
           lungeT: 0,
@@ -2573,7 +2573,7 @@
             maxTrail: 10,
             sampleAcc: 0,
             team: shooter.team,
-            dmg: 7 + Math.random() * 3,
+            dmg: 4.5 + Math.random() * 2.0,
             hitIds: new Set(),
           });
         }
@@ -3796,12 +3796,12 @@
                       }
                     }
                   } else if (isFlame) {
-                    const tick = (0.065 + Math.random() * 0.025) / cdDiv;
+                    const tick = (0.10 + Math.random() * 0.03) / cdDiv;
                     fireFlameStream(g, nearest);
                     g.flameBurstTimer += tick;
                     if (g.flameBurstTimer >= 3.0) {
                       g.flameBurstTimer = 0;
-                      g.attackCooldown = 1.0 / cdDiv; // 1s fuel tank reload after 3s of shooting!
+                      g.attackCooldown = 1.6 / cdDiv; // 1.6s fuel tank reload after 3s of shooting!
                       puffs.push({
                         x: g.x - g.facing * 12,
                         y: g.y - 30,
@@ -4367,7 +4367,8 @@
               const hitCy = target.y - (isG ? 95 : 22);
               if (Math.hypot(target.x - s.x, hitCy - s.y) < hitR) {
                 s.hitIds.add(target.id);
-                target.hp -= s.dmg;
+                const flameMult = target.unitType === 'shield' ? 0.45 : 1.0;
+                target.hp -= s.dmg * flameMult;
                 target.hitFlash = 1.0;
                 target.slowTimer = Math.max(target.slowTimer, 1.4);
                 const kbMult = isG ? 0.05 : 0.45;

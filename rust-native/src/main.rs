@@ -326,7 +326,7 @@ fn make_guy(id: u32, wx: f32, wy: f32, force_team: Option<Team>, ut: UnitType) -
         UnitType::Savage => (0.308, 258.0, 82.0, 7.2, 15.0),
         UnitType::Arsenal => (0.36, 86.0, 420.0, 3.0, 8.0),
         UnitType::Bulk => (0.42, 158.0, 340.0, 4.2, 11.0),
-        UnitType::Flame => (0.308, 166.0, 135.0, 6.0, 15.0),
+        UnitType::Flame => (0.308, 162.0, 90.0, 6.0, 15.0),
         UnitType::Melee => (0.308, 204.0, 100.0, 6.0, 15.0),
     };
     Guy {
@@ -1334,11 +1334,11 @@ async fn main() {
                                         }
                                     }
                                     UnitType::Flame => {
-                                        let tick = rand::gen_range(0.065, 0.090) / cd_div;
+                                        let tick = rand::gen_range(0.10, 0.13) / cd_div;
                                         guys[i].flame_burst_t += tick;
                                         if guys[i].flame_burst_t >= 3.0 {
                                             guys[i].flame_burst_t = 0.0;
-                                            guys[i].attack_cd = 1.0 / cd_div;
+                                            guys[i].attack_cd = 1.6 / cd_div;
                                             puffs.push(Puff {
                                                 x: guys[i].x - guys[i].facing * 12.0,
                                                 y: guys[i].y - 30.0,
@@ -1373,7 +1373,7 @@ async fn main() {
                                                 trail: vec![vec2(sx, sy)],
                                                 sample_acc: 0.0,
                                                 team: Some(my_team),
-                                                dmg: rand::gen_range(7.0, 10.0),
+                                                dmg: rand::gen_range(4.5, 6.5),
                                                 hit_ids: Vec::new(),
                                             });
                                         }
@@ -1917,7 +1917,8 @@ async fn main() {
                                     let hcy = guys[j].y - if is_g { 95.0 } else { 22.0 };
                                     if (guys[j].x - sx).hypot(hcy - sy) < hit_r {
                                         swirl_smokes[i].hit_ids.push(guys[j].id);
-                                        guys[j].hp -= swirl_smokes[i].dmg;
+                                        let fm = if guys[j].ut == UnitType::Shield { 0.45 } else { 1.0 };
+                                        guys[j].hp -= swirl_smokes[i].dmg * fm;
                                         guys[j].hit_flash = 1.0;
                                         guys[j].slow_t = guys[j].slow_t.max(1.4);
                                         let kbm = if is_g { 0.05 } else { 0.45 };
