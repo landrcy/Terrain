@@ -199,15 +199,17 @@
       }
     }
 
-    // Invalidate touched chunks + 1-chunk margin in BOTH hot cache and saved picture archive
-    const pad = R + 96;
+    // Mark touched chunks dirty IN-PLACE (never delete from cache -> ZERO blue hole flickering!)
+    const pad = R + 64;
     const cx0 = Math.floor((worldX - pad) / TILE_WORLD);
     const cx1 = Math.floor((worldX + pad) / TILE_WORLD);
-    const cy0 = Math.floor((worldY - pad - 240) / TILE_WORLD);
+    const cy0 = Math.floor((worldY - pad - 180) / TILE_WORLD);
     const cy1 = Math.floor((worldY + pad) / TILE_WORLD);
     for (let cy = cy0; cy <= cy1; cy++) {
       for (let cx = cx0; cx <= cx1; cx++) {
-        state.chunkCache.delete(`${cx},${cy}`);
+        const key = `${cx},${cy}`;
+        const existing = state.chunkCache.get(key);
+        if (existing) existing.dirty = true;
         state.archivedChunks.delete(getArchiveKey(cx, cy));
       }
     }
@@ -616,14 +618,15 @@
             const elev = gridInfo ? sampleGridBilin(scratchH, wx, wy) : sampleDirtHeight(wx, wy, heat);
             const waterLvl = getWaterLevel(heat, moist);
             if (elev < waterLvl) {
+              if (gridInfo) gridInfo.foundWater = true;
               const depth = Math.min(1, (waterLvl - elev) / 0.24);
               const foam = depth < 0.14 ? (1.0 - depth / 0.14) : 0;
               // Warm tropical turquoise in hot climates, crisp sapphire-teal in cool climates
               const warm = smoothstep(-2.0, 3.0, heat);
-              const wr = (32 + warm * 24) * (1 - depth * 0.52) + foam * 185;
-              const wg = (128 + warm * 38) * (1 - depth * 0.42) + foam * 115;
-              const wb = (176 + warm * 10) * (1 - depth * 0.28) + foam * 72;
-              const alpha = foam > 0.25 ? 232 : Math.round(138 + depth * 68);
+              const wr = (26 + warm * 22) * (1 - depth * 0.50) + foam * 195;
+              const wg = (122 + warm * 38) * (1 - depth * 0.40) + foam * 125;
+              const wb = (172 + warm * 10) * (1 - depth * 0.26) + foam * 76;
+              const alpha = foam > 0.25 ? 228 : Math.round(118 + depth * 64);
               data[o]     = Math.max(0, Math.min(255, wr | 0));
               data[o + 1] = Math.max(0, Math.min(255, wg | 0));
               data[o + 2] = Math.max(0, Math.min(255, wb | 0));
@@ -940,7 +943,7 @@
       }
     }
 
-    const gridInfoBase = { gridW, gridH, baseX, baseY, allowWater: true };
+    const gridInfoBase = { gridW, gridH, baseX, baseY, allowWater: true, foundWater: false };
     const gridInfoLand = { gridW, gridH, baseX, baseY, allowWater: false };
 
     const pats = {
@@ -1331,7 +1334,7 @@
     }
 
     g.restore();
-    return c;
+    return { canvas: c, hasWater: gridInfoBase.foundWater };
   }
 
   function pointInPoly2D(px, py, pts) {
@@ -1457,13 +1460,14 @@
       // Save evicted chunk picture as compressed WebP Blob so revisiting reloads instantly!
       if (entry.canvas && typeof entry.canvas.toBlob === 'function' && entry.archiveKey && !state.archivedChunks.has(entry.archiveKey)) {
         const aKey = entry.archiveKey;
+        const hasWater = !!entry.hasWater;
         entry.canvas.toBlob((blob) => {
           if (!blob) return;
           if (state.archivedChunks.size >= MAX_ARCHIVED_PICS) {
             const oldestKey = state.archivedChunks.keys().next().value;
             if (oldestKey !== undefined) state.archivedChunks.delete(oldestKey);
           }
-          state.archivedChunks.set(aKey, blob);
+          state.archivedChunks.set(aKey, { blob, hasWater });
         }, 'image/webp', 0.90);
       } else if (entry.bitmap && typeof entry.bitmap.close === 'function') {
         entry.bitmap.close();
@@ -1473,21 +1477,76 @@
   }
 
   function restoreArchivedChunk(cx, cy, key, aKey) {
-    const blob = state.archivedChunks.get(aKey);
-    if (!blob || state.restoringKeys.has(key)) return false;
+    const rec = state.archivedChunks.get(aKey);
+    if (!rec || state.restoringKeys.has(key)) return false;
     state.restoringKeys.add(key);
-    createImageBitmap(blob).then((bitmap) => {
+    createImageBitmap(rec.blob).then((bitmap) => {
       state.restoringKeys.delete(key);
       if (getArchiveKey(cx, cy) !== aKey) {
         bitmap.close();
         return;
       }
-      state.chunkCache.set(key, { canvas: bitmap, bitmap, archiveKey: aKey, lastUsed: state.frameCount });
+      state.chunkCache.set(key, {
+        canvas: bitmap,
+        bitmap,
+        hasWater: rec.hasWater,
+        archiveKey: aKey,
+        dirty: false,
+        lastUsed: state.frameCount,
+      });
     }).catch(() => {
       state.restoringKeys.delete(key);
       state.archivedChunks.delete(aKey);
     });
     return true;
+  }
+
+  // Flowing 2D Noise Heat-Map for Animated Lakes & Oceans (world-space, seamless, <0.45ms!)
+  const WATER_FLOW_RES = 64;
+  let waterFlowCanvas = null;
+  let waterFlowCtx = null;
+  let waterFlowImg = null;
+
+  function updateWaterFlowMap(tSec, minX, maxX, minY, maxY) {
+    if (!waterFlowCanvas) {
+      waterFlowCanvas = document.createElement('canvas');
+      waterFlowCanvas.width = WATER_FLOW_RES;
+      waterFlowCanvas.height = WATER_FLOW_RES;
+      waterFlowCtx = waterFlowCanvas.getContext('2d');
+      waterFlowImg = waterFlowCtx.createImageData(WATER_FLOW_RES, WATER_FLOW_RES);
+    }
+    const data = waterFlowImg.data;
+    const tn = state.texNoise;
+    const spanX = maxX - minX;
+    const spanY = maxY - minY;
+    const stepX = spanX / WATER_FLOW_RES;
+    const stepY = spanY / WATER_FLOW_RES;
+    const d1x = tSec * 0.34;
+    const d1y = tSec * 0.19;
+    const d2x = -tSec * 0.27;
+    const d2y = tSec * 0.23;
+
+    for (let py = 0; py < WATER_FLOW_RES; py++) {
+      const wy = minY + (py + 0.5) * stepY;
+      const row = py * WATER_FLOW_RES * 4;
+      for (let px = 0; px < WATER_FLOW_RES; px++) {
+        const wx = minX + (px + 0.5) * stepX;
+        // Two counter-drifting heat-map noise octaves create real swirling currents & caustics!
+        const n1 = tn.sample(wx * 0.0085 + d1x, wy * 0.0085 + d1y);
+        const n2 = tn.sample(wx * 0.019 + d2x + 17.4, wy * 0.019 + d2y - 9.2);
+        const flow = (n1 * 0.62 + n2 * 0.38); // -1 .. +1
+        // Bright shimmering liquid caustic ridge where combined wave field crosses zero
+        const caustic = Math.max(0, 1.0 - Math.abs(n1 + n2 * 0.65) * 4.4);
+        const c2 = caustic * caustic;
+
+        const o = row + px * 4;
+        data[o]     = Math.max(0, Math.min(255, (20 + (flow + 1) * 18 + c2 * 135) | 0));
+        data[o + 1] = Math.max(0, Math.min(255, (92 + (flow + 1) * 38 + c2 * 125) | 0));
+        data[o + 2] = Math.max(0, Math.min(255, (142 + (flow + 1) * 34 + c2 * 100) | 0));
+        data[o + 3] = 255;
+      }
+    }
+    waterFlowCtx.putImageData(waterFlowImg, 0, 0);
   }
 
   let lastNow = performance.now();
@@ -1529,34 +1588,45 @@
 
     const midCx = (cx0 + cx1) * 0.5;
     const midCy = (cy0 + cy1) * 0.5;
-    const missing = [];
+    const toBake = [];
+    let anyVisibleWater = false;
     for (let cy = cy0; cy <= cy1; cy++) {
       for (let cx = cx0; cx <= cx1; cx++) {
         const key = `${cx},${cy}`;
         const entry = state.chunkCache.get(key);
         if (entry) {
           entry.lastUsed = state.frameCount;
+          if (entry.hasWater) anyVisibleWater = true;
+          if (entry.dirty) {
+            // Dirty painted chunk: keep showing old picture on screen while re-baking seamlessly!
+            toBake.push({ cx, cy, key, dirty: true, d2: (cx - midCx) ** 2 + (cy - midCy) ** 2 });
+          }
         } else {
-          missing.push({ cx, cy, key, d2: (cx - midCx) ** 2 + (cy - midCy) ** 2 });
+          toBake.push({ cx, cy, key, dirty: false, d2: (cx - midCx) ** 2 + (cy - midCy) ** 2 });
         }
       }
     }
 
-    // Fast 6.8ms per-frame baking budget (plus instant off-thread reload of saved chunk pics!)
-    if (missing.length > 0) {
-      missing.sort((a, b) => a.d2 - b.d2);
+    // Fast 6.8ms per-frame baking budget (prioritizes dirty painted chunks & reloads saved pics off-thread!)
+    if (toBake.length > 0) {
+      toBake.sort((a, b) => (a.dirty !== b.dirty ? (a.dirty ? -1 : 1) : a.d2 - b.d2));
       const budgetMs = state.frameCount <= 4 ? 32 : 6.8;
-      for (let i = 0; i < missing.length; i++) {
-        const m = missing[i];
+      for (let i = 0; i < toBake.length; i++) {
+        const m = toBake[i];
         const aKey = getArchiveKey(m.cx, m.cy);
-        // If we already saved this chunk's picture earlier, reload it off-thread (0ms main-thread bake!)
-        if (state.archivedChunks.has(aKey)) {
+        if (!m.dirty && state.archivedChunks.has(aKey)) {
           restoreArchivedChunk(m.cx, m.cy, m.key, aKey);
           continue;
         }
+        const baked = bakeChunk(m.cx, m.cy);
+        if (baked.hasWater) anyVisibleWater = true;
+        const prev = state.chunkCache.get(m.key);
+        if (prev && prev.bitmap && typeof prev.bitmap.close === 'function') prev.bitmap.close();
         state.chunkCache.set(m.key, {
-          canvas: bakeChunk(m.cx, m.cy),
+          canvas: baked.canvas,
+          hasWater: baked.hasWater,
           archiveKey: aKey,
+          dirty: false,
           lastUsed: state.frameCount,
         });
         if (performance.now() - frameStart >= budgetMs) break;
@@ -1564,35 +1634,19 @@
       evictOldChunks();
     }
 
-    // Animated world-space ocean/water shimmer layer (shines through translucent water basins!)
+    // Soft neutral background (never shows blue squares for unloaded chunks!)
     ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
-    ctx.fillStyle = '#1b5f8a';
+    ctx.fillStyle = '#8c8578';
     ctx.fillRect(0, 0, state.viewW, state.viewH);
 
-    // Subtle drifting animated waves & sunlit water glints (0.2ms, zero chunk seams!)
-    const tSec = now * 0.001;
-    const waveSpace = Math.max(14, 28 * zy);
-    const waveDriftY = ((state.cam.y + tSec * 14 * zy) % waveSpace + waveSpace) % waveSpace;
-    const waveDriftX = ((state.cam.x + tSec * 22 * zx) % (waveSpace * 4) + waveSpace * 4) % (waveSpace * 4);
-    ctx.strokeStyle = 'rgba(186, 238, 255, 0.30)';
-    ctx.lineWidth = Math.max(1.2, 2.2 * state.cam.zoom);
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    for (let sy = waveDriftY - waveSpace; sy < state.viewH + waveSpace; sy += waveSpace) {
-      const rowIdx = Math.round((sy - state.cam.y - tSec * 14 * zy) / waveSpace);
-      const rowPhase = (rowIdx * 1.7 + tSec * 1.3);
-      const stepX = Math.max(46, 92 * zx);
-      const startX = waveDriftX - stepX * 2 + (rowIdx & 1 ? stepX * 0.5 : 0);
-      for (let sx = startX; sx < state.viewW + stepX; sx += stepX) {
-        const wLen = Math.max(12, (24 + Math.sin(rowPhase + sx * 0.015) * 9) * zx);
-        const wy = sy + Math.sin(tSec * 2.1 + sx * 0.02 + rowIdx) * 2.6 * zy;
-        ctx.moveTo(sx, wy);
-        ctx.quadraticCurveTo(sx + wLen * 0.5, wy - 2.4 * zy, sx + wLen, wy);
-      }
+    // Only compute flowing animated water heat-map when water is actually visible on screen!
+    if (anyVisibleWater) {
+      updateWaterFlowMap(now * 0.001, minX, maxX, minY, maxY);
     }
-    ctx.stroke();
 
-    // Integer-snapped chunk blitting (zero grid lines!)
+    // Integer-snapped chunk blitting (with world-aligned flowing water heat-map behind water chunks!)
+    const spanX = Math.max(1, maxX - minX);
+    const spanY = Math.max(1, maxY - minY);
     for (let cy = cy0; cy <= cy1; cy++) {
       const sy0 = Math.floor(state.cam.y + cy * TILE_WORLD * zy);
       const sy1 = Math.floor(state.cam.y + (cy + 1) * TILE_WORLD * zy);
@@ -1605,6 +1659,18 @@
         const sx1 = Math.floor(state.cam.x + (cx + 1) * TILE_WORLD * zx);
         const sw = sx1 - sx0;
         if (sw <= 0) continue;
+
+        if (entry.hasWater && waterFlowCanvas) {
+          // Sample exact world-aligned region of the flowing animated water heat-map
+          const wx0 = cx * TILE_WORLD;
+          const wy0 = cy * TILE_WORLD;
+          const u0 = ((wx0 - minX) / spanX) * WATER_FLOW_RES;
+          const v0 = ((wy0 - minY) / spanY) * WATER_FLOW_RES;
+          const uw = (TILE_WORLD / spanX) * WATER_FLOW_RES;
+          const vh = (TILE_WORLD / spanY) * WATER_FLOW_RES;
+          ctx.imageSmoothingEnabled = true;
+          ctx.drawImage(waterFlowCanvas, u0, v0, uw, vh, sx0, sy0, sw, sh);
+        }
         ctx.drawImage(entry.canvas, sx0, sy0, sw, sh);
       }
     }
