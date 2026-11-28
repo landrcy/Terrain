@@ -121,12 +121,11 @@
           cliffChains: [],
           topPath: null,
           bbox: null,
-          hillTiers: [
-            { chunks: new Map(), chunkSegs: new Map(), loops: [], cliffChains: [], topPath: null, bbox: null },
-            { chunks: new Map(), chunkSegs: new Map(), loops: [], cliffChains: [], topPath: null, bbox: null },
-            { chunks: new Map(), chunkSegs: new Map(), loops: [], cliffChains: [], topPath: null, bbox: null },
-          ],
-          // Grow/Shrink signed clump field (clamped [-2.0, +3.0] -> negative clumps ONLY go 2 layers down!)
+          // Up to 8 rising 3D positive clump/hill tiers so Grow keeps stacking higher!
+          hillTiers: Array.from({ length: 8 }, () => ({
+            chunks: new Map(), chunkSegs: new Map(), loops: [], cliffChains: [], topPath: null, bbox: null,
+          })),
+          // Grow/Shrink signed clump field (grows up to +8.0; shrinks 2 negative layers then deletes terrain!)
           clumpChunks: new Map(),
           sinkTiers: [
             { chunks: new Map(), chunkSegs: new Map(), loops: [], topPath: null, bbox: null },
@@ -363,7 +362,7 @@
       const mag = Math.abs(effAmt);
       const liftScale = 0.5 + Math.min(1.2, mag) * 0.42 + Math.max(0, mag - 1.2) * 0.16;
       const stepBase = Math.max(4.5, baseH * 0.38 * liftScale) * sign;
-      return tierIdx === 0 ? stepBase : tierIdx === 1 ? stepBase * 0.85 : stepBase * 0.72;
+      return stepBase * Math.max(0.55, 1.0 - tierIdx * 0.08);
     }
 
     /**
@@ -1155,12 +1154,14 @@
 
     /**
      * Grow (+1) or Shrink (-1) 3D clumps inside sculpted terrain!
-     * Positive clumps grow up to 3 layers UP; negative clumps are strictly capped at 2 layers DOWN (-2.0).
+     * - Grow keeps stacking higher and higher (up to 8 positive clump layers!).
+     * - Shrink sinks 2 negative clump layers (-1, -2), and if you keep shrinking past -2.0 it deletes/carves the terrain away!
      */
     applyClumpBrush(wx, wy, radius, dir = 1, strength = 0.36) {
       const r = Math.max(12, radius);
       const r2 = r * r;
       const delta = dir * strength;
+      const pullK = this.params.pullRadius;
 
       for (const key of global.TerrainVoronoi.LAYER_ORDER) {
         if (key === 'ice') continue;
@@ -1168,6 +1169,18 @@
         if (layer.workChunks.size === 0 && layer.bakedChunks.size === 0) continue;
 
         const sy = wy + this.getLayerHeight(key);
+
+        // If shrinking, bake any draggable metaball objects under the brush so they can be shrunk & deleted!
+        if (dir < 0) {
+          for (let i = this.objects.length - 1; i >= 0; i--) {
+            const obj = this.objects[i];
+            if (obj.styleKey === key && this.getObjectDist(obj, wx, sy) <= r) {
+              this._bakeObjectIntoChunks(obj, pullK);
+              this.objects.splice(i, 1);
+            }
+          }
+        }
+
         const minGx = Math.floor((wx - r) / CELL);
         const maxGx = Math.ceil((wx + r) / CELL);
         const minGy = Math.floor((sy - r) / CELL);
@@ -1187,6 +1200,7 @@
               cArr = new Float32Array(CHUNK_LEN);
               layer.clumpChunks.set(ck, cArr);
             }
+            let bArr = null;
             const gxStart = Math.max(minGx, cx * CHUNK_CELLS);
             const gxEnd = Math.min(maxGx, (cx + 1) * CHUNK_CELLS - 1);
             const gyStart = Math.max(minGy, cy * CHUNK_CELLS);
@@ -1204,8 +1218,21 @@
                 const fall = 1 - d2 / r2;
                 const w = fall * fall;
                 const lx = gx - cx * CHUNK_CELLS;
-                // Strictly clamp negative clumps to -2.0 (ONLY 2 layers down max!)
-                cArr[row + lx] = Math.max(-2.0, Math.min(3.0, cArr[row + lx] + delta * w));
+                const idx = row + lx;
+                const nextVal = cArr[idx] + delta * w;
+                if (nextVal < -2.0) {
+                  // Past 2 negative layers -> keep shrinking carves/deletes the terrain away!
+                  cArr[idx] = -2.0;
+                  if (!bArr && layer.bakedChunks.has(ck)) {
+                    bArr = this._getMutableBakedChunk(layer, cx, cy);
+                  }
+                  if (bArr) {
+                    const excess = (-2.0 - nextVal) * 26.0;
+                    bArr[idx] = Math.min(MAX_DIST, bArr[idx] + excess);
+                  }
+                } else {
+                  cArr[idx] = Math.min(8.0, nextVal);
+                }
                 touched = true;
               }
             }
@@ -1934,15 +1961,14 @@
             const nArr = profile && Math.abs(rockAmp) > 0.01 ? this._getNoiseChunk(profile, cx, cy) : null;
             const hArr = (!noHills && absHill > 0.02 && !this.params.smoothHills) ? this._getNoiseChunk('hills', cx, cy) : null;
             const cArr = hasClumps ? layer.clumpChunks.get(ck) : null;
-            let h1Arr = null, h2Arr = null, h3Arr = null;
+            const hTierArrs = [];
             let s1Arr = null, s2Arr = null;
             if (useRaisedHills) {
-              h1Arr = layer.hillTiers[0].chunks.get(ck);
-              if (!h1Arr) { h1Arr = new Float32Array(CHUNK_LEN); layer.hillTiers[0].chunks.set(ck, h1Arr); }
-              h2Arr = layer.hillTiers[1].chunks.get(ck);
-              if (!h2Arr) { h2Arr = new Float32Array(CHUNK_LEN); layer.hillTiers[1].chunks.set(ck, h2Arr); }
-              h3Arr = layer.hillTiers[2].chunks.get(ck);
-              if (!h3Arr) { h3Arr = new Float32Array(CHUNK_LEN); layer.hillTiers[2].chunks.set(ck, h3Arr); }
+              for (let t = 0; t < layer.hillTiers.length; t++) {
+                let ha = layer.hillTiers[t].chunks.get(ck);
+                if (!ha) { ha = new Float32Array(CHUNK_LEN); layer.hillTiers[t].chunks.set(ck, ha); }
+                hTierArrs.push(ha);
+              }
             }
             if (hasClumps) {
               s1Arr = layer.sinkTiers[0].chunks.get(ck);
@@ -1977,14 +2003,16 @@
 
               const cv = cArr ? cArr[i] : 0;
               if (useRaisedHills) {
-                // Grow brush (+cv) directly raises smooth 3D positive clumps (1, 2, 3 layers UP!)
+                // Grow brush (+cv) keeps stacking smooth 3D positive clumps (up to 8 layers UP!)
                 const hn = (hArr ? hArr[i] : 0) + cv * 0.88;
-                h1Arr[i] = smax(d + 5.5, (thresh1 - hn) * 44, 14);
-                h2Arr[i] = smax(d + 12.5, (thresh2 - hn) * 44, 12);
-                h3Arr[i] = smax(d + 19.5, (thresh3 - hn) * 44, 10);
+                for (let t = 0; t < hTierArrs.length; t++) {
+                  const tThresh = thresh1 + t * 0.34;
+                  const inset = 5.5 + t * 5.0;
+                  hTierArrs[t][i] = smax(d + inset, (tThresh - hn) * 44, Math.max(6, 14 - t));
+                }
               }
               if (hasClumps) {
-                // Shrink brush (-cv) carves 3D negative clumps: Layer -1 at cv <= -0.35, Layer -2 at cv <= -1.15 (MAX 2 layers down!)
+                // Shrink brush (-cv) carves 3D negative clumps: Layer -1 at cv <= -0.35, Layer -2 at cv <= -1.15 (then deletes!)
                 s1Arr[i] = smax(d + 5.5, (cv + 0.35) * 44, 12);
                 s2Arr[i] = smax(d + 12.5, (cv + 1.15) * 44, 10);
               }

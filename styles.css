@@ -271,6 +271,40 @@ html, body {
   box-shadow: none;
 }
 
+.dock-axis-label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  padding: 0 7px;
+  user-select: none;
+  pointer-events: none;
+  opacity: 0.8;
+  white-space: nowrap;
+}
+
+.dock-btn[draggable="true"] {
+  cursor: grab;
+}
+
+.dock-btn[draggable="true"]:active {
+  cursor: grabbing;
+}
+
+.dock-btn.dragging-dock {
+  opacity: 0.42;
+  transform: scale(0.95);
+}
+
+.dock-btn.drag-over-left {
+  box-shadow: inset 3px 0 0 0 #2563eb;
+}
+
+.dock-btn.drag-over-right {
+  box-shadow: inset -3px 0 0 0 #2563eb;
+}
+
 /* Brand & Stats Pills */
 .brand-pill {
   padding: 7px 14px;

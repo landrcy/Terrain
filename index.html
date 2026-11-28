@@ -287,57 +287,59 @@
       </div>
     </div>
 
-    <!-- Bottom-Center Sleek Height-Ordered Element Dock (Flat Ice -> Tallest Basalt) -->
+    <!-- Bottom-Center Sleek Drag-to-Reorder Height Dock (Low on Left -> High on Right) -->
     <div class="hud-bottom-center interactive">
-      <div class="pill element-dock" id="style-swatches" role="radiogroup" aria-label="Terrain elements from flat ground to tallest">
-        <button class="dock-btn" data-style="ice" title="Ice (1) · Flat ground (0.01px) · Paint smooth ice sheets">
+      <div class="pill element-dock" id="style-swatches" role="radiogroup" aria-label="Drag elements left-to-right to set height from Low to High">
+        <span class="dock-axis-label" title="Drag elements left for lower height">Low</span>
+        <button class="dock-btn" draggable="true" data-style="ice" title="Ice · Drag left/right to change height">
           <span class="dock-chip flat" style="--top:#cdeeff;--wall:#98cde8;--h:0px;"></span>
           <span>Ice</span>
         </button>
-        <button class="dock-btn" data-style="mesa" title="Mesa (2) · Lowest (6px) · Not random">
+        <button class="dock-btn" draggable="true" data-style="mesa" title="Mesa · Drag left/right to change height">
           <span class="dock-chip" style="--top:#cda97e;--wall:#986b47;--h:2px;"></span>
           <span>Mesa</span>
         </button>
-        <button class="dock-btn" data-style="desert" title="Desert · Warm reddish sand with wind ripples (8px)">
+        <button class="dock-btn" draggable="true" data-style="desert" title="Desert · Drag left/right to change height">
           <span class="dock-chip" style="--top:#e6ae76;--wall:#c28656;--h:2.5px;"></span>
           <span>Desert</span>
         </button>
-        <button class="dock-btn" data-style="moss" title="Grass (3) · Soft lush grass (11px)">
+        <button class="dock-btn" draggable="true" data-style="moss" title="Grass · Drag left/right to change height">
           <span class="dock-chip" style="--top:#78a363;--wall:#5c4f40;--h:3px;"></span>
           <span>Grass</span>
         </button>
-        <button class="dock-btn" data-style="darkforest" title="Dark Forest · Deep pine forest floor (12px)">
-          <span class="dock-chip" style="--top:#385e32;--wall:#263a20;--h:3.2px;"></span>
+        <button class="dock-btn" draggable="true" data-style="darkforest" title="Dark Forest · Drag left/right to change height">
+          <span class="dock-chip" style="--top:#385e32;--wall:#263a20;--h:3.5px;"></span>
           <span>Dark Forest</span>
         </button>
-        <button class="dock-btn" data-style="cookie" title="Cookie (4) · Baked chocolate-chunk cookie (13px)">
-          <span class="dock-chip" style="--top:radial-gradient(circle at 38% 36%, #4a2a16 0 22%, transparent 25%), radial-gradient(circle at 68% 62%, #4a2a16 0 19%, transparent 22%), #d9a76a;--wall:#b87639;--h:3.5px;"></span>
+        <button class="dock-btn" draggable="true" data-style="cookie" title="Cookie · Drag left/right to change height">
+          <span class="dock-chip" style="--top:radial-gradient(circle at 38% 36%, #4a2a16 0 22%, transparent 25%), radial-gradient(circle at 68% 62%, #4a2a16 0 19%, transparent 22%), #d9a76a;--wall:#b87639;--h:4px;"></span>
           <span>Cookie</span>
         </button>
-        <button class="dock-btn" data-style="tundra" title="Tundra · Frosty snowy tundra grass (14px)">
-          <span class="dock-chip" style="--top:#a6c8c0;--wall:#5c767e;--h:3.8px;"></span>
+        <button class="dock-btn" draggable="true" data-style="tundra" title="Tundra · Drag left/right to change height">
+          <span class="dock-chip" style="--top:#a6c8c0;--wall:#5c767e;--h:4.5px;"></span>
           <span>Tundra</span>
         </button>
-        <button class="dock-btn" data-style="matte" title="Matte (5) · Mid (15px) · Kinda random">
-          <span class="dock-chip" style="--top:#888684;--wall:#565452;--h:4px;"></span>
+        <button class="dock-btn" draggable="true" data-style="matte" title="Matte · Drag left/right to change height">
+          <span class="dock-chip" style="--top:#888684;--wall:#565452;--h:5px;"></span>
           <span>Matte</span>
         </button>
-        <button class="dock-btn active" data-style="stone" title="Stone (6) · Medium (20px) · Bit random rock">
-          <span class="dock-chip" style="--top:#7f7d7b;--wall:#4f4e4d;--h:5px;"></span>
+        <button class="dock-btn active" draggable="true" data-style="stone" title="Stone · Drag left/right to change height">
+          <span class="dock-chip" style="--top:#7f7d7b;--wall:#4f4e4d;--h:5.8px;"></span>
           <span>Stone</span>
         </button>
-        <button class="dock-btn" data-style="glacier" title="Glacier (7) · Tall (28px) · Some randomness">
-          <span class="dock-chip" style="--top:#9ecbe0;--wall:#5287a6;--h:6.5px;"></span>
+        <button class="dock-btn" draggable="true" data-style="glacier" title="Glacier · Drag left/right to change height">
+          <span class="dock-chip" style="--top:#9ecbe0;--wall:#5287a6;--h:6.8px;"></span>
           <span>Glacier</span>
         </button>
-        <button class="dock-btn" data-style="basalt" title="Basalt (8) · Tall (38px) · Way more random">
+        <button class="dock-btn" draggable="true" data-style="basalt" title="Basalt · Drag left/right to change height">
           <span class="dock-chip" style="--top:#43464f;--wall:#25272e;--h:8px;"></span>
           <span>Basalt</span>
         </button>
-        <button class="dock-btn" data-style="snow" title="Snow · Highest silky alpine snow (44px)">
+        <button class="dock-btn" draggable="true" data-style="snow" title="Snow · Drag left/right to change height">
           <span class="dock-chip" style="--top:#f2f8fd;--wall:#9ab8d2;--h:9px;"></span>
           <span>Snow</span>
         </button>
+        <span class="dock-axis-label" title="Drag elements right for higher height">High</span>
       </div>
     </div>
   </div>

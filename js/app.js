@@ -351,10 +351,23 @@
 
     if (effectiveTool === 'grow' || effectiveTool === 'shrink') {
       engine.pushHistory();
-      engine.applyClumpBrush(world.x, world.y, state.brushSize * 1.55, effectiveTool === 'grow' ? 1 : -1, 0.85);
+      const dir = effectiveTool === 'grow' ? 1 : -1;
+      engine.applyClumpBrush(world.x, world.y, state.brushSize * 1.55, dir, 0.72);
       if (effectiveTool === 'grow') sfx.place(engine.params.activeStyle, 0.6);
       else sfx.carve(true);
       requestRender();
+      // Keep growing or shrinking continuously while holding the mouse button down!
+      if (state.clumpTimer) clearInterval(state.clumpTimer);
+      state.clumpTimer = setInterval(() => {
+        if (!state.isDown || (state.tool !== 'grow' && state.tool !== 'shrink')) {
+          clearInterval(state.clumpTimer);
+          state.clumpTimer = null;
+          return;
+        }
+        const curW = screenToWorld(state.pointerClient.x, state.pointerClient.y);
+        engine.applyClumpBrush(curW.x, curW.y, state.brushSize * 1.55, state.tool === 'grow' ? 1 : -1, 0.42);
+        requestRender();
+      }, 65);
       return;
     }
 
@@ -503,6 +516,10 @@
   });
 
   function finishPointer(e) {
+    if (state.clumpTimer) {
+      clearInterval(state.clumpTimer);
+      state.clumpTimer = null;
+    }
     if (state.panStart) {
       state.panStart = null;
       canvas.classList.remove('panning');
@@ -685,8 +702,80 @@
     btn.addEventListener('click', () => setTool(btn.dataset.tool));
   });
 
+  const dockContainer = document.getElementById('style-swatches');
+  let draggedDockBtn = null;
+
+  function applyDockOrderToHeights() {
+    const btns = Array.from(dockContainer.querySelectorAll('.dock-btn'));
+    const newOrder = btns.map((b) => b.dataset.style);
+    // Reorder TerrainVoronoi.LAYER_ORDER in-place (Low on left -> High on right!)
+    const lo = global.TerrainVoronoi.LAYER_ORDER;
+    const hiddenKeys = lo.filter((k) => !newOrder.includes(k));
+    lo.length = 0;
+    for (const k of newOrder) lo.push(k);
+    for (const k of hiddenKeys) lo.push(k);
+
+    // Assign smoothly ascending 3D heights from Low (left) to High (right) + update 3D dock chip heights!
+    const n = newOrder.length;
+    for (let i = 0; i < n; i++) {
+      const key = newOrder[i];
+      const st = global.TerrainVoronoi.STYLES[key];
+      if (!st) continue;
+      if (i === 0 && key === 'ice') {
+        st.height = 0.01;
+      } else {
+        const frac = n > 1 ? i / (n - 1) : 0;
+        st.height = Math.round(5 + frac * 39); // 5px (leftmost) -> 44px (rightmost)!
+      }
+      const chip = btns[i].querySelector('.dock-chip');
+      if (chip) {
+        const chipH = st.height <= 0.1 ? 0 : (1.8 + (i / Math.max(1, n - 1)) * 7.5);
+        chip.style.setProperty('--h', `${chipH.toFixed(1)}px`);
+        chip.classList.toggle('flat', st.height <= 0.1);
+      }
+    }
+    engine.markAllDirty(true);
+    requestRender();
+  }
+
   document.querySelectorAll('.dock-btn').forEach((btn) => {
     btn.addEventListener('click', () => setActiveElement(btn.dataset.style, true));
+    btn.addEventListener('dragstart', (e) => {
+      draggedDockBtn = btn;
+      btn.classList.add('dragging-dock');
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', btn.dataset.style);
+    });
+    btn.addEventListener('dragend', () => {
+      btn.classList.remove('dragging-dock');
+      dockContainer.querySelectorAll('.dock-btn').forEach((b) => {
+        b.classList.remove('drag-over-left', 'drag-over-right');
+      });
+      draggedDockBtn = null;
+    });
+    btn.addEventListener('dragover', (e) => {
+      if (!draggedDockBtn || draggedDockBtn === btn) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      const rect = btn.getBoundingClientRect();
+      const isRight = e.clientX > rect.left + rect.width * 0.5;
+      btn.classList.toggle('drag-over-right', isRight);
+      btn.classList.toggle('drag-over-left', !isRight);
+    });
+    btn.addEventListener('dragleave', () => {
+      btn.classList.remove('drag-over-left', 'drag-over-right');
+    });
+    btn.addEventListener('drop', (e) => {
+      e.preventDefault();
+      if (!draggedDockBtn || draggedDockBtn === btn) return;
+      const rect = btn.getBoundingClientRect();
+      const isRight = e.clientX > rect.left + rect.width * 0.5;
+      btn.classList.remove('drag-over-left', 'drag-over-right');
+      if (isRight) btn.after(draggedDockBtn);
+      else btn.before(draggedDockBtn);
+      sfx.tick();
+      applyDockOrderToHeights();
+    });
   });
 
   document.getElementById('btn-undo').addEventListener('click', () => {
