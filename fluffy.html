@@ -179,7 +179,13 @@
       </svg>
       <span>Bow</span>
     </button>
-    <button class="tool-btn" data-tool="basalt" title="Left-drag: Paint Basalt • Right-drag: Erase Basalt • [ / ] Size (3)">
+    <button class="tool-btn" data-tool="shield" title="Left-click/drag: Spawn Shield Tank • Right-click: Delete (3)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3l7 3v5c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6l7-3z"/>
+      </svg>
+      <span>Shield</span>
+    </button>
+    <button class="tool-btn" data-tool="basalt" title="Left-drag: Paint Basalt • Right-drag: Erase Basalt • [ / ] Size (4)">
       <span class="basalt-chip"></span>
       <span>Basalt</span>
     </button>
@@ -259,7 +265,7 @@
         };
       }
 
-      let activeTool = 'spawn'; // 'spawn' | 'archer' | 'basalt'
+      let activeTool = 'spawn'; // 'spawn' | 'archer' | 'shield' | 'basalt'
       let basaltBrushSize = 46;
       let spaceHeld = false;
       let battleActive = false;
@@ -268,7 +274,7 @@
       function setTool(tool) {
         activeTool = tool;
         toolBtns.forEach((b) => b.classList.toggle('active', b.dataset.tool === tool));
-        if (tool === 'spawn' || tool === 'archer') {
+        if (tool === 'spawn' || tool === 'archer' || tool === 'shield') {
           hint.textContent = 'Left side = Blue • Right side = Red • Right-click: Delete • Space: Fight / Reset • Middle-drag: Pan';
           canvas.style.cursor = 'crosshair';
         } else {
@@ -698,6 +704,7 @@
       function createGuy(wx, wy, forceTeam = null, unitType = 'melee') {
         const team = forceTeam || (wx < 0 ? 'blue' : 'red');
         const isArcher = unitType === 'archer';
+        const isShield = unitType === 'shield';
         const g = {
           id: nextId++,
           team,
@@ -706,14 +713,16 @@
           y: wy,
           vx: 0,
           vy: 0,
-          scale: 0.308,
-          speed: isArcher ? (168 + Math.random() * 18) : (195 + Math.random() * 22),
+          moveVx: 0, // Tracked frame velocity so archers can lead moving targets!
+          moveVy: 0,
+          scale: isShield ? 0.335 : 0.308,
+          speed: isShield ? (145 + Math.random() * 14) : isArcher ? (168 + Math.random() * 18) : (195 + Math.random() * 22),
           facing: team === 'blue' ? 1 : -1,
           facingBlend: team === 'blue' ? 1 : -1,
 
           // Combat stats
-          hp: isArcher ? 75 : 100,
-          maxHp: isArcher ? 75 : 100,
+          hp: isShield ? 260 : isArcher ? 75 : 100,
+          maxHp: isShield ? 260 : isArcher ? 75 : 100,
           crackVariant: Math.floor(Math.random() * 4),
           attackCooldown: Math.random() * 0.25,
           lungeT: 0,
@@ -726,9 +735,9 @@
           // Rapid 6/s single-direction hops, no walk limb animation
           moving: false,
           hopPhase: Math.random(),
-          hopFreq: 6.0,
+          hopFreq: isShield ? 4.8 : 6.0,
           hopSide: Math.random() < 0.5 ? 1 : -1,
-          hopHeight: 15,
+          hopHeight: isShield ? 12 : 15,
           landSquash: 1.0,
 
           time: Math.random() * 10,
@@ -745,7 +754,8 @@
         if (isBlocked(wx, wy, GUY_WALL_RADIUS)) return false;
         if (hasGuyNear(wx, wy, 24)) return false;
         if (!battleActive) savedFormation = null;
-        createGuy(wx, wy, null, activeTool === 'archer' ? 'archer' : 'melee');
+        const unitType = activeTool === 'archer' ? 'archer' : activeTool === 'shield' ? 'shield' : 'melee';
+        createGuy(wx, wy, null, unitType);
         return true;
       }
 
@@ -786,24 +796,30 @@
         }
       }
 
-      // Launch a high-arcing super-simple team-colored line with inaccurate aim!
-      function fireArrow(shooter, tx, ty) {
+      // Launch a high-arcing super-simple team-colored line that PREDICTS where the enemy will be (with sloppy scatter)!
+      function fireArrow(shooter, target) {
         const sx = shooter.x + shooter.facing * 12;
         const sy = shooter.y;
         const sz = 36; // Launches from their upward-pointed bow!
 
-        // Intentionally sloppy archer aim (+/- 62px scatter!)
+        // Two-step lead prediction: estimate flight time -> predict enemy's future position -> refine!
+        let dist = Math.hypot(target.x - sx, target.y - sy);
+        let flightTime = Math.max(0.58, Math.min(1.42, 0.48 + dist / 420));
+        const predX = target.x + (target.moveVx || 0) * flightTime * 0.88;
+        const predY = target.y + (target.moveVy || 0) * flightTime * 0.88;
+
+        // Intentionally sloppy archer aim (+/- 62px scatter around predicted spot!)
         const scatterAng = Math.random() * Math.PI * 2;
-        const scatterR = Math.pow(Math.random(), 0.7) * 68;
-        const landX = tx + Math.cos(scatterAng) * scatterR;
-        const landY = ty + Math.sin(scatterAng) * scatterR * 0.72;
+        const scatterR = Math.pow(Math.random(), 0.7) * 64;
+        const landX = predX + Math.cos(scatterAng) * scatterR;
+        const landY = predY + Math.sin(scatterAng) * scatterR * 0.72;
 
         const dx = landX - sx;
         const dy = landY - sy;
-        const dist = Math.hypot(dx, dy);
+        dist = Math.hypot(dx, dy);
 
         // Higher dramatic volley arc!
-        const flightTime = Math.max(0.58, Math.min(1.42, 0.48 + dist / 420));
+        flightTime = Math.max(0.58, Math.min(1.42, 0.48 + dist / 420));
         const grav = 1150;
         const vx = dx / flightTime;
         const vy = dy / flightTime;
@@ -922,6 +938,8 @@
         } else if (e.key === '2') {
           setTool('archer');
         } else if (e.key === '3') {
+          setTool('shield');
+        } else if (e.key === '4') {
           setTool('basalt');
         } else if (e.key === 'Enter') {
           setBattleActive(!battleActive);
@@ -965,7 +983,7 @@
 
         if (pointer.rightDown) {
           deleteGuyAt(w.x, w.y);
-        } else if (pointer.leftDown && (activeTool === 'spawn' || activeTool === 'archer')) {
+        } else if (pointer.leftDown && (activeTool === 'spawn' || activeTool === 'archer' || activeTool === 'shield')) {
           trySpawnAt(w.x, w.y);
         }
       });
@@ -1231,6 +1249,21 @@
           ctx.lineTo(-9, 48);
           ctx.stroke();
           ctx.restore();
+        } else if (guy.unitType === 'shield') {
+          // Back/left arm hangs sturdy at his side
+          ctx.beginPath();
+          ctx.moveTo(-13, -100);
+          ctx.bezierCurveTo(-34, -94, -44, -80, -43, -64);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(-43, -62, 7.2, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Front arm reaches forward to brace the big shield!
+          ctx.beginPath();
+          ctx.moveTo(13, -100);
+          ctx.quadraticCurveTo(28, -94, 34, -84);
+          ctx.stroke();
         } else {
           // Standard melee arms
           ctx.beginPath();
@@ -1364,6 +1397,114 @@
         ctx.fill();
 
         ctx.restore();
+
+        // --- Knight Helmet + Heater Shield for Shield Tank unit! ---
+        if (guy.unitType === 'shield') {
+          const isFlash = guy.hitFlash > 0;
+          const metalMain = isFlash ? '#ffffff' : '#94a3b8';
+          const metalLight = isFlash ? '#ffffff' : '#cbd5e1';
+          const metalDark = isFlash ? '#ffffff' : '#475569';
+          const teamAccent = isFlash ? '#ffffff' : `rgb(${tc.hi[0]}, ${tc.hi[1]}, ${tc.hi[2]})`;
+          const teamDark = isFlash ? '#ffffff' : `rgb(${tc.outHi[0]}, ${tc.outHi[1]}, ${tc.outHi[2]})`;
+
+          // 1. Sleek rounded Knight Helmet sitting snugly over the top of the head (eye stays clearly visible!)
+          ctx.save();
+          ctx.translate(headX, headY);
+
+          // Cute team-colored plume/crest sweeping back on top of the helmet
+          ctx.fillStyle = teamAccent;
+          ctx.beginPath();
+          ctx.moveTo(-8, -26);
+          ctx.quadraticCurveTo(-24, -46, -40, -34);
+          ctx.quadraticCurveTo(-28, -26, -16, -22);
+          ctx.closePath();
+          ctx.fill();
+
+          // Helmet dome cap (covers upper half of head + back of neck)
+          ctx.fillStyle = metalMain;
+          ctx.beginPath();
+          ctx.arc(0, -3, 30, Math.PI * 0.96, Math.PI * 2.02);
+          ctx.lineTo(28, -10);
+          ctx.quadraticCurveTo(10, -17, -14, -14);
+          ctx.quadraticCurveTo(-26, -8, -30, 8);
+          ctx.closePath();
+          ctx.fill();
+
+          // Subtle top highlight sheen on helmet dome
+          ctx.fillStyle = metalLight;
+          ctx.beginPath();
+          ctx.ellipse(-5, -20, 14, 5.5, -0.22, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Crisp visor brow rim band
+          ctx.strokeStyle = metalDark;
+          ctx.lineWidth = 4.6;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(-29, 4);
+          ctx.quadraticCurveTo(-18, -12, 29, -10);
+          ctx.stroke();
+
+          ctx.restore();
+
+          // 2. Chunky Heater/Kite Shield held proudly in front!
+          ctx.save();
+          ctx.translate(40, -80);
+          ctx.rotate(0.06);
+
+          // Shield outer body (classic heater silhouette)
+          ctx.beginPath();
+          ctx.moveTo(-18, -36);
+          ctx.quadraticCurveTo(2, -41, 20, -34);
+          ctx.lineTo(22, 4);
+          ctx.quadraticCurveTo(18, 28, 1, 42);
+          ctx.quadraticCurveTo(-16, 28, -20, 4);
+          ctx.closePath();
+          ctx.fillStyle = metalMain;
+          ctx.fill();
+
+          // Inner team-colored heraldic panel
+          ctx.beginPath();
+          ctx.moveTo(-12, -28);
+          ctx.quadraticCurveTo(2, -32, 14, -26);
+          ctx.lineTo(15, 2);
+          ctx.quadraticCurveTo(12, 20, 1, 31);
+          ctx.quadraticCurveTo(-10, 20, -13, 2);
+          ctx.closePath();
+          ctx.fillStyle = teamAccent;
+          ctx.fill();
+
+          // Crisp metallic cross / center boss on shield
+          ctx.strokeStyle = metalLight;
+          ctx.lineWidth = 4.4;
+          ctx.beginPath();
+          ctx.moveTo(1, -27);
+          ctx.lineTo(1, 29);
+          ctx.moveTo(-12, -4);
+          ctx.lineTo(14, -4);
+          ctx.stroke();
+
+          // Shield outer steel rim
+          ctx.beginPath();
+          ctx.moveTo(-18, -36);
+          ctx.quadraticCurveTo(2, -41, 20, -34);
+          ctx.lineTo(22, 4);
+          ctx.quadraticCurveTo(18, 28, 1, 42);
+          ctx.quadraticCurveTo(-16, 28, -20, 4);
+          ctx.closePath();
+          ctx.strokeStyle = metalDark;
+          ctx.lineWidth = 4.8;
+          ctx.stroke();
+
+          // Tiny metallic center rivet
+          ctx.fillStyle = teamDark;
+          ctx.beginPath();
+          ctx.arc(1, -4, 3.6, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.restore();
+        }
+
         ctx.restore();
       }
 
@@ -1376,7 +1517,7 @@
         lastTime = now;
 
         // Zero-cooldown non-overlapping hold-spawn!
-        if (pointer.leftDown && (activeTool === 'spawn' || activeTool === 'archer') && !pointer.panning) {
+        if (pointer.leftDown && (activeTool === 'spawn' || activeTool === 'archer' || activeTool === 'shield') && !pointer.panning) {
           trySpawnAt(pointer.wx, pointer.wy);
         }
 
@@ -1392,6 +1533,8 @@
 
         for (let i = 0; i < guys.length; i++) {
           const g = guys[i];
+          const prevX = g.x;
+          const prevY = g.y;
           g.time += dt;
           if (g.hitFlash > 0) g.hitFlash = Math.max(0, g.hitFlash - dt * 7);
           if (g.lungeT > 0) g.lungeT = Math.max(0, g.lungeT - dt * 5.5);
@@ -1437,18 +1580,20 @@
                     g.lungeT = 0.65;
                     g.lungeDx = -ux * 0.35; // tiny bow recoil!
                     g.lungeDy = -uy * 0.35;
-                    fireArrow(g, nearest.x, nearest.y);
+                    fireArrow(g, nearest);
                   } else {
                     g.lungeT = 1.0;
                     g.lungeDx = ux;
                     g.lungeDy = uy;
-                    g.attackCooldown = 0.36 + Math.random() * 0.14;
+                    const isShield = g.unitType === 'shield';
+                    g.attackCooldown = isShield ? (0.48 + Math.random() * 0.16) : (0.36 + Math.random() * 0.14);
 
-                    const dmg = 20 + Math.random() * 10;
+                    const dmg = isShield ? (16 + Math.random() * 8) : (20 + Math.random() * 10);
                     nearest.hp -= dmg;
                     nearest.hitFlash = 1.0;
-                    nearest.vx += ux * 155;
-                    nearest.vy += uy * 120;
+                    const kb = isShield ? 210 : 155;
+                    nearest.vx += ux * kb;
+                    nearest.vy += uy * (kb * 0.78);
 
                     if (nearest.hp <= 0) {
                       deadSet.add(nearest);
@@ -1493,6 +1638,14 @@
 
           pushOutOfBasalt(g, GUY_WALL_RADIUS);
 
+          // Smooth tracked velocity so archers can predict where enemies will be!
+          if (dt > 0.001) {
+            const instVx = (g.x - prevX) / dt;
+            const instVy = (g.y - prevY) / dt;
+            g.moveVx += (instVx - g.moveVx) * Math.min(1, dt * 8);
+            g.moveVy += (instVy - g.moveVy) * Math.min(1, dt * 8);
+          }
+
           g.facingBlend += (g.facing - g.facingBlend) * Math.min(1, dt * 18);
           if (Math.abs(g.facingBlend) < 0.08) g.facingBlend = g.facing * 0.08;
 
@@ -1525,10 +1678,12 @@
               if (Math.hypot(target.x - a.x, target.y - a.y) < 18) {
                 const spd = Math.hypot(a.vx, a.vy) || 1;
                 const ux = a.vx / spd, uy = a.vy / spd;
-                target.hp -= 24 + Math.random() * 8;
+                const dmgMult = target.unitType === 'shield' ? 0.32 : 1.0; // Shield guys block most arrow damage!
+                target.hp -= (24 + Math.random() * 8) * dmgMult;
                 target.hitFlash = 1.0;
-                target.vx += ux * 115;
-                target.vy += uy * 85;
+                const kbMult = target.unitType === 'shield' ? 0.4 : 1.0;
+                target.vx += ux * 115 * kbMult;
+                target.vy += uy * 85 * kbMult;
                 if (target.hp <= 0) {
                   deadSet.add(target);
                   spawnPuffs(target.x, target.y - 14, 7, target.team);
