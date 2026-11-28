@@ -179,8 +179,11 @@ struct Jericho {
     z: f32,
     ang: f32,
     spd: f32,
+    stage: u8,
+    size_scale: f32,
     loop_t: f32,
     loop_turn: f32,
+    split_t: f32,
     spin_t: f32,
     spin_cd: f32,
     spin_rate: f32,
@@ -1049,30 +1052,28 @@ async fn main() {
                             guys[i].jericho_t = 5.0 / if my_team == Team::Zombie { 1.2 } else { 1.0 };
                             let bx = guys[i].x - guys[i].facing * 14.0;
                             let by = guys[i].y - 42.0;
-                            for _ in 0..4 {
-                                let ang = -std::f32::consts::FRAC_PI_2 + rand::gen_range(-0.75, 0.75);
-                                let td = if rand::gen_range(0, 2) == 0 { 1.0 } else { -1.0 };
-                                let mx = bx + rand::gen_range(-5.0, 5.0);
-                                let my = by + rand::gen_range(-3.0, 3.0);
-                                let mz = rand::gen_range(28.0, 42.0);
-                                jerichos.push(Jericho {
-                                    team: my_team,
-                                    x: mx,
-                                    y: my,
-                                    z: mz,
-                                    ang,
-                                    spd: rand::gen_range(340.0, 435.0),
-                                    loop_t: rand::gen_range(0.65, 1.20),
-                                    loop_turn: td * rand::gen_range(8.5, 13.5),
-                                    spin_t: 0.0,
-                                    spin_cd: rand::gen_range(0.35, 0.90),
-                                    spin_rate: 0.0,
-                                    target_idx: None,
-                                    life: 4.8,
-                                    trail: vec![vec2(mx, my - mz)],
-                                    sample_acc: 0.0,
-                                });
-                            }
+                            let ang = -std::f32::consts::FRAC_PI_2 + rand::gen_range(-0.32, 0.32);
+                            let td = if rand::gen_range(0, 2) == 0 { 1.0 } else { -1.0 };
+                            jerichos.push(Jericho {
+                                team: my_team,
+                                x: bx,
+                                y: by,
+                                z: 30.0,
+                                ang,
+                                spd: 310.0,
+                                stage: 0,
+                                size_scale: 1.85,
+                                loop_t: 0.52,
+                                loop_turn: td * rand::gen_range(6.2, 8.7),
+                                split_t: -1.0,
+                                spin_t: 0.0,
+                                spin_cd: rand::gen_range(0.45, 0.90),
+                                spin_rate: 0.0,
+                                target_idx: None,
+                                life: 5.0,
+                                trail: vec![vec2(bx, by - 30.0)],
+                                sample_acc: 0.0,
+                            });
                         }
                     }
                     let tx = guys[ti].x;
@@ -1642,100 +1643,134 @@ async fn main() {
             }
         }
 
-        // Update Arsenal Jericho micro-missiles: loop in circles above him -> lock onto a far enemy (max turn speed) -> little explosion!
+        // Update Arsenal Jericho cluster missiles: 1 big -> 2 -> (on target) 4 -> (0.5s later) 8 fast spinny micro-missiles!
+        let mut new_jerichos: Vec<Jericho> = Vec::new();
         let mut i = jerichos.len();
         while i > 0 {
             i -= 1;
             jerichos[i].life -= dt;
             let mteam = jerichos[i].team;
+            let mut split_out = false;
+            let pick_far = |mx: f32, my: f32| -> Option<usize> {
+                let enemy_lists: [&Vec<usize>; 2] = match mteam {
+                    Team::Blue => [&red_list, &zombie_list],
+                    Team::Red => [&blue_list, &zombie_list],
+                    Team::Zombie => [&blue_list, &red_list],
+                };
+                let mut best_ti = None;
+                let mut best_d = -1.0_f32;
+                for list in enemy_lists {
+                    if list.is_empty() { continue; }
+                    let samples = list.len().min(14);
+                    for s_idx in 0..samples {
+                        let j = if list.len() <= 14 { list[s_idx] } else { list[rand::gen_range(0, list.len())] };
+                        if guys[j].alive {
+                            let d = (guys[j].x - mx).hypot(guys[j].y - my);
+                            if d > best_d { best_d = d; best_ti = Some(j); }
+                        }
+                    }
+                }
+                best_ti
+            };
+
             if jerichos[i].loop_t > 0.0 {
                 jerichos[i].loop_t -= dt;
                 jerichos[i].ang += jerichos[i].loop_turn * dt;
-                jerichos[i].z = (jerichos[i].z + 95.0 * dt).min(110.0);
+                jerichos[i].z = (jerichos[i].z + 95.0 * dt).min(115.0);
                 let a = jerichos[i].ang; let spd = jerichos[i].spd;
                 jerichos[i].x += a.cos() * spd * dt;
                 jerichos[i].y += a.sin() * spd * dt;
                 if jerichos[i].loop_t <= 0.0 {
-                    // Pick a far enemy!
-                    let mx = jerichos[i].x; let my = jerichos[i].y;
-                    let enemy_lists: [&Vec<usize>; 2] = match mteam {
-                        Team::Blue => [&red_list, &zombie_list],
-                        Team::Red => [&blue_list, &zombie_list],
-                        Team::Zombie => [&blue_list, &red_list],
-                    };
-                    let mut best_ti = None;
-                    let mut best_d = -1.0_f32;
-                    for list in enemy_lists {
-                        if list.is_empty() { continue; }
-                        let samples = list.len().min(14);
-                        for s_idx in 0..samples {
-                            let j = if list.len() <= 14 { list[s_idx] } else { list[rand::gen_range(0, list.len())] };
-                            if guys[j].alive {
-                                let d = (guys[j].x - mx).hypot(guys[j].y - my);
-                                if d > best_d { best_d = d; best_ti = Some(j); }
-                            }
+                    let mx = jerichos[i].x; let my = jerichos[i].y; let mz = jerichos[i].z;
+                    if jerichos[i].stage == 0 {
+                        for side in [-1.0_f32, 1.0] {
+                            new_jerichos.push(Jericho {
+                                team: mteam, x: mx, y: my, z: mz,
+                                ang: a + side * 0.48, spd: rand::gen_range(365.0, 410.0),
+                                stage: 1, size_scale: 1.32,
+                                loop_t: rand::gen_range(0.34, 0.44), loop_turn: side * rand::gen_range(9.0, 12.5),
+                                split_t: -1.0, spin_t: 0.0, spin_cd: 0.45, spin_rate: 0.0,
+                                target_idx: None, life: 4.5, trail: vec![vec2(mx, my - mz)], sample_acc: 0.0,
+                            });
                         }
+                        split_out = true;
+                    } else if jerichos[i].stage == 1 {
+                        for side in [-1.0_f32, 1.0] {
+                            new_jerichos.push(Jericho {
+                                team: mteam, x: mx, y: my, z: mz,
+                                ang: a + side * 0.44, spd: rand::gen_range(430.0, 485.0),
+                                stage: 2, size_scale: 0.98,
+                                loop_t: 0.0, loop_turn: 0.0,
+                                split_t: 0.50, spin_t: 0.0, spin_cd: 0.65, spin_rate: 0.0,
+                                target_idx: pick_far(mx, my), life: 4.2, trail: vec![vec2(mx, my - mz)], sample_acc: 0.0,
+                            });
+                        }
+                        split_out = true;
+                    } else {
+                        jerichos[i].target_idx = pick_far(mx, my);
                     }
-                    jerichos[i].target_idx = best_ti;
                 }
             } else {
-                let mut valid = false;
-                if let Some(ti) = jerichos[i].target_idx {
-                    if ti < guys.len() && guys[ti].alive && guys[ti].team != mteam {
-                        valid = true;
-                    }
-                }
-                if !valid {
-                    let mx = jerichos[i].x; let my = jerichos[i].y;
-                    let enemy_lists: [&Vec<usize>; 2] = match mteam {
-                        Team::Blue => [&red_list, &zombie_list],
-                        Team::Red => [&blue_list, &zombie_list],
-                        Team::Zombie => [&blue_list, &red_list],
-                    };
-                    let mut best_ti = None;
-                    let mut best_d = -1.0_f32;
-                    for list in enemy_lists {
-                        if list.is_empty() { continue; }
-                        let samples = list.len().min(14);
-                        for s_idx in 0..samples {
-                            let j = if list.len() <= 14 { list[s_idx] } else { list[rand::gen_range(0, list.len())] };
-                            if guys[j].alive {
-                                let d = (guys[j].x - mx).hypot(guys[j].y - my);
-                                if d > best_d { best_d = d; best_ti = Some(j); }
-                            }
+                if jerichos[i].stage == 2 && jerichos[i].split_t > 0.0 {
+                    jerichos[i].split_t -= dt;
+                    if jerichos[i].split_t <= 0.0 {
+                        let mx = jerichos[i].x; let my = jerichos[i].y; let mz = jerichos[i].z;
+                        let a = jerichos[i].ang; let sp = (jerichos[i].spd + 45.0).max(480.0);
+                        for side in [-1.0_f32, 1.0] {
+                            new_jerichos.push(Jericho {
+                                team: mteam, x: mx, y: my, z: mz,
+                                ang: a + side * 0.40, spd: sp,
+                                stage: 3, size_scale: 0.72,
+                                loop_t: 0.0, loop_turn: 0.0,
+                                split_t: -1.0, spin_t: 0.0, spin_cd: rand::gen_range(0.22, 0.64), spin_rate: 0.0,
+                                target_idx: pick_far(mx, my), life: 4.0, trail: vec![vec2(mx, my - mz)], sample_acc: 0.0,
+                            });
                         }
+                        split_out = true;
                     }
-                    jerichos[i].target_idx = best_ti;
                 }
-                jerichos[i].spd = (jerichos[i].spd + 380.0 * dt).min(680.0);
-                if jerichos[i].spin_t > 0.0 {
-                    jerichos[i].spin_t -= dt;
-                    jerichos[i].ang += jerichos[i].spin_rate * dt;
-                } else if let Some(ti) = jerichos[i].target_idx {
-                    let tx = guys[ti].x; let ty = guys[ti].y - 16.0;
-                    let dist = (tx - jerichos[i].x).hypot(ty - jerichos[i].y);
-                    jerichos[i].spin_cd -= dt;
-                    if jerichos[i].spin_cd <= 0.0 && dist > 135.0 {
-                        jerichos[i].spin_t = rand::gen_range(0.26, 0.40);
-                        let sd = if rand::gen_range(0, 2) == 0 { 1.0 } else { -1.0 };
-                        jerichos[i].spin_rate = sd * rand::gen_range(15.5, 20.5);
-                        jerichos[i].spin_cd = rand::gen_range(0.60, 1.25);
+                if !split_out {
+                    let mut valid = false;
+                    if let Some(ti) = jerichos[i].target_idx {
+                        if ti < guys.len() && guys[ti].alive && guys[ti].team != mteam { valid = true; }
+                    }
+                    if !valid {
+                        jerichos[i].target_idx = pick_far(jerichos[i].x, jerichos[i].y);
+                    }
+                    jerichos[i].spd = (jerichos[i].spd + 380.0 * dt).min(690.0);
+                    if jerichos[i].spin_t > 0.0 {
+                        jerichos[i].spin_t -= dt;
+                        jerichos[i].ang += jerichos[i].spin_rate * dt;
+                    } else if let Some(ti) = jerichos[i].target_idx {
+                        let tx = guys[ti].x; let ty = guys[ti].y - 16.0;
+                        let dist = (tx - jerichos[i].x).hypot(ty - jerichos[i].y);
+                        jerichos[i].spin_cd -= dt;
+                        if jerichos[i].stage >= 3 && jerichos[i].spin_cd <= 0.0 && dist > 135.0 {
+                            jerichos[i].spin_t = rand::gen_range(0.24, 0.38);
+                            let sd = if rand::gen_range(0, 2) == 0 { 1.0 } else { -1.0 };
+                            jerichos[i].spin_rate = sd * rand::gen_range(16.0, 21.0);
+                            jerichos[i].spin_cd = rand::gen_range(0.55, 1.15);
+                        } else {
+                            let desired = (ty - jerichos[i].y).atan2(tx - jerichos[i].x);
+                            let mut diff = desired - jerichos[i].ang;
+                            while diff > std::f32::consts::PI { diff -= std::f32::consts::TAU; }
+                            while diff < -std::f32::consts::PI { diff += std::f32::consts::TAU; }
+                            let max_turn = 5.8 * dt;
+                            jerichos[i].ang += diff.clamp(-max_turn, max_turn);
+                        }
+                        let tz = (dist * 0.24).min(95.0);
+                        jerichos[i].z += (tz - jerichos[i].z) * (dt * 5.5).min(1.0);
                     } else {
-                        let desired = (ty - jerichos[i].y).atan2(tx - jerichos[i].x);
-                        let mut diff = desired - jerichos[i].ang;
-                        while diff > std::f32::consts::PI { diff -= std::f32::consts::TAU; }
-                        while diff < -std::f32::consts::PI { diff += std::f32::consts::TAU; }
-                        let max_turn = 5.8 * dt;
-                        jerichos[i].ang += diff.clamp(-max_turn, max_turn);
+                        jerichos[i].z = (jerichos[i].z - 140.0 * dt).max(0.0);
                     }
-                    let tz = (dist * 0.24).min(95.0);
-                    jerichos[i].z += (tz - jerichos[i].z) * (dt * 5.5).min(1.0);
-                } else {
-                    jerichos[i].z = (jerichos[i].z - 140.0 * dt).max(0.0);
+                    let a = jerichos[i].ang; let spd = jerichos[i].spd;
+                    jerichos[i].x += a.cos() * spd * dt;
+                    jerichos[i].y += a.sin() * spd * dt;
                 }
-                let a = jerichos[i].ang; let spd = jerichos[i].spd;
-                jerichos[i].x += a.cos() * spd * dt;
-                jerichos[i].y += a.sin() * spd * dt;
+            }
+            if split_out {
+                jerichos.swap_remove(i);
+                continue;
             }
             jerichos[i].sample_acc += dt;
             if jerichos[i].sample_acc >= 0.015 {
@@ -1826,6 +1861,7 @@ async fn main() {
                 jerichos.swap_remove(i);
             }
         }
+        jerichos.extend(new_jerichos);
 
         // Update paint drops -> paint the tan floor!
         let mut i = paint_drops.len();
@@ -2109,20 +2145,21 @@ async fn main() {
             draw_circle(r.x + ang.cos() * 8.0, r.y + ang.sin() * 8.0, 5.0, Color::from_rgba(63, 125, 58, 255));
         }
 
-        // Flying smaller grey Jericho micro-missiles with crisp looping smoke trails!
+        // Flying grey Jericho cluster missiles (scaled by stage: 1 big -> 2 -> 4 -> 8 tiny!)
         for m in &jerichos {
             let cur = vec2(m.x, m.y - m.z);
+            let sc = m.size_scale;
             let npts = m.trail.len();
             for k in 0..npts {
                 let p0 = m.trail[k];
                 let p1 = if k + 1 < npts { m.trail[k + 1] } else { cur };
                 let frac = (k + 1) as f32 / (npts as f32);
-                draw_line(p0.x, p0.y, p1.x, p1.y, 0.9 + frac * 1.9, Color::from_rgba(185, 192, 202, (frac * 144.0) as u8));
+                draw_line(p0.x, p0.y, p1.x, p1.y, (0.8 + frac * 1.8) * sc.max(0.75), Color::from_rgba(185, 192, 202, (frac * 144.0) as u8));
             }
             let cx = m.ang.cos(); let sy = m.ang.sin();
-            draw_line(cur.x - cx * 5.2, cur.y - sy * 5.2, cur.x + cx * 1.4, cur.y + sy * 1.4, 2.4, Color::from_rgba(51, 65, 85, 255));
-            draw_circle(cur.x + cx * 3.4, cur.y + sy * 3.4, 2.3, Color::from_rgba(148, 163, 184, 255));
-            draw_circle(cur.x - cx * 6.0, cur.y - sy * 6.0, 1.5, Color::from_rgba(251, 146, 60, 255));
+            draw_line(cur.x - cx * 5.2 * sc, cur.y - sy * 5.2 * sc, cur.x + cx * 1.4 * sc, cur.y + sy * 1.4 * sc, 2.4 * sc, Color::from_rgba(51, 65, 85, 255));
+            draw_circle(cur.x + cx * 3.4 * sc, cur.y + sy * 3.4 * sc, 2.3 * sc, Color::from_rgba(148, 163, 184, 255));
+            draw_circle(cur.x - cx * 6.0 * sc, cur.y - sy * 6.0 * sc, 1.5 * sc, Color::from_rgba(251, 146, 60, 255));
         }
 
         // Flying 1-color stretched paint drops

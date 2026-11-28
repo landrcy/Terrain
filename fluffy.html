@@ -2768,41 +2768,42 @@
         SFX.rpgLaunch();
       }
 
-      // Launch a salvo of 4 Jericho micro-missiles from Arsenal's backpack!
-      // They loop in random circles above him first, then lock onto a far enemy and home in with a max turn speed!
+      // Launch 1 BIG Stage-0 Jericho carrier missile from Arsenal's backpack!
+      // Stage 0 (1 big) -> splits into 2 (Stage 1) -> as soon as they target, splits into 4 (Stage 2) -> 0.5s later splits into 8 (Stage 3)!
       function fireJerichoSalvo(shooter) {
         const bx = shooter.x - shooter.facing * 14;
         const by = shooter.y - 42;
-        for (let k = 0; k < 4; k++) {
-          const ang = -Math.PI * 0.5 + (Math.random() - 0.5) * 1.6;
-          const turnDir = Math.random() < 0.5 ? 1 : -1;
-          jerichos.push({
-            team: shooter.team,
-            x: bx + (Math.random() - 0.5) * 10,
-            y: by + (Math.random() - 0.5) * 6,
-            z: 28 + Math.random() * 14,
-            ang,
-            spd: 340 + Math.random() * 95,
-            loopTime: 0.65 + Math.random() * 0.55,
-            loopTurn: turnDir * (8.5 + Math.random() * 5.0),
-            spinTime: 0,
-            spinCd: 0.35 + Math.random() * 0.55,
-            spinRate: 0,
-            target: null,
-            life: 4.8,
-            trail: [{ x: bx, y: by - 28 }],
-            sampleAcc: 0,
-          });
-        }
+        const ang = -Math.PI * 0.5 + (Math.random() - 0.5) * 0.65;
+        const turnDir = Math.random() < 0.5 ? 1 : -1;
+        jerichos.push({
+          team: shooter.team,
+          x: bx,
+          y: by,
+          z: 30,
+          ang,
+          spd: 310,
+          stage: 0,
+          sizeScale: 1.85,
+          loopTime: 0.52,
+          loopTurn: turnDir * (6.2 + Math.random() * 2.5),
+          splitTimer: -1,
+          spinTime: 0,
+          spinCd: 0.45 + Math.random() * 0.45,
+          spinRate: 0,
+          target: null,
+          life: 5.0,
+          trail: [{ x: bx, y: by - 30 }],
+          sampleAcc: 0,
+        });
         puffs.push({
           x: bx,
           y: by,
           vx: -shooter.facing * 20,
           vy: -32,
-          r: 6.0,
+          r: 7.0,
           col: 'rgba(185, 190, 198, ',
           t: 0,
-          dur: 0.38,
+          dur: 0.4,
         });
         SFX.jerichoWhizz();
       }
@@ -4151,53 +4152,152 @@
           if (removed || r.detonated) rockets.splice(i, 1);
         }
 
-        // Update Arsenal Jericho micro-missiles: loop in circles above him -> home onto a far enemy (max turn speed) -> little explosion!
+        // Update Arsenal Jericho cluster missiles: 1 big -> 2 -> (on target) 4 -> (0.5s later) 8 fast spinny micro-missiles!
+        const newJerichos = [];
         for (let i = jerichos.length - 1; i >= 0; i--) {
           const m = jerichos[i];
           m.life -= dt;
+          let splitOut = false;
+
           if (m.loopTime > 0) {
             m.loopTime -= dt;
             m.ang += m.loopTurn * dt;
-            m.z = Math.min(110, m.z + 95 * dt);
+            m.z = Math.min(115, m.z + 95 * dt);
             m.x += Math.cos(m.ang) * m.spd * dt;
             m.y += Math.sin(m.ang) * m.spd * dt;
+
             if (m.loopTime <= 0) {
-              m.target = pickFarEnemy(m.x, m.y, m.team, deadSet);
+              if (m.stage === 0) {
+                // Stage 0 (1 big) -> splits into 2 medium (Stage 1)!
+                for (let side = -1; side <= 1; side += 2) {
+                  newJerichos.push({
+                    team: m.team,
+                    x: m.x,
+                    y: m.y,
+                    z: m.z,
+                    ang: m.ang + side * 0.48,
+                    spd: 365 + Math.random() * 45,
+                    stage: 1,
+                    sizeScale: 1.32,
+                    loopTime: 0.34 + Math.random() * 0.10,
+                    loopTurn: side * (9.0 + Math.random() * 3.5),
+                    splitTimer: -1,
+                    spinTime: 0,
+                    spinCd: 0.45,
+                    spinRate: 0,
+                    target: null,
+                    life: 4.5,
+                    trail: [{ x: m.x, y: m.y - m.z }],
+                    sampleAcc: 0,
+                  });
+                }
+                puffs.push({ x: m.x, y: m.y - m.z, vx: 0, vy: -8, r: 8.5, col: 'rgba(255, 220, 175, ', t: 0, dur: 0.22 });
+                SFX.jerichoWhizz();
+                splitOut = true;
+              } else if (m.stage === 1) {
+                // Stage 1 (2) start targeting -> IMMEDIATELY split into 4 (Stage 2)!
+                for (let side = -1; side <= 1; side += 2) {
+                  newJerichos.push({
+                    team: m.team,
+                    x: m.x,
+                    y: m.y,
+                    z: m.z,
+                    ang: m.ang + side * 0.44,
+                    spd: 430 + Math.random() * 55,
+                    stage: 2,
+                    sizeScale: 0.98,
+                    loopTime: 0,
+                    loopTurn: 0,
+                    splitTimer: 0.50, // Splits into 8 exactly 0.5s later!
+                    spinTime: 0,
+                    spinCd: 0.65,
+                    spinRate: 0,
+                    target: pickFarEnemy(m.x, m.y, m.team, deadSet),
+                    life: 4.2,
+                    trail: [{ x: m.x, y: m.y - m.z }],
+                    sampleAcc: 0,
+                  });
+                }
+                puffs.push({ x: m.x, y: m.y - m.z, vx: 0, vy: -6, r: 6.5, col: 'rgba(255, 220, 175, ', t: 0, dur: 0.2 });
+                SFX.jerichoWhizz();
+                splitOut = true;
+              } else {
+                m.target = pickFarEnemy(m.x, m.y, m.team, deadSet);
+              }
             }
           } else {
-            if (!m.target || m.target.hp <= 0 || deadSet.has(m.target) || m.target.team === m.team) {
-              m.target = pickFarEnemy(m.x, m.y, m.team, deadSet);
-            }
-            m.spd = Math.min(680, m.spd + 380 * dt);
-            if (m.spinTime > 0) {
-              // Playful mid-flight barrel-loop spin!
-              m.spinTime -= dt;
-              m.ang += m.spinRate * dt;
-            } else if (m.target) {
-              const tx = m.target.x;
-              const ty = m.target.y - 16;
-              const dist = Math.hypot(tx - m.x, ty - m.y);
-              m.spinCd -= dt;
-              if (m.spinCd <= 0 && dist > 135) {
-                m.spinTime = 0.26 + Math.random() * 0.14;
-                m.spinRate = (Math.random() < 0.5 ? 1 : -1) * (15.5 + Math.random() * 5.0);
-                m.spinCd = 0.60 + Math.random() * 0.65;
+            // Stage 2 (4) splits into 8 (Stage 3) after 0.5 seconds!
+            if (m.stage === 2 && m.splitTimer > 0) {
+              m.splitTimer -= dt;
+              if (m.splitTimer <= 0) {
+                for (let side = -1; side <= 1; side += 2) {
+                  newJerichos.push({
+                    team: m.team,
+                    x: m.x,
+                    y: m.y,
+                    z: m.z,
+                    ang: m.ang + side * 0.40,
+                    spd: Math.max(480, m.spd + 45),
+                    stage: 3,
+                    sizeScale: 0.72,
+                    loopTime: 0,
+                    loopTurn: 0,
+                    splitTimer: -1,
+                    spinTime: 0,
+                    spinCd: 0.22 + Math.random() * 0.42,
+                    spinRate: 0,
+                    target: pickFarEnemy(m.x, m.y, m.team, deadSet),
+                    life: 4.0,
+                    trail: [{ x: m.x, y: m.y - m.z }],
+                    sampleAcc: 0,
+                  });
+                }
+                puffs.push({ x: m.x, y: m.y - m.z, vx: 0, vy: -4, r: 5.0, col: 'rgba(255, 220, 175, ', t: 0, dur: 0.18 });
                 SFX.jerichoWhizz();
-              } else {
-                const desired = Math.atan2(ty - m.y, tx - m.x);
-                let diff = desired - m.ang;
-                while (diff > Math.PI) diff -= Math.PI * 2;
-                while (diff < -Math.PI) diff += Math.PI * 2;
-                const maxTurn = 5.8 * dt; // Max turn speed!
-                m.ang += Math.max(-maxTurn, Math.min(maxTurn, diff));
+                splitOut = true;
               }
-              const targetZ = Math.min(95, dist * 0.24);
-              m.z += (targetZ - m.z) * Math.min(1, dt * 5.5);
-            } else {
-              m.z = Math.max(0, m.z - 140 * dt);
             }
-            m.x += Math.cos(m.ang) * m.spd * dt;
-            m.y += Math.sin(m.ang) * m.spd * dt;
+
+            if (!splitOut) {
+              if (!m.target || m.target.hp <= 0 || deadSet.has(m.target) || m.target.team === m.team) {
+                m.target = pickFarEnemy(m.x, m.y, m.team, deadSet);
+              }
+              m.spd = Math.min(690, m.spd + 380 * dt);
+              if (m.spinTime > 0) {
+                // Playful mid-flight barrel-loop spin!
+                m.spinTime -= dt;
+                m.ang += m.spinRate * dt;
+              } else if (m.target) {
+                const tx = m.target.x;
+                const ty = m.target.y - 16;
+                const dist = Math.hypot(tx - m.x, ty - m.y);
+                m.spinCd -= dt;
+                if (m.stage >= 3 && m.spinCd <= 0 && dist > 135) {
+                  m.spinTime = 0.24 + Math.random() * 0.14;
+                  m.spinRate = (Math.random() < 0.5 ? 1 : -1) * (16.0 + Math.random() * 5.0);
+                  m.spinCd = 0.55 + Math.random() * 0.60;
+                  SFX.jerichoWhizz();
+                } else {
+                  const desired = Math.atan2(ty - m.y, tx - m.x);
+                  let diff = desired - m.ang;
+                  while (diff > Math.PI) diff -= Math.PI * 2;
+                  while (diff < -Math.PI) diff += Math.PI * 2;
+                  const maxTurn = 5.8 * dt; // Max turn speed!
+                  m.ang += Math.max(-maxTurn, Math.min(maxTurn, diff));
+                }
+                const targetZ = Math.min(95, dist * 0.24);
+                m.z += (targetZ - m.z) * Math.min(1, dt * 5.5);
+              } else {
+                m.z = Math.max(0, m.z - 140 * dt);
+              }
+              m.x += Math.cos(m.ang) * m.spd * dt;
+              m.y += Math.sin(m.ang) * m.spd * dt;
+            }
+          }
+
+          if (splitOut) {
+            jerichos.splice(i, 1);
+            continue;
           }
 
           m.sampleAcc += dt;
@@ -4223,6 +4323,7 @@
             jerichos.splice(i, 1);
           }
         }
+        for (let k = 0; k < newJerichos.length; k++) jerichos.push(newJerichos[k]);
 
         // Update arcing liquid paint droplets -> paint the tan floor on landing!
         for (let i = paintDrops.length - 1; i >= 0; i--) {
@@ -4551,11 +4652,12 @@
           ctx.restore();
         }
 
-        // Flying smaller grey Jericho micro-missiles with crisp looping smoke trails!
+        // Flying grey Jericho cluster missiles (scaled by stage: 1 big -> 2 -> 4 -> 8 tiny!)
         for (let i = 0; i < jerichos.length; i++) {
           const m = jerichos[i];
           const sx = m.x;
           const sy = m.y - m.z;
+          const sc = m.sizeScale || 1.0;
           if (m.trail.length >= 2) {
             ctx.lineCap = 'round';
             for (let k = 0; k < m.trail.length; k++) {
@@ -4563,7 +4665,7 @@
               const p1 = k + 1 < m.trail.length ? m.trail[k + 1] : { x: sx, y: sy };
               const frac = (k + 1) / m.trail.length;
               ctx.strokeStyle = `rgba(185, 192, 202, ${(frac * 0.56).toFixed(3)})`;
-              ctx.lineWidth = 0.9 + frac * 1.9;
+              ctx.lineWidth = (0.8 + frac * 1.8) * Math.max(0.75, sc);
               ctx.beginPath();
               ctx.moveTo(p0.x, p0.y);
               ctx.lineTo(p1.x, p1.y);
@@ -4573,6 +4675,7 @@
           ctx.save();
           ctx.translate(sx, sy);
           ctx.rotate(m.ang);
+          ctx.scale(sc, sc);
           ctx.fillStyle = '#334155';
           ctx.fillRect(-5.2, -1.1, 5.2, 2.2);
           ctx.fillRect(-5.8, -2.3, 2.0, 4.6);
