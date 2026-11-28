@@ -16,9 +16,6 @@
   const TILE_WORLD = 384;   // World units per chunk
   const GRID = 48;          // 48x48 Marching Squares grid per chunk (8px cells -> crisp & blazingly fast!)
   const CELL = TILE_WORLD / GRID; // 8px
-  const PAD_CELLS = 24;     // 192px overlap margin so even 10 stacked elevated tiers never clip at chunk bottom!
-  const PAD_WORLD = PAD_CELLS * CELL;
-  const GRID_PAD = GRID + PAD_CELLS * 2;
   const MAX_CACHED_CHUNKS = 320; // Large chunk cache (never evicts visible chunks -> zero flashing!)
 
   const canvas = document.getElementById('dirt-canvas');
@@ -114,8 +111,7 @@
   // ---------------------------------------------------------------------------
   // Fast Local Marching Squares -> Closed Polygons + Chaikin Smoothing
   // ---------------------------------------------------------------------------
-  function extractLoops(field, thresh, baseX, baseY) {
-    const W = GRID_PAD;
+  function extractLoops(field, thresh, baseX, baseY, W) {
     const edgeMap = new Map();
     const edgeId = (ex, ey, dir) => ((ey + 1024) * 4096 + (ex + 1024)) * 2 + dir;
 
@@ -250,7 +246,7 @@
    * Bake ONE 384x384 dirt world chunk into an offscreen canvas!
    * Includes full textured dirt ground + 4 rising 3D dirt hill tiers + soft drop shadows + outlines.
    */
-  const scratchField = new Float32Array(GRID_PAD * GRID_PAD);
+  // Dynamic scratchField is allocated inside bakeChunk to match current heightScale/viewAngle padding
 
   /**
    * Build a 100% seamless, non-repeating continuous world-space surface texture canvas for one chunk!
@@ -340,16 +336,30 @@
     }
   }
 
+  let scratchField = new Float32Array(128 * 128);
+
   function bakeChunk(cx, cy) {
     const c = document.createElement('canvas');
     c.width = TILE_WORLD;
     c.height = TILE_WORLD;
     const g = c.getContext('2d');
 
+    const { ySquash, wallFactor } = getViewMetrics();
+    const hMult = (state.heightScale * wallFactor) / Math.max(0.25, ySquash);
+    // Dynamic padding guarantees maxBy - topH ALWAYS covers the full chunk even at 220% height / 25° angle!
+    let totalMaxH = 0;
+    for (let t = 0; t < TIERS.length; t++) totalMaxH += TIERS[t].h * hMult;
+    const padCells = Math.max(8, Math.ceil((totalMaxH + 32) / CELL));
+    const padWorld = padCells * CELL;
+    const gridPad = GRID + padCells * 2;
+    if (scratchField.length < gridPad * gridPad) {
+      scratchField = new Float32Array(gridPad * gridPad);
+    }
+
     const worldX = cx * TILE_WORLD;
     const worldY = cy * TILE_WORLD;
-    const baseX = worldX - PAD_WORLD;
-    const baseY = worldY - PAD_WORLD;
+    const baseX = worldX - padWorld;
+    const baseY = worldY - padWorld;
 
     // 1. Fill full chunk with lowest -1 Mesa valley floor (100% seamless continuous noise!)
     const pats = {
@@ -360,20 +370,18 @@
     g.translate(-worldX, -worldY);
     drawSeamlessNoiseSurface(g, 'mesa', worldX, worldY, 0);
 
-    // 2. Sample heightfield once on padded 60x60 grid
+    // 2. Sample heightfield once on dynamically padded grid
     let maxVal = -9;
-    for (let gy = 0; gy < GRID_PAD; gy++) {
+    for (let gy = 0; gy < gridPad; gy++) {
       const wy = baseY + gy * CELL;
-      const row = gy * GRID_PAD;
-      for (let gx = 0; gx < GRID_PAD; gx++) {
+      const row = gy * gridPad;
+      for (let gx = 0; gx < gridPad; gx++) {
         const v = sampleDirtHeight(baseX + gx * CELL, wy);
         scratchField[row + gx] = v;
         if (v > maxVal) maxVal = v;
       }
     }
 
-    const { ySquash, wallFactor } = getViewMetrics();
-    const hMult = (state.heightScale * wallFactor) / Math.max(0.25, ySquash);
     const outW = state.outlineWidth;
 
     // 3. Draw each rising 3D dirt hill tier from bottom -> summit
@@ -386,9 +394,9 @@
       const topH = prevH + stepH;
 
       // Build filled top mask path (NEVER skip when loops.length === 0 — full-chunk interior plateaus must still fill!)
-      const loops = extractLoops(scratchField, tier.thresh, baseX, baseY);
-      const minB = baseX, maxB = baseX + (GRID_PAD - 1) * CELL;
-      const minBy = baseY, maxBy = baseY + (GRID_PAD - 1) * CELL;
+      const loops = extractLoops(scratchField, tier.thresh, baseX, baseY, gridPad);
+      const minB = baseX, maxB = baseX + (gridPad - 1) * CELL;
+      const minBy = baseY, maxBy = baseY + (gridPad - 1) * CELL;
 
       const closedPolys = buildClosedPolygons(loops, scratchField, tier.thresh, minB, maxB, minBy, maxBy);
       if (closedPolys.length === 0) {
@@ -516,6 +524,18 @@
    * Close open Marching Squares contours along the padded chunk perimeter so Path2D.fill()
    * fills huge multi-chunk plateaus with 100% accuracy and zero seam gaps!
    */
+  function pointInPoly2D(px, py, pts) {
+    let inside = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const xi = pts[i].x, yi = pts[i].y;
+      const xj = pts[j].x, yj = pts[j].y;
+      if (((yi > py) !== (yj > py)) && px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-12) + xi) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  }
+
   function buildClosedPolygons(loops, field, thresh, minX, maxX, minY, maxY) {
     const closed = [];
     const open = [];
@@ -525,12 +545,19 @@
     }
 
     if (open.length === 0) {
-      // If no open contours cross the border, check if the entire chunk is inside this tier!
+      // Only fill the outer chunk rect if corner (minX, minY) is strictly above thresh AND
+      // not already enclosed by an odd number of closed loops (prevents inverted glitched chunks!)
       if (field[0] > thresh) {
-        closed.push([
-          { x: minX, y: minY }, { x: maxX, y: minY },
-          { x: maxX, y: maxY }, { x: minX, y: maxY },
-        ]);
+        let parity = 0;
+        for (let i = 0; i < closed.length; i++) {
+          if (pointInPoly2D(minX + 0.5, minY + 0.5, closed[i])) parity ^= 1;
+        }
+        if (parity === 0) {
+          closed.push([
+            { x: minX, y: minY }, { x: maxX, y: minY },
+            { x: maxX, y: maxY }, { x: minX, y: maxY },
+          ]);
+        }
       }
       return closed;
     }
@@ -692,24 +719,26 @@
       evictOldChunks();
     }
 
-    // Draw frame: warm base + blazing-fast blitted chunk tiles (zero grid seams!)
+    // Draw frame: integer-snapped chunk blitting eliminates 100% of faint 1px chunk grid lines at any zoom!
     ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
     ctx.fillStyle = '#c8a072';
     ctx.fillRect(0, 0, state.viewW, state.viewH);
 
-    ctx.save();
-    ctx.translate(state.cam.x, state.cam.y);
-    ctx.scale(zx, zy);
-
     for (let cy = cy0; cy <= cy1; cy++) {
+      const sy0 = Math.floor(state.cam.y + cy * TILE_WORLD * zy);
+      const sy1 = Math.floor(state.cam.y + (cy + 1) * TILE_WORLD * zy);
+      const sh = sy1 - sy0;
+      if (sh <= 0) continue;
       for (let cx = cx0; cx <= cx1; cx++) {
         const entry = state.chunkCache.get(`${cx},${cy}`);
-        if (entry) {
-          ctx.drawImage(entry.canvas, cx * TILE_WORLD, cy * TILE_WORLD, TILE_WORLD + 0.5, TILE_WORLD + 0.5);
-        }
+        if (!entry) continue;
+        const sx0 = Math.floor(state.cam.x + cx * TILE_WORLD * zx);
+        const sx1 = Math.floor(state.cam.x + (cx + 1) * TILE_WORLD * zx);
+        const sw = sx1 - sx0;
+        if (sw <= 0) continue;
+        ctx.drawImage(entry.canvas, sx0, sy0, sw, sh);
       }
     }
-    ctx.restore();
 
     // Update lightweight HUD readouts
     fpsAccum += dt;
