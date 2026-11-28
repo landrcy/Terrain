@@ -81,6 +81,7 @@
     texNoise: null,
     heatNoise: null,
     moistureNoise: null,
+    riverNoise: null,
     cam: { x: 0, y: 0, zoom: 0.72 },
     viewW: window.innerWidth,
     viewH: window.innerHeight,
@@ -116,6 +117,7 @@
     state.texNoise = new global.TerrainNoise.Noise2D(seed + 13579);
     state.heatNoise = new global.TerrainNoise.Noise2D(seed + 27409);
     state.moistureNoise = new global.TerrainNoise.Noise2D(seed + 35713);
+    state.riverNoise = new global.TerrainNoise.Noise2D(seed + 49157);
     state.chunkCache.clear();
     state.editChunks.clear();
   }
@@ -240,6 +242,26 @@
     return { ySquash, wallFactor };
   }
 
+  /**
+   * Continuous world-space meandering river channel field.
+   * Returns { depth: 0..1 (1 = river center, 0 = outside), bank: 0..1 (fertile riverbank lushness) }
+   */
+  function sampleRiver(wx, wy, baseH) {
+    if (baseH > 0.56) return { depth: 0, bank: 0 };
+    const r = state.riverNoise;
+    const w = state.warpNoise;
+    const rx = wx + w.sample(wx * 0.00072 + 41.2, wy * 0.00072 - 19.6) * 250;
+    const ry = wy + w.sample(wx * 0.00072 - 53.8, wy * 0.00072 + 67.4) * 250;
+    const dist = Math.abs(r.sample(rx * 0.00048, ry * 0.00048));
+    // Taper gently up into mountain foothills, widen naturally in lowlands
+    const elevFade = baseH > 0.34 ? Math.max(0, 1 - (baseH - 0.34) / 0.22) : 1.0;
+    const chanW = (0.024 + Math.max(0, 0.25 - baseH) * 0.024) * elevFade;
+    if (chanW <= 0.003 || dist >= chanW * 3.8) return { depth: 0, bank: 0 };
+    const depth = dist < chanW ? 1.0 - (dist / chanW) : 0;
+    const bank = dist < chanW * 3.8 ? Math.max(0, 1.0 - dist / (chanW * 3.8)) : 0;
+    return { depth, bank };
+  }
+
   function sampleDirtHeight(wx, wy, heatVal) {
     const g = state.noise;
     const w = state.warpNoise;
@@ -264,7 +286,6 @@
     // Distinct Desert (+3..+5) terrain shape: sweeping elongated wind-carved sand dunes & wide flat basins
     const tDesert = smoothstep(2.2, 3.1, heat);
     if (tDesert > 0.001) {
-      // Anisotropic stretched dune waves (long sweeping ridges instead of round grass hills)
       const duneWave = g.sample(px * 0.00055 + py * 0.00145, py * 0.00045 - px * 0.00095);
       const duneCrest = (1.0 - Math.abs(duneWave)) * 0.34 - 0.17;
       const desertH = continent * 0.38 + n1 * 0.55 + duneCrest - 0.14 + ridge * 0.72;
@@ -274,13 +295,21 @@
     // Distinct Mesa (+2) terrain shape: flat-topped canyon plateaus & sharper terrace drops
     const tMesa = smoothstep(1.25, 1.85, heat) * (1.0 - smoothstep(2.25, 2.85, heat));
     if (tMesa > 0.001 && h < 0.24) {
-      // Soft plateau terracing pushes mid-slopes into bold flat-topped mesa steps
       const stepScale = 5.2;
       const s = h * stepScale;
       const floored = Math.floor(s);
       const frac = s - floored;
       const terraced = (floored + smoothstep(0.18, 0.82, frac)) / stepScale;
       h = h + (terraced - h) * (tMesa * 0.72);
+    }
+
+    // Gently carve river valleys in lowlands so rivers connect seamlessly into lakes & seas!
+    if (h < 0.30) {
+      const rv = sampleRiver(wx, wy, h);
+      if (rv.bank > 0) {
+        const carve = (rv.depth * 0.16 + rv.bank * rv.bank * 0.07);
+        h -= carve;
+      }
     }
 
     if (state.editChunks.size > 0) {
@@ -354,6 +383,10 @@
     const waterLvl = getWaterLevel(baseHeat, moist);
     if (v < waterLvl) {
       return { level: -4, name: 'Water', heat: effHeat, moist, isWater: true };
+    }
+    const rv = sampleRiver(wx, wy, v);
+    if (rv.depth > 0.12 && v < 0.46) {
+      return { level: Math.max(-3, Math.round(v * 4)), name: 'River', heat: effHeat, moist, isWater: true };
     }
     let level = -4;
     let name = getGroundBiomeName(baseHeat, moist);
@@ -649,6 +682,23 @@
             }
           }
 
+          // Winding Rivers on ground plateaus (lush green riverbanks + crisp turquoise river water!)
+          const rDepth = gridInfo ? sampleGridBilin(scratchRiverD, wx, wy - yOffset) : 0;
+          const rBank = gridInfo ? sampleGridBilin(scratchRiverB, wx, wy - yOffset) : 0;
+          if (rDepth > 0.08) {
+            const cNoise = tn.sample(wx * 0.045, wy * 0.045);
+            const foam = rDepth < 0.24 ? (1.0 - (rDepth - 0.08) / 0.16) : 0;
+            const d = Math.min(1, (rDepth - 0.08) / 0.72);
+            const rr = 28 * (1 - d * 0.45) + 26 * (1 - d) + foam * 175 + cNoise * 14;
+            const rg = 152 * (1 - d * 0.26) + 22 * (1 - d) + foam * 95 + cNoise * 16;
+            const rb = 196 * (1 - d * 0.16) + foam * 55 + cNoise * 12;
+            data[o]     = Math.max(0, Math.min(255, rr | 0));
+            data[o + 1] = Math.max(0, Math.min(255, rg | 0));
+            data[o + 2] = Math.max(0, Math.min(255, rb | 0));
+            data[o + 3] = 255;
+            continue;
+          }
+
           const n1 = tn.sample(wx * 0.0095, wy * 0.0095);
           const n2 = tn.sample(wx * 0.028 + 19.3, wy * 0.028 - 31.7) * 0.45;
           const n3 = tn.sample(wx * 0.095 - 7.1, wy * 0.095 + 14.2);
@@ -663,8 +713,9 @@
           const tGrassOnly = tGrass * (1.0 - tMesa);
           const tCold   = smoothstep(-2.4, -3.6, heat);
 
-          // Moisture effects: dry grass -> warm golden-olive savanna, wet grass -> lush emerald
-          const moistDelta = (moist - 0.5) * 2.0; // -1..+1
+          // Moisture + lush riverbank boost (creates fertile green oasis strips along desert/mesa rivers!)
+          const effMoist = Math.min(1, moist + rBank * 0.45);
+          const moistDelta = (effMoist - 0.5) * 2.0; // -1..+1
 
           // Dark Forest (-2) -> cool pine tint (-3..-5)
           let r = 52 - tCold * 8 - moistDelta * 6;
@@ -688,6 +739,14 @@
           r  += (234 - r)  * tDesert;
           gv += (174 - gv) * tDesert;
           b  += (118 - b)  * tDesert;
+
+          // Fertile green oasis edge right along rivers cutting through Desert / Mesa!
+          if (rBank > 0.12 && (tMesa > 0.1 || tDesert > 0.1)) {
+            const oasis = Math.min(0.75, (rBank - 0.12) * 1.15);
+            r  += (88  - r)  * oasis;
+            gv += (154 - gv) * oasis;
+            b  += (62  - b)  * oasis;
+          }
 
           // Subtle moisture lushness boost in wet grass
           const sun = sampleSunDot(wx, wy - yOffset);
@@ -768,6 +827,8 @@
   let scratchH = new Float32Array(128 * 128);
   let scratchHeat = new Float32Array(128 * 128);
   let scratchMoist = new Float32Array(128 * 128);
+  let scratchRiverD = new Float32Array(128 * 128);
+  let scratchRiverB = new Float32Array(128 * 128);
   let scratchStoneH = new Float32Array(128 * 128);
   let scratchBasaltH = new Float32Array(128 * 128);
   let scratchBasaltSpike = new Float32Array(128 * 128);
@@ -891,6 +952,304 @@
     if (cur !== field) field.set(cur.subarray(0, W * H));
   }
 
+  // ---------------------------------------------------------------------------
+  // Stylized Cartoon-Outlined Biome Props (Pine Trees, Oaks, Cacti, Boulders, Flowers)
+  // World-space jittered grid -> 100% seamless across chunk borders, baked zero-lag!
+  // ---------------------------------------------------------------------------
+  function propHash(ix, iy, salt) {
+    let h = (ix * 374761393 + iy * 668265263 + salt * 1442695041 + state.seed * 2246822519) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+  }
+
+  function drawPineTree(g, x, y, sc, snowy, outW) {
+    // Soft cast shadow
+    g.fillStyle = 'rgba(14, 24, 14, 0.26)';
+    g.beginPath();
+    g.ellipse(x + 5 * sc, y + 3 * sc, 11 * sc, 6.5 * sc, 0.2, 0, Math.PI * 2);
+    g.fill();
+
+    // Trunk
+    g.fillStyle = '#4a301c';
+    g.fillRect(x - 2.3 * sc, y - 5 * sc, 4.6 * sc, 6.5 * sc);
+
+    // 3 stacked dark-emerald pine tiers (bottom -> top)
+    const tiers = [
+      { dy: -5,  r: 11.5, col: '#1c3b22', hi: '#2a5432' },
+      { dy: -12, r: 9.0,  col: '#234a2a', hi: '#34693c' },
+      { dy: -18, r: 6.2,  col: snowy ? '#e6f4fc' : '#2d5e34', hi: snowy ? '#ffffff' : '#438049' },
+    ];
+    for (let i = 0; i < 3; i++) {
+      const t = tiers[i];
+      const cy = y + t.dy * sc;
+      const r = t.r * sc;
+      g.beginPath();
+      g.moveTo(x, cy - r * 1.15);
+      g.lineTo(x + r * 0.95, cy + r * 0.55);
+      g.quadraticCurveTo(x, cy + r * 0.85, x - r * 0.95, cy + r * 0.55);
+      g.closePath();
+      g.fillStyle = t.col;
+      g.fill();
+
+      // Sunlit top-left half
+      g.beginPath();
+      g.moveTo(x, cy - r * 1.15);
+      g.lineTo(x - r * 0.15, cy + r * 0.65);
+      g.lineTo(x - r * 0.95, cy + r * 0.55);
+      g.closePath();
+      g.fillStyle = t.hi;
+      g.fill();
+
+      if (outW > 0.05) {
+        g.beginPath();
+        g.moveTo(x, cy - r * 1.15);
+        g.lineTo(x + r * 0.95, cy + r * 0.55);
+        g.quadraticCurveTo(x, cy + r * 0.85, x - r * 0.95, cy + r * 0.55);
+        g.closePath();
+        g.strokeStyle = snowy && i === 2 ? '#4d738f' : '#102213';
+        g.lineWidth = Math.max(0.9, outW * 0.72);
+        g.stroke();
+      }
+    }
+  }
+
+  function drawOakTree(g, x, y, sc, moist, outW) {
+    // Cast shadow
+    g.fillStyle = 'rgba(18, 28, 12, 0.24)';
+    g.beginPath();
+    g.ellipse(x + 5.5 * sc, y + 3.5 * sc, 12 * sc, 7 * sc, 0.15, 0, Math.PI * 2);
+    g.fill();
+
+    // Trunk
+    g.fillStyle = '#684528';
+    g.fillRect(x - 2.6 * sc, y - 9 * sc, 5.2 * sc, 10.5 * sc);
+    if (outW > 0.05) {
+      g.strokeStyle = '#332010';
+      g.lineWidth = Math.max(0.8, outW * 0.65);
+      g.strokeRect(x - 2.6 * sc, y - 9 * sc, 5.2 * sc, 10.5 * sc);
+    }
+
+    // Lush emerald in wet grass, warmer sunlit olive in dry grass
+    const rBase = Math.round(68 + (1 - moist) * 44);
+    const gBase = Math.round(134 + moist * 24);
+    const bBase = Math.round(46 - (1 - moist) * 10);
+    const colDark = `rgb(${Math.max(20, rBase - 22)},${Math.max(30, gBase - 26)},${Math.max(15, bBase - 14)})`;
+    const colMain = `rgb(${rBase},${gBase},${bBase})`;
+    const colHi   = `rgb(${Math.min(255, rBase + 28)},${Math.min(255, gBase + 30)},${Math.min(255, bBase + 16)})`;
+
+    // Multi-lobe plump cartoon canopy
+    const lobes = [
+      { ox: 4.5, oy: -13, r: 7.5, col: colDark },
+      { ox: -4.5, oy: -13.5, r: 7.8, col: colMain },
+      { ox: 0, oy: -17.5, r: 8.6, col: colMain },
+      { ox: -3.0, oy: -19.2, r: 5.0, col: colHi },
+    ];
+    for (let i = 0; i < lobes.length; i++) {
+      const l = lobes[i];
+      g.beginPath();
+      g.arc(x + l.ox * sc, y + l.oy * sc, l.r * sc, 0, Math.PI * 2);
+      g.fillStyle = l.col;
+      g.fill();
+      if (i < 3 && outW > 0.05) {
+        g.strokeStyle = '#223b16';
+        g.lineWidth = Math.max(0.9, outW * 0.68);
+        g.stroke();
+      }
+    }
+  }
+
+  function drawCactus(g, x, y, sc, flip, outW) {
+    const dir = flip ? -1 : 1;
+    // Shadow
+    g.fillStyle = 'rgba(66, 38, 18, 0.24)';
+    g.beginPath();
+    g.ellipse(x + 4.5 * sc, y + 2 * sc, 7.5 * sc, 3.8 * sc, 0, 0, Math.PI * 2);
+    g.fill();
+
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    // Outline pass then fill pass for iconic saguaro silhouette
+    const strokeCactus = (col, lw) => {
+      g.strokeStyle = col;
+      g.lineWidth = lw;
+      // Main trunk
+      g.beginPath();
+      g.moveTo(x, y);
+      g.lineTo(x, y - 16 * sc);
+      g.stroke();
+      // Right/left upper arm
+      g.beginPath();
+      g.moveTo(x, y - 7 * sc);
+      g.lineTo(x + 5.5 * dir * sc, y - 7 * sc);
+      g.lineTo(x + 5.5 * dir * sc, y - 13 * sc);
+      g.stroke();
+      // Opposite lower arm
+      g.beginPath();
+      g.moveTo(x, y - 10 * sc);
+      g.lineTo(x - 4.8 * dir * sc, y - 10 * sc);
+      g.lineTo(x - 4.8 * dir * sc, y - 14.5 * sc);
+      g.stroke();
+    };
+    if (outW > 0.05) strokeCactus('#1f421c', 6.4 * sc + outW * 1.1);
+    strokeCactus('#4a8e43', 5.4 * sc);
+    // Sunlit highlight stripe
+    g.strokeStyle = '#73bd68';
+    g.lineWidth = 1.6 * sc;
+    g.beginPath();
+    g.moveTo(x - 1.1 * sc, y - 2 * sc);
+    g.lineTo(x - 1.1 * sc, y - 15 * sc);
+    g.stroke();
+  }
+
+  function drawBoulder(g, x, y, sc, style, outW) {
+    const rx = 7.2 * sc, ry = 5.0 * sc;
+    g.fillStyle = 'rgba(18, 16, 14, 0.24)';
+    g.beginPath();
+    g.ellipse(x + 2.8 * sc, y + 2.2 * sc, rx * 1.05, ry * 0.85, 0, 0, Math.PI * 2);
+    g.fill();
+
+    const cols = style === 'mesa'
+      ? { base: '#ad5032', hi: '#d67854', out: '#4d2012' }
+      : style === 'desert'
+        ? { base: '#c48d60', hi: '#e3b184', out: '#5e3c22' }
+        : { base: '#6e7075', hi: '#94979e', out: '#27292e' };
+
+    g.beginPath();
+    g.moveTo(x - rx, y + ry * 0.25);
+    g.lineTo(x - rx * 0.55, y - ry * 0.95);
+    g.lineTo(x + rx * 0.45, y - ry * 0.82);
+    g.lineTo(x + rx, y + ry * 0.15);
+    g.lineTo(x + rx * 0.4, y + ry * 0.72);
+    g.lineTo(x - rx * 0.65, y + ry * 0.65);
+    g.closePath();
+    g.fillStyle = cols.base;
+    g.fill();
+
+    // Sunlit top facet
+    g.beginPath();
+    g.moveTo(x - rx * 0.8, y);
+    g.lineTo(x - rx * 0.55, y - ry * 0.95);
+    g.lineTo(x + rx * 0.45, y - ry * 0.82);
+    g.lineTo(x + rx * 0.1, y - ry * 0.05);
+    g.closePath();
+    g.fillStyle = cols.hi;
+    g.fill();
+
+    if (outW > 0.05) {
+      g.beginPath();
+      g.moveTo(x - rx, y + ry * 0.25);
+      g.lineTo(x - rx * 0.55, y - ry * 0.95);
+      g.lineTo(x + rx * 0.45, y - ry * 0.82);
+      g.lineTo(x + rx, y + ry * 0.15);
+      g.lineTo(x + rx * 0.4, y + ry * 0.72);
+      g.lineTo(x - rx * 0.65, y + ry * 0.65);
+      g.closePath();
+      g.strokeStyle = cols.out;
+      g.lineWidth = Math.max(0.85, outW * 0.68);
+      g.stroke();
+    }
+  }
+
+  function drawGrassTuft(g, x, y, sc, hasFlower, flowerCol) {
+    g.strokeStyle = '#386224';
+    g.lineWidth = 1.5 * sc;
+    g.lineCap = 'round';
+    g.beginPath();
+    g.moveTo(x, y); g.lineTo(x - 3.2 * sc, y - 5.2 * sc);
+    g.moveTo(x, y); g.lineTo(x + 0.4 * sc, y - 6.2 * sc);
+    g.moveTo(x, y); g.lineTo(x + 3.5 * sc, y - 4.6 * sc);
+    g.stroke();
+    if (hasFlower) {
+      g.fillStyle = flowerCol;
+      g.beginPath();
+      g.arc(x - 2.6 * sc, y - 5.5 * sc, 1.9 * sc, 0, Math.PI * 2);
+      g.arc(x + 2.8 * sc, y - 4.8 * sc, 1.6 * sc, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+
+  function drawBiomeProps(g, tier, worldX, worldY, topH, baseX, baseY, gridW, gridH, nextThresh) {
+    if (tier.level > 3 || tier.level < -3) return;
+    const PROP_CELL = 46;
+    const pad = 28;
+    const cx0 = Math.floor((worldX - pad) / PROP_CELL);
+    const cx1 = Math.ceil((worldX + TILE_WORLD + pad) / PROP_CELL);
+    const cy0 = Math.floor((worldY + topH - pad) / PROP_CELL);
+    const cy1 = Math.ceil((worldY + topH + TILE_WORLD + pad) / PROP_CELL);
+    const outW = state.outlineWidth;
+    const flowerCols = ['#fff275', '#ffffff', '#ff9ec4', '#9be2ff'];
+
+    g.save();
+    for (let gy = cy0; gy <= cy1; gy++) {
+      for (let gx = cx0; gx <= cx1; gx++) {
+        const jx = propHash(gx, gy, 1);
+        const jy = propHash(gx, gy, 2);
+        const px = (gx + 0.16 + jx * 0.68) * PROP_CELL;
+        const py = (gy + 0.16 + jy * 0.68) * PROP_CELL;
+
+        // Check grid bounds & ensure prop is safely inside this plateau (not hanging off a cliff!)
+        const igx = Math.round((px - baseX) / CELL);
+        const igy = Math.round((py - baseY) / CELL);
+        if (igx < 2 || igx >= gridW - 2 || igy < 2 || igy >= gridH - 2) continue;
+
+        const idx = igy * gridW + igx;
+        // Must be safely inside current tier AND not covered by the next tier up
+        if (scratchTierH[idx] < 0.024) continue;
+        if (scratchTierH[idx - 1] < 0.01 || scratchTierH[idx + 1] < 0.01 ||
+            scratchTierH[idx - gridW] < 0.01 || scratchTierH[idx + gridW] < 0.01) continue;
+
+        const elev = scratchH[idx];
+        if (nextThresh !== null && elev >= nextThresh - 0.025) continue;
+        // Keep props out of rivers & water
+        if (scratchRiverD[idx] > 0.02) continue;
+        const heat = scratchHeat[idx];
+        const moist = scratchMoist[idx];
+        if (elev < getWaterLevel(heat, moist) + 0.035) continue;
+
+        const rPick = propHash(gx, gy, 3);
+        const rSize = propHash(gx, gy, 4);
+        const sc = 0.82 + rSize * 0.42;
+
+        if (tier.tex === 'ground') {
+          if (heat <= -1.5) {
+            // Dark Forest: dense layered pine trees (snow-dusted below -3 heat!)
+            const density = 0.56 + moist * 0.22;
+            if (rPick < density) {
+              drawPineTree(g, px, py, sc * 1.05, heat <= -3.0, outW);
+            }
+          } else if (heat < 1.5) {
+            // Grass: oak trees (scaled by moisture) + charming wildflowers & grass tufts
+            const treeChance = 0.10 + moist * 0.26;
+            if (rPick < treeChance) {
+              drawOakTree(g, px, py, sc, moist, outW);
+            } else if (rPick < treeChance + 0.34) {
+              const fc = flowerCols[Math.floor(propHash(gx, gy, 5) * flowerCols.length)];
+              drawGrassTuft(g, px, py, sc, rSize > 0.52, fc);
+            }
+          } else if (heat < 2.5) {
+            // Mesa: faceted terracotta red-rock boulders
+            if (rPick < 0.15) {
+              drawBoulder(g, px, py, sc * 1.05, 'mesa', outW);
+            }
+          } else {
+            // Desert: iconic saguaro cacti + occasional sandy boulders
+            if (rPick < 0.11) {
+              drawCactus(g, px, py, sc, rSize > 0.5, outW);
+            } else if (rPick < 0.18) {
+              drawBoulder(g, px, py, sc * 0.85, 'desert', outW);
+            }
+          }
+        } else if (tier.level === 2 || tier.level === 3) {
+          // Low Mountain & Mountain: sparse alpine rocks
+          if (rPick < 0.08) {
+            drawBoulder(g, px, py, sc * 0.82, 'stone', outW);
+          }
+        }
+      }
+    }
+    g.restore();
+  }
+
   /** O(1) lookup of Voronoi cell-center height (so basalt/stone cliffs finish whole polygonal blocks!) */
   function sampleVoronoiCellHeight(lookup, wx, wy) {
     const sz = lookup.size;
@@ -923,6 +1282,8 @@
       scratchH = new Float32Array(gridLen);
       scratchHeat = new Float32Array(gridLen);
       scratchMoist = new Float32Array(gridLen);
+      scratchRiverD = new Float32Array(gridLen);
+      scratchRiverB = new Float32Array(gridLen);
       scratchStoneH = new Float32Array(gridLen);
       scratchBasaltH = new Float32Array(gridLen);
       scratchBasaltSpike = new Float32Array(gridLen);
@@ -937,7 +1298,7 @@
     const baseX = worldX - PAD_SIDE * CELL;
     const baseY = worldY - padTop * CELL;
 
-    // Sample smooth base heightfield + Heat + Moisture ONCE on the compact asymmetric grid
+    // Sample smooth base heightfield + Heat + Moisture + River field ONCE on the compact asymmetric grid
     let maxVal = -9;
     let minEffHeat = 9;
     for (let gy = 0; gy < gridH; gy++) {
@@ -948,9 +1309,12 @@
         const hv = sampleHeat(wx, wy);
         const mv = sampleMoisture(wx, wy);
         const v = sampleDirtHeight(wx, wy, hv);
+        const rv = sampleRiver(wx, wy, v);
         scratchH[row + gx] = v;
         scratchHeat[row + gx] = hv;
         scratchMoist[row + gx] = mv;
+        scratchRiverD[row + gx] = rv.depth;
+        scratchRiverB[row + gx] = rv.bank;
         if (v > maxVal) maxVal = v;
         const effH = getEffectiveHeat(hv, v);
         if (effH < minEffHeat) minEffHeat = effH;
@@ -1069,6 +1433,7 @@
       }
 
       // Fast path: when this tier solidly covers the entire chunk, skip morph/marching-squares!
+      const nextThresh = t + 1 < TIERS.length ? TIERS[t + 1].thresh : null;
       if (minClamped > 0.08) {
         scratchPrevMargin.set(scratchTierH.subarray(0, gridLen));
         g.save();
@@ -1082,6 +1447,7 @@
         }
         g.fillStyle = tier.topTint;
         g.fillRect(worldX, worldY + topH, TILE_WORLD, TILE_WORLD);
+        drawBiomeProps(g, tier, worldX, worldY, topH, baseX, baseY, gridW, gridH, nextThresh);
         g.restore();
         prevH = topH;
         continue;
@@ -1342,6 +1708,8 @@
           g.stroke();
         }
       }
+      // Stylized biome props (pines, oaks, cacti, boulders, wildflowers) on this plateau!
+      drawBiomeProps(g, tier, worldX, worldY, topH, baseX, baseY, gridW, gridH, nextThresh);
       g.restore();
 
       prevH = topH;
