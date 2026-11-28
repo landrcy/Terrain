@@ -244,21 +244,21 @@
 
   /**
    * Continuous world-space meandering river channel field.
-   * Returns { depth: 0..1 (1 = river center, 0 = outside), bank: 0..1 (fertile riverbank lushness) }
+   * Returns { depth: 0..1 (1 = river center, 0 = outside), bank: 0..1 (valley/bank slope) }
    */
   function sampleRiver(wx, wy, baseH) {
-    if (baseH > 0.56) return { depth: 0, bank: 0 };
+    if (baseH > 0.48) return { depth: 0, bank: 0 };
     const r = state.riverNoise;
     const w = state.warpNoise;
     const rx = wx + w.sample(wx * 0.00072 + 41.2, wy * 0.00072 - 19.6) * 250;
     const ry = wy + w.sample(wx * 0.00072 - 53.8, wy * 0.00072 + 67.4) * 250;
-    const dist = Math.abs(r.sample(rx * 0.00048, ry * 0.00048));
-    // Taper gently up into mountain foothills, widen naturally in lowlands
-    const elevFade = baseH > 0.34 ? Math.max(0, 1 - (baseH - 0.34) / 0.22) : 1.0;
-    const chanW = (0.024 + Math.max(0, 0.25 - baseH) * 0.024) * elevFade;
-    if (chanW <= 0.003 || dist >= chanW * 3.8) return { depth: 0, bank: 0 };
+    const dist = Math.abs(r.sample(rx * 0.00046, ry * 0.00046));
+    // Fade out cleanly up in high mountains, widen naturally across lowlands
+    const elevFade = baseH > 0.24 ? Math.max(0, 1 - (baseH - 0.24) / 0.24) : 1.0;
+    const chanW = (0.034 + Math.max(0, 0.22 - baseH) * 0.026) * elevFade;
+    if (chanW <= 0.004 || dist >= chanW * 4.2) return { depth: 0, bank: 0 };
     const depth = dist < chanW ? 1.0 - (dist / chanW) : 0;
-    const bank = dist < chanW * 3.8 ? Math.max(0, 1.0 - dist / (chanW * 3.8)) : 0;
+    const bank = Math.max(0, 1.0 - dist / (chanW * 4.2));
     return { depth, bank };
   }
 
@@ -303,12 +303,22 @@
       h = h + (terraced - h) * (tMesa * 0.72);
     }
 
-    // Gently carve river valleys in lowlands so rivers connect seamlessly into lakes & seas!
-    if (h < 0.30) {
+    // TRUE 3D RIVER CARVING: indent terrain smoothly down into a real recessed riverbed below waterLevel!
+    if (h < 0.46) {
       const rv = sampleRiver(wx, wy, h);
       if (rv.bank > 0) {
-        const carve = (rv.depth * 0.16 + rv.bank * rv.bank * 0.07);
-        h -= carve;
+        // Gentle recessed valley banks leading down to the river
+        const bankCurve = rv.bank * rv.bank;
+        const valleyDip = bankCurve * 0.22;
+        h -= valleyDip;
+        // Deep sculpted riverbed trench dropping cleanly below waterLevel -> real animated river water!
+        if (rv.depth > 0) {
+          const riverBed = -0.84; // Safely below waterLevel in all climates (even desert oases!)
+          const trench = smoothstep(0.0, 0.78, rv.depth);
+          if (riverBed < h) {
+            h = h + (riverBed - h) * trench;
+          }
+        }
       }
     }
 
@@ -382,11 +392,8 @@
     const effHeat = getEffectiveHeat(baseHeat, v);
     const waterLvl = getWaterLevel(baseHeat, moist);
     if (v < waterLvl) {
-      return { level: -4, name: 'Water', heat: effHeat, moist, isWater: true };
-    }
-    const rv = sampleRiver(wx, wy, v);
-    if (rv.depth > 0.12 && v < 0.46) {
-      return { level: Math.max(-3, Math.round(v * 4)), name: 'River', heat: effHeat, moist, isWater: true };
+      const rv = sampleRiver(wx, wy, 0.0);
+      return { level: -4, name: rv.depth > 0.15 ? 'River' : 'Water', heat: effHeat, moist, isWater: true };
     }
     let level = -4;
     let name = getGroundBiomeName(baseHeat, moist);
@@ -682,22 +689,8 @@
             }
           }
 
-          // Winding Rivers on ground plateaus (lush green riverbanks + crisp turquoise river water!)
-          const rDepth = gridInfo ? sampleGridBilin(scratchRiverD, wx, wy - yOffset) : 0;
+          // Lush riverbank oasis lushness (actual river water is truly carved down into the animated water basin!)
           const rBank = gridInfo ? sampleGridBilin(scratchRiverB, wx, wy - yOffset) : 0;
-          if (rDepth > 0.08) {
-            const cNoise = tn.sample(wx * 0.045, wy * 0.045);
-            const foam = rDepth < 0.24 ? (1.0 - (rDepth - 0.08) / 0.16) : 0;
-            const d = Math.min(1, (rDepth - 0.08) / 0.72);
-            const rr = 28 * (1 - d * 0.45) + 26 * (1 - d) + foam * 175 + cNoise * 14;
-            const rg = 152 * (1 - d * 0.26) + 22 * (1 - d) + foam * 95 + cNoise * 16;
-            const rb = 196 * (1 - d * 0.16) + foam * 55 + cNoise * 12;
-            data[o]     = Math.max(0, Math.min(255, rr | 0));
-            data[o + 1] = Math.max(0, Math.min(255, rg | 0));
-            data[o + 2] = Math.max(0, Math.min(255, rb | 0));
-            data[o + 3] = 255;
-            continue;
-          }
 
           const n1 = tn.sample(wx * 0.0095, wy * 0.0095);
           const n2 = tn.sample(wx * 0.028 + 19.3, wy * 0.028 - 31.7) * 0.45;
