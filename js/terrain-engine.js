@@ -339,10 +339,12 @@
     /** Vertical lift (px) for each rising 3D hill tier (0 = lower hill, 1 = mid ridge, 2 = high peak) */
     getHillTierStep(styleKey, tierIdx) {
       const hillAmt = this.params.hillAnomalies || 0;
-      if (hillAmt <= 0.02 || styleKey === 'ice' || styleKey === 'cookie' || this.params.smoothHills) return 0;
+      if (Math.abs(hillAmt) <= 0.02 || styleKey === 'ice' || styleKey === 'cookie' || this.params.smoothHills) return 0;
       const baseH = this.getLayerHeight(styleKey);
-      if (baseH <= 0.5) return 0;
-      const stepBase = Math.max(5.5, Math.min(18, baseH * 0.48)) * (0.65 + hillAmt * 0.7);
+      if (Math.abs(baseH) <= 0.5) return 0;
+      const sign = hillAmt < 0 ? -1 : 1;
+      const mag = Math.abs(hillAmt);
+      const stepBase = baseH * 0.48 * (0.65 + mag * 0.7) * sign;
       return tierIdx === 0 ? stepBase : tierIdx === 1 ? stepBase * 0.88 : stepBase * 0.78;
     }
 
@@ -545,14 +547,14 @@
 
     setLayerRockiness(styleKey, val01) {
       const layer = this.getLayer(styleKey);
-      layer.rockiness = Math.max(0, Math.min(1, val01));
+      layer.rockiness = Number.isFinite(val01) ? val01 : 0;
       layer.allEffDirty = true;
       layer.contoursDirty = true;
     }
 
     setLayerSmooth(styleKey, iters) {
       const layer = this.getLayer(styleKey);
-      layer.smoothIterations = Math.max(0, Math.min(8, Math.round(iters)));
+      layer.smoothIterations = Math.max(0, Math.min(10, Math.round(iters)));
       layer.contoursDirty = true;
     }
 
@@ -1243,7 +1245,7 @@
 
     _getNoiseConfigForLayer(layer) {
       const style = global.TerrainVoronoi.STYLES[layer.styleKey];
-      if (layer.rockiness <= 0.005 || style.noiseProfile === 'none') {
+      if (Math.abs(layer.rockiness) <= 0.005) {
         return { profile: null, amp: 0 };
       }
       if (style.noiseProfile === 'basalt') return { profile: 'basalt', amp: layer.rockiness * 10.5 };
@@ -1615,7 +1617,7 @@
         }
 
         const { profile, amp: rockAmp } = this._getNoiseConfigForLayer(layer);
-        const attenRange = Math.max(16, rockAmp * 2.1);
+        const attenRange = Math.max(16, Math.abs(rockAmp) * 2.1);
 
         const neighbors = [];
         for (let m = 0; m < order.length; m++) {
@@ -1629,10 +1631,11 @@
 
         // Determine which chunks need effChunk recomputed
         const hillAmt = this.params.hillAnomalies || 0;
+        const absHill = Math.abs(hillAmt);
         const noHills = key === 'ice' || key === 'cookie';
-        const useSmoothHills = !noHills && hillAmt > 0.02 && this.params.smoothHills;
-        const useRaisedHills = !noHills && hillAmt > 0.02 && !this.params.smoothHills;
-        const thresh1 = 0.50 - hillAmt * 0.72;
+        const useSmoothHills = !noHills && absHill > 0.02 && this.params.smoothHills;
+        const useRaisedHills = !noHills && absHill > 0.02 && !this.params.smoothHills;
+        const thresh1 = 0.50 - Math.min(1.15, absHill) * 0.72;
         const thresh2 = thresh1 + 0.28;
         const thresh3 = thresh2 + 0.26;
         let effToRebuild;
@@ -1667,7 +1670,7 @@
               eArr = new Float32Array(CHUNK_LEN);
               layer.effChunks.set(ck, eArr);
             }
-            const nArr = profile && rockAmp > 0.01 ? this._getNoiseChunk(profile, cx, cy) : null;
+            const nArr = profile && Math.abs(rockAmp) > 0.01 ? this._getNoiseChunk(profile, cx, cy) : null;
             const hArr = useRaisedHills ? this._getNoiseChunk('hills', cx, cy) : null;
             let h1Arr = null, h2Arr = null, h3Arr = null;
             if (useRaisedHills) {
@@ -2421,8 +2424,8 @@
           }
           ctx.restore();
 
-          // 3d. Draw Real 3D Rising Hill Tiers (actually lifting higher vertically!)
-          if (currKey !== 'ice' && currKey !== 'cookie' && (this.params.hillAnomalies || 0) > 0.02 && !this.params.smoothHills) {
+          // 3d. Draw Real 3D Rising Hill Tiers (actually lifting higher vertically — or sinking if negative!)
+          if (currKey !== 'ice' && currKey !== 'cookie' && Math.abs(this.params.hillAnomalies || 0) > 0.02 && !this.params.smoothHills) {
             let baseH = currHeight;
             let parentPath = currLayer.topPath;
             for (let t = 0; t < currLayer.hillTiers.length; t++) {

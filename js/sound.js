@@ -38,7 +38,7 @@
 
     setEnabled(v) { this.enabled = !!v; this._save(); }
     setVolume(v) {
-      this.volume = Math.max(0, Math.min(1, v));
+      this.volume = Math.max(0, Math.min(10, v));
       if (this.master) this.master.gain.value = this.volume;
       this._save();
     }
