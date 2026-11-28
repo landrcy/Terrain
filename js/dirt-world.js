@@ -370,6 +370,7 @@
   let scratchBasaltH = new Float32Array(128 * 128);
   let scratchBasaltSpike = new Float32Array(128 * 128);
   let scratchTierH = new Float32Array(128 * 128);
+  let scratchPrevMargin = new Float32Array(128 * 128);
 
   /** O(1) lookup of Voronoi cell-center height (so basalt/stone cliffs finish whole polygonal blocks!) */
   function sampleVoronoiCellHeight(lookup, wx, wy) {
@@ -405,6 +406,7 @@
       scratchBasaltH = new Float32Array(gridLen);
       scratchBasaltSpike = new Float32Array(gridLen);
       scratchTierH = new Float32Array(gridLen);
+      scratchPrevMargin = new Float32Array(gridLen);
     }
 
     const worldX = cx * TILE_WORLD;
@@ -480,29 +482,43 @@
     const centerY = baseY + midGy * CELL;
 
     let prevH = 0;
+    scratchPrevMargin.fill(99); // Base -2 Mesa covers the entire chunk
     for (let t = 0; t < TIERS.length; t++) {
       const tier = TIERS[t];
-      if (maxVal + 0.10 < tier.thresh) break;
+      if (maxVal + 0.12 < tier.thresh) break;
 
       const stepH = tier.h * hMult;
       const topH = prevH + stepH;
 
-      // Pick or blend the exact field for this tier (smooth vs loose stone blocks vs strict basalt blocks!)
-      let activeField = scratchH;
-      if (tier.snap > 0) {
-        const cellSrc = tier.tex === 'basalt' ? scratchBasaltH : scratchStoneH;
-        const snap = tier.snap;
-        const invSnap = 1 - snap;
-        const spike = tier.spike;
-        for (let i = 0; i < gridLen; i++) {
-          scratchTierH[i] = scratchH[i] * invSnap + cellSrc[i] * snap + (spike > 0 ? scratchBasaltSpike[i] * spike : 0);
-        }
-        activeField = scratchTierH;
+      // Compute this tier's margin (val - thresh), strictly nested inside the tier below (strict ±1 rule!)
+      const snap = tier.snap;
+      const invSnap = 1 - snap;
+      const spike = tier.spike;
+      const cellSrc = tier.tex === 'basalt' ? scratchBasaltH : scratchStoneH;
+      const thresh = tier.thresh;
+      let anyInside = false;
+
+      for (let i = 0; i < gridLen; i++) {
+        const rawVal = snap > 0
+          ? scratchH[i] * invSnap + cellSrc[i] * snap + (spike > 0 ? scratchBasaltSpike[i] * spike : 0)
+          : scratchH[i];
+        // Monotonic ±1 clamp: a higher tier can NEVER step outside the tier directly below it!
+        const prevM = scratchPrevMargin[i] - 0.004;
+        const m = rawVal - thresh;
+        const clamped = m < prevM ? m : prevM;
+        scratchTierH[i] = clamped;
+        scratchPrevMargin[i] = clamped;
+        if (clamped > 0) anyInside = true;
       }
 
-      const loops = extractLoops(activeField, tier.thresh, tier.smooth, baseX, baseY, gridW, gridH);
-      const centerVal = activeField[midIdx];
-      const closedPolys = buildClosedPolygons(loops, centerVal, centerX, centerY, tier.thresh, minB, maxB, minBy, maxBy);
+      if (!anyInside) {
+        prevH = topH;
+        continue;
+      }
+
+      const loops = extractLoops(scratchTierH, 0, tier.smooth, baseX, baseY, gridW, gridH);
+      const centerVal = scratchTierH[midIdx];
+      const closedPolys = buildClosedPolygons(loops, centerVal, centerX, centerY, 0, minB, maxB, minBy, maxBy);
       if (closedPolys.length === 0) {
         prevH = topH;
         continue;
