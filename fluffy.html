@@ -237,7 +237,8 @@
       // -----------------------------------------------------------------------
       const SDF_CELL = 5;
       const SDF_CHUNK = 64;
-      const GUY_WALL_RADIUS = 12;
+      const GUY_WALL_RADIUS = 10;   // Solid collision clearance from visual Basalt cliff
+      const PATH_CLEARANCE = 22;    // Extra breathing room for A* so guys never snag on corners!
 
       function sampleBasaltCell(gx, gy) {
         const chunks = engine.layers.basalt.effChunks;
@@ -251,8 +252,8 @@
         return arr[ly * SDF_CHUNK + lx];
       }
 
-      // Smooth bilinear SDF query at world (wx, wy) on the ground plane
-      function sampleBasaltSDF(wx, wy) {
+      // Smooth bilinear SDF query of raw basalt effChunks
+      function sampleBasaltRaw(wx, wy) {
         if (engine.layers.basalt.effChunks.size === 0) return 112;
         const fx = wx / SDF_CELL;
         const fy = wy / SDF_CELL;
@@ -269,6 +270,16 @@
         return a + (b - a) * ty;
       }
 
+      // Full visual Basalt cliff SDF (covers base, cliff wall, AND raised top face shifted up by H!)
+      function sampleBasaltSDF(wx, wy) {
+        if (engine.layers.basalt.effChunks.size === 0) return 112;
+        const h = engine.getLayerHeight('basalt');
+        const dBase = sampleBasaltRaw(wx, wy);
+        const dMid  = sampleBasaltRaw(wx, wy + h * 0.5);
+        const dTop  = sampleBasaltRaw(wx, wy + h);
+        return Math.min(dBase, dMid, dTop);
+      }
+
       function isBlocked(wx, wy, pad = GUY_WALL_RADIUS) {
         return sampleBasaltSDF(wx, wy) < pad;
       }
@@ -277,22 +288,22 @@
       function pushOutOfBasalt(pt, radius = GUY_WALL_RADIUS) {
         if (engine.layers.basalt.effChunks.size === 0) return false;
         let moved = false;
-        for (let iter = 0; iter < 5; iter++) {
+        for (let iter = 0; iter < 6; iter++) {
           const d = sampleBasaltSDF(pt.x, pt.y);
           if (d >= radius) break;
-          const eps = 4;
+          const eps = 5;
           const gx = sampleBasaltSDF(pt.x + eps, pt.y) - sampleBasaltSDF(pt.x - eps, pt.y);
           const gy = sampleBasaltSDF(pt.x, pt.y + eps) - sampleBasaltSDF(pt.x, pt.y - eps);
           const len = Math.hypot(gx, gy);
           if (len > 1e-4) {
-            const push = (radius - d) + 0.6;
+            const push = (radius - d) + 0.8;
             pt.x += (gx / len) * push;
             pt.y += (gy / len) * push;
             moved = true;
           } else {
-            // Deep inside a massive solid block: spiral search for nearest open floor
+            // Deep inside a solid block: spiral search for nearest open floor
             let found = false;
-            for (let r = 20; r <= 320 && !found; r += 20) {
+            for (let r = 20; r <= 360 && !found; r += 20) {
               for (let a = 0; a < 16; a++) {
                 const ang = (a / 16) * Math.PI * 2;
                 const tx = pt.x + Math.cos(ang) * r;
@@ -312,10 +323,10 @@
         return moved;
       }
 
-      function hasLineOfSight(ax, ay, bx, by, pad = GUY_WALL_RADIUS) {
+      function hasLineOfSight(ax, ay, bx, by, pad = PATH_CLEARANCE) {
         if (engine.layers.basalt.effChunks.size === 0) return true;
         const dist = Math.hypot(bx - ax, by - ay);
-        const steps = Math.max(1, Math.ceil(dist / 9));
+        const steps = Math.max(1, Math.ceil(dist / 5));
         for (let i = 1; i < steps; i++) {
           const t = i / steps;
           if (sampleBasaltSDF(ax + (bx - ax) * t, ay + (by - ay) * t) < pad) return false;
@@ -323,26 +334,31 @@
         return true;
       }
 
-      // Fast 8-directional A* pathfinder with string-pulling smoothing!
+      // Fast 8-directional A* pathfinder with wide corner clearance & string-pulling smoothing!
       function findPath(sx, sy, gx, gy) {
+        const startPt = { x: sx, y: sy };
+        pushOutOfBasalt(startPt, GUY_WALL_RADIUS + 2);
+        sx = startPt.x;
+        sy = startPt.y;
+
         const endPt = { x: gx, y: gy };
-        pushOutOfBasalt(endPt, GUY_WALL_RADIUS + 2);
+        pushOutOfBasalt(endPt, PATH_CLEARANCE + 2);
         gx = endPt.x;
         gy = endPt.y;
 
-        if (hasLineOfSight(sx, sy, gx, gy, GUY_WALL_RADIUS)) {
+        if (hasLineOfSight(sx, sy, gx, gy, PATH_CLEARANCE)) {
           return [{ x: gx, y: gy }];
         }
 
         const STEP = 20;
-        const padWorld = 420;
+        const padWorld = 480;
         const minX = Math.floor((Math.min(sx, gx) - padWorld) / STEP) * STEP;
         const maxX = Math.ceil((Math.max(sx, gx) + padWorld) / STEP) * STEP;
         const minY = Math.floor((Math.min(sy, gy) - padWorld) / STEP) * STEP;
         const maxY = Math.ceil((Math.max(sy, gy) + padWorld) / STEP) * STEP;
 
-        const cols = Math.min(110, Math.max(8, Math.round((maxX - minX) / STEP) + 1));
-        const rows = Math.min(110, Math.max(8, Math.round((maxY - minY) / STEP) + 1));
+        const cols = Math.min(120, Math.max(8, Math.round((maxX - minX) / STEP) + 1));
+        const rows = Math.min(120, Math.max(8, Math.round((maxY - minY) / STEP) + 1));
         const total = cols * rows;
 
         const toCol = (x) => Math.max(0, Math.min(cols - 1, Math.round((x - minX) / STEP)));
@@ -366,7 +382,7 @@
             gridState[idx] = 1;
             return false;
           }
-          const blk = sampleBasaltSDF(toWx(c), toWy(r)) < GUY_WALL_RADIUS;
+          const blk = sampleBasaltSDF(toWx(c), toWy(r)) < PATH_CLEARANCE;
           gridState[idx] = blk ? 2 : 1;
           return blk;
         };
@@ -486,14 +502,14 @@
         }
         if (raw.length === 0) return [];
 
-        // Greedy line-of-sight string-pulling so the path is crisp and natural!
+        // Greedy line-of-sight string-pulling with wide PATH_CLEARANCE so corners never snag!
         const smooth = [];
         let anchorX = sx, anchorY = sy;
         let i = 0;
         while (i < raw.length) {
           let farthest = i;
           for (let j = raw.length - 1; j > i; j--) {
-            if (hasLineOfSight(anchorX, anchorY, raw[j].x, raw[j].y, GUY_WALL_RADIUS)) {
+            if (hasLineOfSight(anchorX, anchorY, raw[j].x, raw[j].y, PATH_CLEARANCE)) {
               farthest = j;
               break;
             }
@@ -531,6 +547,9 @@
           targetX: null,
           targetY: null,
           path: [],
+          stuckTimer: 0,
+          lastProgX: wx,
+          lastProgY: wy,
           slotOffsetX: 0,
           slotOffsetY: 0,
 
@@ -596,13 +615,15 @@
             g.slotOffsetY = Math.sin(ang) * r * 0.68;
           }
           const slotPt = { x: destX + g.slotOffsetX, y: destY + g.slotOffsetY };
-          pushOutOfBasalt(slotPt, GUY_WALL_RADIUS + 1);
+          pushOutOfBasalt(slotPt, PATH_CLEARANCE);
           g.targetX = slotPt.x;
           g.targetY = slotPt.y;
+          g.stuckTimer = 0;
+          g.lastProgX = g.x;
+          g.lastProgY = g.y;
 
-          // Compute individual A* path if guy is separated from the centroid or blocked;
-          // otherwise share the fast group path with their personal final formation slot!
-          if (groupPath.length > 0 && hasLineOfSight(g.x, g.y, groupPath[0].x, groupPath[0].y, GUY_WALL_RADIUS)) {
+          // Compute individual A* path if guy doesn't have wide clear line-of-sight to groupPath[0]
+          if (groupPath.length > 0 && hasLineOfSight(g.x, g.y, groupPath[0].x, groupPath[0].y, PATH_CLEARANCE)) {
             const p = groupPath.slice();
             p[p.length - 1] = { x: slotPt.x, y: slotPt.y };
             g.path = p;
@@ -844,30 +865,23 @@
       function drawDottedPathAndIcon(nowSec) {
         if (!groupGoal.active || groupGoal.arrivedFade <= 0.01) return;
 
-        let cx = 0, cy = 0, count = 0;
+        // Pick the moving guy closest to the group's remaining path so the dotted line is always crisp and forward-looking
+        let leadGuy = null;
+        let bestLen = Infinity;
         for (let i = 0; i < guys.length; i++) {
-          if (guys[i].targetX !== null) {
-            cx += guys[i].x;
-            cy += guys[i].y;
-            count++;
+          const g = guys[i];
+          if (g.path && g.path.length > 0) {
+            const d = Math.hypot(groupGoal.x - g.x, groupGoal.y - g.y);
+            if (d < bestLen) { bestLen = d; leadGuy = g; }
           }
         }
-        if (count === 0 && guys.length > 0) {
-          for (let i = 0; i < guys.length; i++) { cx += guys[i].x; cy += guys[i].y; }
-          count = guys.length;
-        }
-        if (count === 0) return;
-        cx /= count;
-        cy /= count;
 
         const gx = groupGoal.x;
         const gy = groupGoal.y;
         const alpha = groupGoal.arrivedFade;
 
-        // Draw animated dotted path following the real A* pathfinding waypoints around Basalt walls!
-        const pts = groupGoal.path && groupGoal.path.length > 0 ? groupGoal.path : [{ x: gx, y: gy }];
-        const dist = Math.hypot(gx - cx, gy - cy);
-        if (dist > 10) {
+        // Draw animated dotted path following the real A* waypoints around Basalt walls!
+        if (leadGuy && bestLen > 14) {
           ctx.save();
           ctx.strokeStyle = `rgba(20, 24, 34, ${(0.38 * alpha).toFixed(3)})`;
           ctx.lineWidth = 2.6;
@@ -876,10 +890,11 @@
           ctx.setLineDash([2, 10]);
           ctx.lineDashOffset = -(nowSec * 42);
           ctx.beginPath();
-          ctx.moveTo(cx, cy);
-          for (let i = 0; i < pts.length; i++) {
-            ctx.lineTo(pts[i].x, pts[i].y);
+          ctx.moveTo(leadGuy.x, leadGuy.y);
+          for (let i = 0; i < leadGuy.path.length - 1; i++) {
+            ctx.lineTo(leadGuy.path[i].x, leadGuy.path[i].y);
           }
+          ctx.lineTo(gx, gy);
           ctx.stroke();
           ctx.setLineDash([]);
           ctx.restore();
@@ -1117,10 +1132,21 @@
               const dx = wp.x - g.x;
               const dy = wp.y - g.y;
               const dist = Math.hypot(dx, dy);
-              if (dist <= remaining) {
-                g.x = wp.x;
-                g.y = wp.y;
-                remaining -= dist;
+              const isFinal = g.path.length === 1;
+              const reachDist = isFinal ? remaining : Math.max(remaining, 14);
+              if (dist <= reachDist) {
+                if (isFinal) {
+                  g.x = wp.x;
+                  g.y = wp.y;
+                  remaining = 0;
+                } else {
+                  const adv = Math.min(dist, remaining);
+                  if (dist > 0.001) {
+                    g.x += (dx / dist) * adv;
+                    g.y += (dy / dist) * adv;
+                  }
+                  remaining -= adv;
+                }
                 g.path.shift();
                 movedThisFrame = true;
               } else {
@@ -1134,6 +1160,28 @@
 
             // Solid collision with Basalt walls!
             pushOutOfBasalt(g, GUY_WALL_RADIUS);
+
+            // Anti-stuck watchdog: if a guy gets snagged for 0.22s, immediately re-path around!
+            if (g.path.length > 0) {
+              const prog = Math.hypot(g.x - g.lastProgX, g.y - g.lastProgY);
+              if (prog > 6) {
+                g.lastProgX = g.x;
+                g.lastProgY = g.y;
+                g.stuckTimer = 0;
+              } else {
+                g.stuckTimer += dt;
+                if (g.stuckTimer > 0.22) {
+                  g.stuckTimer = 0;
+                  g.lastProgX = g.x;
+                  g.lastProgY = g.y;
+                  if (g.targetX !== null && Math.hypot(g.targetX - g.x, g.targetY - g.y) < 30) {
+                    g.path = [];
+                  } else if (g.targetX !== null) {
+                    g.path = findPath(g.x, g.y, g.targetX, g.targetY);
+                  }
+                }
+              }
+            }
 
             if (g.path.length === 0) {
               g.targetX = null;
