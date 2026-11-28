@@ -344,8 +344,9 @@
       if (Math.abs(baseH) <= 0.5) return 0;
       const sign = hillAmt < 0 ? -1 : 1;
       const mag = Math.abs(hillAmt);
-      const stepBase = baseH * 0.48 * (0.65 + mag * 0.7) * sign;
-      return tierIdx === 0 ? stepBase : tierIdx === 1 ? stepBase * 0.88 : stepBase * 0.78;
+      const liftScale = 0.5 + Math.min(1.2, mag) * 0.42 + Math.max(0, mag - 1.2) * 0.16;
+      const stepBase = baseH * 0.36 * liftScale * sign;
+      return tierIdx === 0 ? stepBase : tierIdx === 1 ? stepBase * 0.85 : stepBase * 0.72;
     }
 
     /**
@@ -1635,7 +1636,9 @@
         const noHills = key === 'ice' || key === 'cookie';
         const useSmoothHills = !noHills && absHill > 0.02 && this.params.smoothHills;
         const useRaisedHills = !noHills && absHill > 0.02 && !this.params.smoothHills;
-        const thresh1 = 0.50 - Math.min(1.15, absHill) * 0.72;
+        // Keep thresholds positive so hills stay localized anomalies instead of lifting the whole plateau!
+        const spread = Math.min(1.0, absHill);
+        const thresh1 = 0.56 - spread * 0.42;
         const thresh2 = thresh1 + 0.28;
         const thresh3 = thresh2 + 0.26;
         let effToRebuild;
