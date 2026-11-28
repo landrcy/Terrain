@@ -139,6 +139,11 @@
           this._noise(t, 0.2, { type: 'bandpass', freq: 3200, freqEnd: 1800, q: 0.9, gain: 0.3 * s, attack: 0.03, pitch: p });
           this._tone(t, 0.1, { freq: 130, freqEnd: 82, gain: 0.26 * s, pitch: p });
           break;
+        case 'dirt':
+          // earthy soft soil thud + gritty crumble
+          this._tone(t, 0.14, { freq: 135, freqEnd: 65, gain: 0.42 * s, pitch: p });
+          this._noise(t, 0.14, { type: 'bandpass', freq: 1100, freqEnd: 420, q: 0.9, gain: 0.36 * s, pitch: p });
+          break;
         case 'cookie':
           // crisp baked cookie crunch + warm snap
           this._noise(t, 0.075, { type: 'bandpass', freq: 2600, freqEnd: 1400, q: 1.4, gain: 0.48 * s, pitch: p });
@@ -183,6 +188,7 @@
         ice:     { type: 'highpass', freq: 5000, gain: 0.07 },
         mesa:    { type: 'lowpass',  freq: 1200, gain: 0.14 },
         moss:    { type: 'bandpass', freq: 3000, gain: 0.1, q: 0.8 },
+        dirt:    { type: 'lowpass',  freq: 1050, gain: 0.14 },
         cookie:  { type: 'bandpass', freq: 2400, gain: 0.13, q: 1.3 },
         matte:   { type: 'lowpass',  freq: 800,  gain: 0.12 },
         stone:   { type: 'bandpass', freq: 1700, gain: 0.12, q: 1.2 },

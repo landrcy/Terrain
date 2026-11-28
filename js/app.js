@@ -655,6 +655,8 @@
     document.getElementById('btn-redo').disabled = !engine.canRedo();
     const mesaBtn = document.getElementById('btn-ground-mesa');
     if (mesaBtn) mesaBtn.classList.toggle('active', engine.isGroundMesa());
+    const infBtn = document.getElementById('btn-infinite-dirt');
+    if (infBtn) infBtn.classList.toggle('active', engine.isInfiniteDirtMode());
   }
 
   document.querySelectorAll('.tool-btn').forEach((btn) => {
@@ -677,6 +679,23 @@
   document.getElementById('btn-exit-freecam').addEventListener('click', () => {
     if (freecam.active) toggleFreecam();
   });
+  document.getElementById('btn-infinite-dirt').addEventListener('click', () => {
+    sfx.unlock();
+    const next = !engine.isInfiniteDirtMode();
+    state.selectedObjId = null;
+    state.hoveredObjId = null;
+    engine.setInfiniteDirtMode(next, true);
+    if (next) {
+      syncElementUI('dirt');
+      sfx.place('dirt', 0.9);
+      resetCamera();
+    } else {
+      syncElementUI('stone');
+      engine.setActiveStyle('stone');
+      sfx.whoosh();
+    }
+    requestRender();
+  });
   document.getElementById('btn-ground-mesa').addEventListener('click', () => {
     engine.toggleGroundMesa(true);
     requestRender();
@@ -686,8 +705,13 @@
     sfx.whoosh();
     state.selectedObjId = null;
     state.hoveredObjId = null;
-    engine.clearAll(true);
-    engine.params.mesaGround = false;
+    if (engine.isInfiniteDirtMode()) {
+      engine.setInfiniteDirtMode(true, true); // Fresh random infinite dirt seed!
+      syncElementUI('dirt');
+    } else {
+      engine.clearAll(true);
+      engine.params.mesaGround = false;
+    }
     resetCamera();
     requestRender();
   });

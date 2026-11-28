@@ -168,6 +168,12 @@
       this.redoStack = [];
       this.maxHistory = 24;
 
+      // Infinite Procedural Dirt World Mode
+      this.infiniteDirtMode = false;
+      this.infiniteDirtSeed = 91827;
+      this.infiniteDirtGen = new global.TerrainNoise.Noise2D(this.infiniteDirtSeed);
+      this.infiniteDirtChunks = new Set();
+
       // Quarter-res dual offscreen shadow canvases (fast GPU-friendly blur!)
       this.shadowRawCanvas = document.createElement('canvas');
       this.shadowRawCtx = this.shadowRawCanvas.getContext('2d');
@@ -582,6 +588,93 @@
 
     isGroundMesa() {
       return this.params.mesaGround;
+    }
+
+    isInfiniteDirtMode() {
+      return !!this.infiniteDirtMode;
+    }
+
+    setInfiniteDirtMode(enabled, newSeed = false) {
+      this.infiniteDirtMode = !!enabled;
+      this.infiniteDirtChunks.clear();
+      if (newSeed) {
+        this.infiniteDirtSeed = (Math.random() * 999999) | 0;
+        this.infiniteDirtGen = new global.TerrainNoise.Noise2D(this.infiniteDirtSeed);
+      }
+      this.clearAll(false);
+      this.undoStack.length = 0;
+      this.redoStack.length = 0;
+      if (this.infiniteDirtMode) {
+        this.params.activeStyle = 'dirt';
+      }
+    }
+
+    /**
+     * Stream infinite seamless procedural dirt chunks around the visible viewport!
+     * Uses continuous world-space FBM noise so chunks connect smoothly forever in every direction.
+     */
+    _ensureInfiniteDirtChunks(visBox) {
+      if (!this.infiniteDirtMode) return;
+      const layer = this.layers.dirt;
+      if (!layer) return;
+
+      const pad = CHUNK_WORLD;
+      let cx0 = floorDiv(Math.floor((visBox.minX - pad) / CELL), CHUNK_CELLS);
+      let cx1 = floorDiv(Math.ceil((visBox.maxX + pad) / CELL), CHUNK_CELLS);
+      let cy0 = floorDiv(Math.floor((visBox.minY - pad) / CELL), CHUNK_CELLS);
+      let cy1 = floorDiv(Math.ceil((visBox.maxY + pad) / CELL), CHUNK_CELLS);
+
+      // Cap per-view streaming radius if zoomed extremely far out (keeps 60fps locked!)
+      const maxSpan = 8;
+      if (cx1 - cx0 > maxSpan) {
+        const midX = Math.round((cx0 + cx1) * 0.5);
+        cx0 = midX - 4;
+        cx1 = midX + 4;
+      }
+      if (cy1 - cy0 > maxSpan) {
+        const midY = Math.round((cy0 + cy1) * 0.5);
+        cy0 = midY - 4;
+        cy1 = midY + 4;
+      }
+
+      const gen = this.infiniteDirtGen;
+      let generatedAny = false;
+
+      for (let cy = cy0; cy <= cy1; cy++) {
+        for (let cx = cx0; cx <= cx1; cx++) {
+          const ck = chunkKey(cx, cy);
+          if (this.infiniteDirtChunks.has(ck)) continue;
+          this.infiniteDirtChunks.add(ck);
+
+          const arr = this._getMutableBakedChunk(layer, cx, cy);
+          const baseX = cx * CHUNK_WORLD;
+          const baseY = cy * CHUNK_WORLD;
+
+          for (let ly = 0; ly < CHUNK_CELLS; ly++) {
+            const wy = baseY + ly * CELL;
+            const row = ly * CHUNK_CELLS;
+            for (let lx = 0; lx < CHUNK_CELLS; lx++) {
+              const wx = baseX + lx * CELL;
+              // Smooth multi-octave continents + winding valleys + organic dirt islands
+              const n1 = gen.sample(wx * 0.0028, wy * 0.0028);
+              const n2 = gen.sample(wx * 0.0064 + 37.1, wy * 0.0064 - 19.4) * 0.45;
+              const n3 = gen.sample(wx * 0.0135 - 11.8, wy * 0.0135 + 43.2) * 0.16;
+              const val = n1 + n2 + n3;
+              // Convert noise to smooth SDF (negative = inside raised dirt, positive = valley)
+              const d = (0.03 - val) * 85;
+              arr[row + lx] = Math.max(-MAX_DIST, Math.min(MAX_DIST, d));
+            }
+          }
+
+          layer.dirtyWorkChunks.add(ck);
+          layer.dirtyEffChunks.add(ck);
+          generatedAny = true;
+        }
+      }
+
+      if (generatedAny) {
+        layer.contoursDirty = true;
+      }
     }
 
     // -------------------------------------------------------------------------
@@ -2111,15 +2204,13 @@
     }
 
     render(ctx, viewW, viewH, camera, uiState = {}) {
-      this.ensureGeometry();
-
       const order = global.TerrainVoronoi.LAYER_ORDER;
       const outlineW = this.params.outlineWidth;
       const shadowAlpha = this.params.shadowOpacity;
       const { ySquash } = this.getViewMetrics();
       const zy = camera.zoom * ySquash;
 
-      // Visible world viewport bounds (for frustum culling offscreen cliffs!)
+      // Visible world viewport bounds (for frustum culling offscreen cliffs & infinite dirt streaming!)
       const viewPad = 80 / Math.max(0.1, camera.zoom);
       const viewPadY = 120 / Math.max(0.1, zy);
       const visBox = {
@@ -2128,6 +2219,12 @@
         minY: -camera.y / zy - viewPadY,
         maxY: (viewH - camera.y) / zy + viewPadY + 80,
       };
+
+      if (this.infiniteDirtMode) {
+        this._ensureInfiniteDirtChunks(visBox);
+      }
+
+      this.ensureGeometry();
 
       // 1. Background
       ctx.save();
@@ -2145,6 +2242,9 @@
           ctx.fillRect(vx - 10, vy - 10, viewW / camera.zoom + 20, viewH / zy + 20);
           ctx.restore();
         }
+      } else if (this.infiniteDirtMode) {
+        ctx.fillStyle = '#efe7dc';
+        ctx.fillRect(0, 0, viewW, viewH);
       } else {
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, viewW, viewH);

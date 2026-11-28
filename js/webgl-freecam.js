@@ -535,7 +535,11 @@
 
       // 1. Ground Floor Plane (y = 0, receives shadows, does not cast shadows)
       const F = 6500;
-      const floorCol = engine.params.mesaGround ? [1, 1, 1] : [0.975, 0.980, 0.990];
+      const floorCol = engine.params.mesaGround
+        ? [1, 1, 1]
+        : engine.infiniteDirtMode
+        ? [0.92, 0.89, 0.84]
+        : [0.975, 0.980, 0.990];
       const floorUv = F / 256;
       const floorVerts = [];
       pushV(floorVerts, -F, 0, -F, 0, 1, 0, -floorUv, -floorUv, floorCol[0], floorCol[1], floorCol[2]);

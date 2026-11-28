@@ -12,7 +12,7 @@
   'use strict';
 
   // Strict ascending height order (flat ground Ice -> lowest Mesa -> tallest Basalt)
-  const LAYER_ORDER = ['ice', 'mesa', 'moss', 'cookie', 'matte', 'stone', 'glacier', 'basalt'];
+  const LAYER_ORDER = ['ice', 'mesa', 'dirt', 'moss', 'cookie', 'matte', 'stone', 'glacier', 'basalt'];
 
   const STYLES = {
     ice: {
@@ -55,6 +55,27 @@
       defaultSmooth: 4,
       noiseProfile: 'none',
       edgeDescription: 'Lowest · Not random',
+    },
+    dirt: {
+      key: 'dirt',
+      name: 'Dirt',
+      height: 11,
+      bg: '#ffffff',
+      gridColor: 'rgba(20, 24, 32, 0.065)',
+      baseColor: '#8d6642',
+      palette: ['#7f5a38', '#8d6642', '#99714b', '#765232'],
+      groutColor: 'transparent',
+      groutWidth: 0,
+      wallColor: '#66462b',
+      wallBottomColor: '#4c321d',
+      wallLipColor: '#7c5737',
+      outlineColor: '#3a2414',
+      highlightColor: 'rgba(245, 222, 192, 0.22)',
+      textureType: 'dirt',
+      defaultRockiness: 0.0,
+      defaultSmooth: 5,
+      noiseProfile: 'none',
+      edgeDescription: 'Soft earthy dirt + pebbles',
     },
     moss: {
       key: 'moss',
@@ -528,6 +549,94 @@
     }
   }
 
+  function drawDirtTile(ctx, size) {
+    const rand = global.TerrainNoise.mulberry32(6421);
+
+    const drawTiled = (drawFn, x, y, pad) => {
+      const oxs = [0];
+      const oys = [0];
+      if (x < pad) oxs.push(size);
+      if (x > size - pad) oxs.push(-size);
+      if (y < pad) oys.push(size);
+      if (y > size - pad) oys.push(-size);
+      for (const ox of oxs) {
+        for (const oy of oys) {
+          drawFn(x + ox, y + oy);
+        }
+      }
+    };
+
+    // Soft organic loam/soil patches (same cozy style as Grass, in rich earthy tones!)
+    const patchColors = [
+      'rgba(162, 120, 80, 0.36)',
+      'rgba(112, 76, 46, 0.34)',
+      'rgba(176, 134, 92, 0.26)',
+      'rgba(96, 64, 38, 0.28)',
+    ];
+    for (let i = 0; i < 95; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const rx = 14 + rand() * 30;
+      const ry = 10 + rand() * 22;
+      const rot = rand() * Math.PI;
+      const col = patchColors[Math.floor(rand() * patchColors.length)];
+      drawTiled((px, py) => {
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(rot);
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }, x, y, Math.max(rx, ry) + 4);
+    }
+
+    // Fine soil grain speckles
+    for (let i = 0; i < 620; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const s = 0.8 + rand() * 1.4;
+      ctx.fillStyle = rand() > 0.48 ? 'rgba(222, 184, 142, 0.16)' : 'rgba(62, 38, 20, 0.20)';
+      ctx.fillRect(x, y, s, s);
+    }
+
+    // Little earthy pebbles & soil clods
+    for (let i = 0; i < 42; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const r = 1.8 + rand() * 2.8;
+      const rot = rand() * Math.PI;
+      drawTiled((px, py) => {
+        ctx.fillStyle = 'rgba(56, 36, 18, 0.34)';
+        ctx.beginPath();
+        ctx.ellipse(px + 0.6, py + 0.9, r * 1.15, r * 0.82, rot, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = rand() > 0.45 ? '#a6825c' : '#735337';
+        ctx.beginPath();
+        ctx.ellipse(px, py, r, r * 0.76, rot, 0, Math.PI * 2);
+        ctx.fill();
+      }, x, y, 8);
+    }
+
+    // Tiny dry twigs / root marks
+    ctx.strokeStyle = 'rgba(72, 46, 26, 0.38)';
+    ctx.lineWidth = 1.1;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 30; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const a = rand() * Math.PI * 2;
+      const l = 5 + rand() * 9;
+      drawTiled((px, py) => {
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(px + Math.cos(a) * l, py + Math.sin(a) * l);
+        ctx.stroke();
+      }, x, y, 12);
+    }
+  }
+
   function drawMesaTile(ctx, size) {
     const rand = global.TerrainNoise.mulberry32(5103);
     const bandH = 32;
@@ -730,6 +839,7 @@
       if (style.textureType === 'ice') drawIceSheetTile(ctx, size);
       else if (style.textureType === 'voronoi') drawVoronoiLayer(ctx, style, 'stone');
       else if (style.textureType === 'moss') drawMossTile(ctx, size);
+      else if (style.textureType === 'dirt') drawDirtTile(ctx, size);
       else if (style.textureType === 'cookie') drawCookieMiddleTile(ctx, size);
       else if (style.textureType === 'mesa') drawMesaTile(ctx, size);
       else if (style.textureType === 'glacier') drawGlacierTile(ctx, style, size);
