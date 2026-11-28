@@ -315,7 +315,7 @@
           osc.frequency.setValueAtTime(startF, t);
           osc.frequency.exponentialRampToValueAtTime(52, t + 0.085);
 
-          gain.gain.setValueAtTime(heavy ? 0.22 : 0.15, t);
+          gain.gain.setValueAtTime(heavy ? 0.11 : 0.08, t);
           gain.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
 
           osc.connect(gain);
@@ -326,11 +326,11 @@
 
         return {
           unlock: ensure,
-          gun: () => playSample('gun', 0.28, 65, 0.94, 1.10),
-          bow: () => playSample('bow', 0.34, 55, 0.90, 1.12),
-          stomp: () => playSample('stomp', 0.42, 140, 0.88, 1.06),
-          rpgLaunch: () => playSample('rpgLaunch', 0.36, 90, 0.92, 1.10),
-          paintBoom: () => playSample('rpgBoom', 0.40, 85, 0.90, 1.12),
+          gun: () => playSample('gun', 0.12, 75, 0.94, 1.10),
+          bow: () => playSample('bow', 0.16, 65, 0.90, 1.12),
+          stomp: () => playSample('stomp', 0.18, 160, 0.88, 1.06),
+          rpgLaunch: () => playSample('rpgLaunch', 0.16, 100, 0.92, 1.10),
+          paintBoom: () => playSample('rpgBoom', 0.18, 100, 0.90, 1.12),
           hit: playSoftHit,
           toggleMute: () => {
             muted = !muted;
@@ -1103,14 +1103,13 @@
         const spread = (Math.random() - 0.5) * 0.08;
         const ang = Math.atan2((target.y - 22) - sy, target.x - sx) + spread;
         const spd = 520;
-        const dist = Math.hypot(target.x - sx, target.y - sy);
         rockets.push({
           team: shooter.team,
           x: sx,
           y: sy,
           vx: Math.cos(ang) * spd,
           vy: Math.sin(ang) * spd,
-          life: Math.min(1.25, (dist + 40) / spd),
+          life: 2.4, // Flies until it actually hits an enemy or Basalt wall!
           smokeT: 0,
         });
         // Backblast smoke puff behind the RPG launcher!
@@ -2321,12 +2320,11 @@
           if (removed) bullets.splice(i, 1);
         }
 
-        // Update flying RPG rockets -> explode into team-colored paint droplets!
+        // Update flying RPG rockets -> ONLY explode when actually hitting an enemy or Basalt wall!
         for (let i = rockets.length - 1; i >= 0; i--) {
           const r = rockets[i];
-          r.x += r.vx * dt;
-          r.y += r.vy * dt;
-          r.life -= dt;
+          const subSteps = 2;
+          const subDt = dt / subSteps;
           r.smokeT -= dt;
           if (r.smokeT <= 0) {
             r.smokeT = 0.032;
@@ -2342,29 +2340,35 @@
             });
           }
 
-          let boom = false;
-          if (isBlocked(r.x, r.y + 18, 4)) {
-            explodeRocket(r.x, r.y + 18, r.team, deadSet);
-            boom = true;
-          } else {
+          let removed = false;
+          for (let s = 0; s < subSteps && !removed; s++) {
+            r.x += r.vx * subDt;
+            r.y += r.vy * subDt;
+            r.life -= subDt;
+
+            if (isBlocked(r.x, r.y + 18, 4)) {
+              explodeRocket(r.x, r.y + 18, r.team, deadSet);
+              removed = true;
+              break;
+            }
             for (let j = 0; j < guys.length; j++) {
               const target = guys[j];
               if (target.team === r.team || deadSet.has(target)) continue;
               const isG = target.unitType === 'giant';
-              const hitR = isG ? 60 : 20;
+              const hitR = isG ? 62 : 21;
               const hitCy = target.y - (isG ? 95 : 22);
               if (Math.hypot(target.x - r.x, hitCy - r.y) < hitR) {
                 explodeRocket(target.x, target.y, r.team, deadSet);
-                boom = true;
+                removed = true;
                 break;
               }
             }
+            if (!removed && r.life <= 0) {
+              // Flew way off without hitting anything -> vanish quietly without exploding in empty air
+              removed = true;
+            }
           }
-          if (!boom && r.life <= 0) {
-            explodeRocket(r.x, r.y + 20, r.team, deadSet);
-            boom = true;
-          }
-          if (boom) rockets.splice(i, 1);
+          if (removed) rockets.splice(i, 1);
         }
 
         // Update arcing liquid paint droplets -> paint the tan floor on landing!
