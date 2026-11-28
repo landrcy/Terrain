@@ -690,6 +690,9 @@ fn draw_guy(g: &Guy) {
         draw_line(mx + 18.0 * s * f, my + 4.0 * s, mx + 76.0 * s * f, my + 4.0 * s, 3.6 * s, steel);
         draw_line(mx + 62.0 * s * f, my - 11.0 * s, mx + 62.0 * s * f, my + 11.0 * s, 6.0 * s, armor_dark);
         draw_line(mx + 64.0 * s * f, my - 11.0 * s, mx + 64.0 * s * f, my + 11.0 * s, 2.5 * s, col);
+        // Under-barrel flamethrower nozzle + pilot flame
+        draw_line(mx + 18.0 * s * f, my + 14.0 * s, mx + 64.0 * s * f, my + 14.0 * s, 5.5 * s, armor_mid);
+        draw_circle(mx + 69.0 * s * f, my + 14.0 * s, 4.5 * s, if is_flash { WHITE } else { Color::from_rgba(249, 115, 22, 255) });
         if g.muzzle_flash > 0.0 {
             let mf = g.muzzle_flash;
             let fx = mx + 78.0 * s * f;
@@ -925,6 +928,10 @@ async fn main() {
                 guys[i].attack_cd = (guys[i].attack_cd - dt).max(0.0);
                 guys[i].leap_cd = (guys[i].leap_cd - dt).max(0.0);
                 guys[i].slow_t = (guys[i].slow_t - dt).max(0.0);
+                if guys[i].ut == UnitType::Arsenal && guys[i].flame_burst_t >= 3.0 {
+                    guys[i].flame_burst_t -= dt;
+                    if guys[i].flame_burst_t <= 3.0 { guys[i].flame_burst_t = 0.0; }
+                }
 
                 // Knockback velocity
                 let vx = guys[i].vx;
@@ -1223,12 +1230,41 @@ async fn main() {
                                         bullets.push(Bullet { team: my_team, is_sniper: false, rem_dmg: rand::gen_range(36.0, 46.0), hit_ids: Vec::new(), x: sx, y: sy, vx: ang.cos() * 1280.0, vy: ang.sin() * 1280.0, life: ((dist + 75.0) / 1280.0).min(0.85) });
                                     }
                                     UnitType::Arsenal => {
-                                        guys[i].attack_cd = rand::gen_range(0.075, 0.105) / cd_div;
+                                        let tick = rand::gen_range(0.075, 0.105) / cd_div;
+                                        guys[i].attack_cd = tick;
                                         guys[i].muzzle_flash = 1.05;
                                         let sx = guys[i].x + guys[i].facing * 32.0;
                                         let sy = guys[i].y - 25.0 + rand::gen_range(-3.0, 3.0);
                                         let ang = (ty - 22.0 - sy).atan2(tx - sx) + rand::gen_range(-0.12, 0.12);
                                         bullets.push(Bullet { team: my_team, is_sniper: false, rem_dmg: rand::gen_range(11.0, 16.0), hit_ids: Vec::new(), x: sx, y: sy, vx: ang.cos() * 1420.0, vy: ang.sin() * 1420.0, life: ((dist + 90.0) / 1420.0).min(0.55) });
+                                        // Arsenal's under-barrel flamethrower also fires when enemies get within 245px!
+                                        if dist <= 245.0 + giant_bonus && guys[i].flame_burst_t < 3.0 {
+                                            guys[i].flame_burst_t += tick;
+                                            if guys[i].flame_burst_t >= 3.0 { guys[i].flame_burst_t = 4.0; }
+                                            let base_ang = (ty - 22.0 - sy).atan2(tx - sx);
+                                            for _ in 0..2 {
+                                                let fang = base_ang + rand::gen_range(-0.17, 0.17);
+                                                let td = if rand::gen_range(0, 2) == 0 { 1.0 } else { -1.0 };
+                                                swirl_smokes.push(SwirlSmoke {
+                                                    x: sx,
+                                                    y: sy,
+                                                    ang: fang,
+                                                    spd: rand::gen_range(360.0, 500.0),
+                                                    turn_rate: td * rand::gen_range(0.35, 0.95),
+                                                    wobble_phase: rand::gen_range(0.0, std::f32::consts::TAU),
+                                                    wobble_freq: rand::gen_range(7.0, 12.0),
+                                                    wobble_amp: rand::gen_range(0.4, 1.0),
+                                                    r: rand::gen_range(5.2, 9.4),
+                                                    t: 0.0,
+                                                    dur: rand::gen_range(0.58, 0.86),
+                                                    trail: vec![vec2(sx, sy)],
+                                                    sample_acc: 0.0,
+                                                    team: Some(my_team),
+                                                    dmg: rand::gen_range(7.0, 10.0),
+                                                    hit_ids: Vec::new(),
+                                                });
+                                            }
+                                        }
                                     }
                                     UnitType::Flame => {
                                         let tick = rand::gen_range(0.065, 0.090) / cd_div;

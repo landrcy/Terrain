@@ -1399,6 +1399,15 @@
           sctx.fillRect(62, -11, 7, 23);
           sctx.fillStyle = teamMain;
           sctx.fillRect(64, -11, 2.5, 23);
+          // Under-barrel flamethrower nozzle + pilot flame
+          sctx.fillStyle = armorMid;
+          sctx.fillRect(18, 12, 46, 5.5);
+          sctx.fillStyle = armorDark;
+          sctx.fillRect(58, 11, 8, 7.5);
+          sctx.fillStyle = isFlash ? '#ffffff' : '#f97316';
+          sctx.beginPath();
+          sctx.arc(69, 14.5, 4.5, 0, Math.PI * 2);
+          sctx.fill();
           sctx.restore();
         }
 
@@ -3352,6 +3361,10 @@
           if (g.attackCooldown > 0) g.attackCooldown -= dt;
           if (g.leapCooldown > 0) g.leapCooldown -= dt;
           if (g.slowTimer > 0) g.slowTimer = Math.max(0, g.slowTimer - dt);
+          if (g.unitType === 'arsenal' && g.flameBurstTimer >= 3.0) {
+            g.flameBurstTimer -= dt;
+            if (g.flameBurstTimer <= 3.0) g.flameBurstTimer = 0;
+          }
 
           // Apply knockback velocity decay
           if (Math.abs(g.vx) > 0.5 || Math.abs(g.vy) > 0.5) {
@@ -3572,11 +3585,20 @@
                     g.lungeDy = -uy * 0.4;
                     fireBullet(g, nearest);
                   } else if (isArsenal) {
-                    g.attackCooldown = (0.075 + Math.random() * 0.03) / cdDiv;
+                    const tick = (0.075 + Math.random() * 0.03) / cdDiv;
+                    g.attackCooldown = tick;
                     g.lungeT = 0.32;
                     g.lungeDx = -ux * 0.22;
                     g.lungeDy = -uy * 0.16;
                     fireMinigunBullet(g, nearest);
+                    // Arsenal's under-barrel flamethrower also fires when enemies get within 245px!
+                    if (bestDist <= 245 + targetGiantBonus) {
+                      if (g.flameBurstTimer < 3.0) {
+                        fireFlameStream(g, nearest);
+                        g.flameBurstTimer += tick;
+                        if (g.flameBurstTimer >= 3.0) g.flameBurstTimer = 4.0; // 1s cooldown (counts down from 4.0 to 3.0 -> 0)
+                      }
+                    }
                   } else if (isFlame) {
                     const tick = (0.065 + Math.random() * 0.025) / cdDiv;
                     fireFlameStream(g, nearest);
