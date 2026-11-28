@@ -39,15 +39,55 @@
     }
     .dirt-bottom-bar {
       position: fixed;
-      bottom: 18px;
+      bottom: 16px;
       left: 50%;
       transform: translateX(-50%);
       z-index: 20;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      pointer-events: none;
     }
+    .dirt-bottom-bar > * { pointer-events: auto; }
     .dirt-controls-pill {
-      padding: 8px 16px;
-      gap: 18px;
+      padding: 7px 14px;
+      gap: 14px;
     }
+    .dirt-paint-pill {
+      padding: 5px 10px;
+      gap: 5px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    .paint-btn {
+      border: 1px solid rgba(0, 0, 0, 0.12);
+      background: rgba(255, 255, 255, 0.65);
+      color: var(--text);
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 4px 9px;
+      border-radius: 999px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: transform 0.1s ease, background 0.12s ease, border-color 0.12s ease;
+    }
+    .paint-btn:hover { background: rgba(255, 255, 255, 0.92); }
+    .paint-btn.active {
+      background: #23262e;
+      color: #fff;
+      border-color: #23262e;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+    }
+    .paint-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+    #dirt-canvas.painting { cursor: crosshair; }
     .mini-slider {
       display: flex;
       align-items: center;
@@ -136,7 +176,22 @@
     </div>
 
     <div class="dirt-bottom-bar">
+      <div class="pill dirt-paint-pill" role="toolbar" aria-label="Paint tools">
+        <button class="paint-btn active" data-tool="pan" title="Drag to pan (Right-click always pans)">✋ Pan</button>
+        <button class="paint-btn" data-tool="heat_up" title="Paint hotter climate (Grass → Mesa → Desert, melts snow)"><span class="paint-dot" style="background:#ef6a32;"></span>Heat +</button>
+        <button class="paint-btn" data-tool="heat_down" title="Paint colder climate (Desert → Grass → Dark Forest → Snow)"><span class="paint-dot" style="background:#4bb8f0;"></span>Heat −</button>
+        <button class="paint-btn" data-tool="moist_up" title="Paint wetter climate (Lush grass & lakes)"><span class="paint-dot" style="background:#2878d4;"></span>Moist +</button>
+        <button class="paint-btn" data-tool="moist_down" title="Paint drier climate (Dry savanna & drain lakes)"><span class="paint-dot" style="background:#d4a259;"></span>Moist −</button>
+        <button class="paint-btn" data-tool="raise" title="Raise terrain elevation (grow mountains & snow)"><span class="paint-dot" style="background:#6fa347;"></span>Raise</button>
+        <button class="paint-btn" data-tool="lower" title="Lower terrain elevation (carve valleys & lakes)"><span class="paint-dot" style="background:#6c6f78;"></span>Lower</button>
+        <button class="paint-btn" id="btn-clear-paint" title="Clear all painted edits">↺ Clear</button>
+      </div>
       <div class="pill dirt-controls-pill">
+        <label class="mini-slider">
+          <span>Brush</span>
+          <input type="range" id="slider-brush" min="70" max="420" step="10" value="180" />
+          <span class="val" id="val-brush">180px</span>
+        </label>
         <label class="mini-slider">
           <span>Height</span>
           <input type="range" id="slider-height" min="0" max="220" value="100" />
