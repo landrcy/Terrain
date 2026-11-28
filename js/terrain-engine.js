@@ -1063,14 +1063,48 @@
       if (this.strokeMode === 'add') {
         this.markChunkRangeDirty(this.strokeStyle, cx0, cx1, cy0, cy1);
       } else {
-        // Carve: mark only chunks touched by the eraser in each active layer (accounting for layer H!)
+        // Carve: mark ONLY existing chunks actually touched by the eraser in each active layer!
         for (const key of global.TerrainVoronoi.LAYER_ORDER) {
           const ly = this.layers[key];
           if (ly.bakedChunks.size === 0 && ly.workChunks.size === 0) continue;
           const h = this.getLayerHeight(key);
           const lCy0 = floorDiv(Math.floor((Math.min(ay, by) + h - pad) / CELL), CHUNK_CELLS);
           const lCy1 = floorDiv(Math.ceil((Math.max(ay, by) + h + pad) / CELL), CHUNK_CELLS);
-          this.markChunkRangeDirty(key, cx0, cx1, lCy0, lCy1);
+          let hitMinX = Infinity, hitMaxX = -Infinity, hitMinY = Infinity, hitMaxY = -Infinity;
+          for (let cy = lCy0; cy <= lCy1; cy++) {
+            for (let cx = cx0; cx <= cx1; cx++) {
+              const ck = chunkKey(cx, cy);
+              if (ly.workChunks.has(ck) || ly.bakedChunks.has(ck)) {
+                ly.dirtyWorkChunks.add(ck);
+                ly.dirtyEffChunks.add(ck);
+                if (cx < hitMinX) hitMinX = cx;
+                if (cx > hitMaxX) hitMaxX = cx;
+                if (cy < hitMinY) hitMinY = cy;
+                if (cy > hitMaxY) hitMaxY = cy;
+              }
+            }
+          }
+          if (hitMinX <= hitMaxX) {
+            ly.contoursDirty = true;
+            // Also notify close-height neighbors ONLY for those exact hit chunks
+            for (const otherKey of global.TerrainVoronoi.LAYER_ORDER) {
+              if (otherKey === key) continue;
+              if (this.getCrossPullRadius(key, otherKey) <= 0.5) continue;
+              const other = this.layers[otherKey];
+              if (other.workChunks.size === 0 && other.bakedChunks.size === 0) continue;
+              let nbTouched = false;
+              for (let cy = hitMinY; cy <= hitMaxY; cy++) {
+                for (let cx = hitMinX; cx <= hitMaxX; cx++) {
+                  const ck = chunkKey(cx, cy);
+                  if (other.workChunks.has(ck) || other.bakedChunks.has(ck)) {
+                    other.dirtyEffChunks.add(ck);
+                    nbTouched = true;
+                  }
+                }
+              }
+              if (nbTouched) other.contoursDirty = true;
+            }
+          }
         }
       }
     }
@@ -1122,20 +1156,30 @@
 
             for (let ly = 0; ly < CHUNK_CELLS; ly++) {
               const sGy = baseGy + ly - hCells;
+              const scy = floorDiv(sGy, CHUNK_CELLS);
+              const sArr = this.strokeChunks.get(chunkKey(cx, scy));
               const row = ly * CHUNK_CELLS;
-              for (let lx = 0; lx < CHUNK_CELLS; lx++) {
-                const sd = this._sampleChunkMap(this.strokeChunks, baseGx + lx, sGy);
-                if (sd < MAX_DIST) {
-                  const idx = row + lx;
-                  bArr[idx] = Math.max(-MAX_DIST, Math.min(MAX_DIST, ssub(bArr[idx], sd, carveK)));
-                  chunkModified = true;
+              if (sArr) {
+                const sRow = (sGy - scy * CHUNK_CELLS) * CHUNK_CELLS;
+                for (let lx = 0; lx < CHUNK_CELLS; lx++) {
+                  const sd = sArr[sRow + lx];
+                  if (sd < MAX_DIST) {
+                    const idx = row + lx;
+                    bArr[idx] = Math.max(-MAX_DIST, Math.min(MAX_DIST, ssub(bArr[idx], sd, carveK)));
+                    chunkModified = true;
+                  }
+                  if (bArr[row + lx] < MAX_DIST - 1) allFar = false;
                 }
-                if (bArr[row + lx] < MAX_DIST - 1) allFar = false;
+              } else if (allFar) {
+                for (let lx = 0; lx < CHUNK_CELLS; lx++) {
+                  if (bArr[row + lx] < MAX_DIST - 1) { allFar = false; break; }
+                }
               }
             }
             if (allFar) {
               layer.bakedChunks.delete(ck);
               layer.sharedChunks.delete(ck);
+              layer.clumpChunks.delete(ck);
               chunkModified = true;
             }
             if (chunkModified) {
@@ -1196,11 +1240,13 @@
             const ck = chunkKey(cx, cy);
             if (!layer.workChunks.has(ck) && !layer.bakedChunks.has(ck)) continue;
             let cArr = layer.clumpChunks.get(ck);
+            const createdClump = !cArr;
             if (!cArr) {
               cArr = new Float32Array(CHUNK_LEN);
-              layer.clumpChunks.set(ck, cArr);
             }
             let bArr = null;
+            let chunkModified = false;
+            let carvedBaked = false;
             const gxStart = Math.max(minGx, cx * CHUNK_CELLS);
             const gxEnd = Math.min(maxGx, (cx + 1) * CHUNK_CELLS - 1);
             const gyStart = Math.max(minGy, cy * CHUNK_CELLS);
@@ -1226,20 +1272,38 @@
                   if (!bArr && layer.bakedChunks.has(ck)) {
                     bArr = this._getMutableBakedChunk(layer, cx, cy);
                   }
-                  if (bArr) {
+                  if (bArr && bArr[idx] < MAX_DIST) {
                     const excess = (-2.0 - nextVal) * 14.0;
                     bArr[idx] = Math.min(MAX_DIST, bArr[idx] + excess);
+                    carvedBaked = true;
                   }
                 } else {
                   cArr[idx] = Math.min(8.0, nextVal);
                 }
-                touched = true;
+                chunkModified = true;
               }
+            }
+            if (chunkModified) {
+              if (createdClump) layer.clumpChunks.set(ck, cArr);
+              if (carvedBaked && bArr) {
+                let allFar = true;
+                for (let i = 0; i < CHUNK_LEN; i++) {
+                  if (bArr[i] < MAX_DIST - 1) { allFar = false; break; }
+                }
+                if (allFar) {
+                  layer.bakedChunks.delete(ck);
+                  layer.sharedChunks.delete(ck);
+                  layer.clumpChunks.delete(ck);
+                }
+                layer.dirtyWorkChunks.add(ck);
+              }
+              layer.dirtyEffChunks.add(ck);
+              touched = true;
             }
           }
         }
         if (touched) {
-          this.markChunkRangeDirty(key, cx0 - 1, cx1 + 1, cy0 - 1, cy1 + 1);
+          layer.contoursDirty = true;
         }
       }
     }
@@ -1504,9 +1568,13 @@
         if (touches) {
           for (let ly = 0; ly < CHUNK_CELLS; ly++) {
             const sGy = baseGy + ly - hCells;
+            const scy = floorDiv(sGy, CHUNK_CELLS);
+            const sArr = this.strokeChunks.get(chunkKey(cx, scy));
+            if (!sArr) continue;
+            const sRow = (sGy - scy * CHUNK_CELLS) * CHUNK_CELLS;
             const row = ly * CHUNK_CELLS;
             for (let lx = 0; lx < CHUNK_CELLS; lx++) {
-              const sd = this._sampleChunkMap(this.strokeChunks, baseGx + lx, sGy);
+              const sd = sArr[sRow + lx];
               if (sd < MAX_DIST) arr[row + lx] = ssub(arr[row + lx], sd, carveK);
             }
           }
@@ -1961,20 +2029,52 @@
             const nArr = profile && Math.abs(rockAmp) > 0.01 ? this._getNoiseChunk(profile, cx, cy) : null;
             const hArr = (!noHills && absHill > 0.02 && !this.params.smoothHills) ? this._getNoiseChunk('hills', cx, cy) : null;
             const cArr = hasClumps ? layer.clumpChunks.get(ck) : null;
-            const hTierArrs = [];
-            let s1Arr = null, s2Arr = null;
-            if (useRaisedHills) {
-              for (let t = 0; t < layer.hillTiers.length; t++) {
-                let ha = layer.hillTiers[t].chunks.get(ck);
-                if (!ha) { ha = new Float32Array(CHUNK_LEN); layer.hillTiers[t].chunks.set(ck, ha); }
-                hTierArrs.push(ha);
+
+            // Fast pre-scan: only allocate & compute hillTiers/sinkTiers that can actually appear inside terrain!
+            let maxHn = -999;
+            let minCv = 0;
+            if (useRaisedHills || cArr) {
+              for (let i = 0; i < CHUNK_LEN; i++) {
+                if (wArr[i] > 12) continue;
+                const cv = cArr ? cArr[i] : 0;
+                if (cv < minCv) minCv = cv;
+                if (useRaisedHills) {
+                  const hn = (hArr ? hArr[i] : 0) + cv * 0.88;
+                  if (hn > maxHn) maxHn = hn;
+                }
               }
             }
+
+            const activeHillTiers = [];
+            if (useRaisedHills) {
+              for (let t = 0; t < layer.hillTiers.length; t++) {
+                const tThresh = thresh1 + t * 0.34;
+                if (maxHn > tThresh - 0.12) {
+                  let ha = layer.hillTiers[t].chunks.get(ck);
+                  if (!ha) { ha = new Float32Array(CHUNK_LEN); layer.hillTiers[t].chunks.set(ck, ha); }
+                  activeHillTiers.push({ t, arr: ha, thresh: tThresh, inset: 5.5 + t * 5.0, k: Math.max(6, 14 - t) });
+                } else {
+                  layer.hillTiers[t].chunks.delete(ck);
+                  layer.hillTiers[t].chunkSegs.delete(ck);
+                }
+              }
+            }
+            let s1Arr = null, s2Arr = null;
             if (hasClumps) {
-              s1Arr = layer.sinkTiers[0].chunks.get(ck);
-              if (!s1Arr) { s1Arr = new Float32Array(CHUNK_LEN); layer.sinkTiers[0].chunks.set(ck, s1Arr); }
-              s2Arr = layer.sinkTiers[1].chunks.get(ck);
-              if (!s2Arr) { s2Arr = new Float32Array(CHUNK_LEN); layer.sinkTiers[1].chunks.set(ck, s2Arr); }
+              if (cArr && minCv < -0.25) {
+                s1Arr = layer.sinkTiers[0].chunks.get(ck);
+                if (!s1Arr) { s1Arr = new Float32Array(CHUNK_LEN); layer.sinkTiers[0].chunks.set(ck, s1Arr); }
+              } else {
+                layer.sinkTiers[0].chunks.delete(ck);
+                layer.sinkTiers[0].chunkSegs.delete(ck);
+              }
+              if (cArr && minCv < -1.05) {
+                s2Arr = layer.sinkTiers[1].chunks.get(ck);
+                if (!s2Arr) { s2Arr = new Float32Array(CHUNK_LEN); layer.sinkTiers[1].chunks.set(ck, s2Arr); }
+              } else {
+                layer.sinkTiers[1].chunks.delete(ck);
+                layer.sinkTiers[1].chunkSegs.delete(ck);
+              }
             }
             const nbArrs = [];
             for (let n = 0; n < neighbors.length; n++) {
@@ -1982,6 +2082,7 @@
               if (arr) nbArrs.push({ arr, kC: neighbors[n].kCross });
             }
             const nbCount = nbArrs.length;
+            const activeHillCount = activeHillTiers.length;
 
             for (let i = 0; i < CHUNK_LEN; i++) {
               let d = wArr[i];
@@ -2002,18 +2103,17 @@
               }
 
               const cv = cArr ? cArr[i] : 0;
-              if (useRaisedHills) {
-                // Grow brush (+cv) keeps stacking smooth 3D positive clumps (up to 8 layers UP!)
+              if (activeHillCount > 0) {
                 const hn = (hArr ? hArr[i] : 0) + cv * 0.88;
-                for (let t = 0; t < hTierArrs.length; t++) {
-                  const tThresh = thresh1 + t * 0.34;
-                  const inset = 5.5 + t * 5.0;
-                  hTierArrs[t][i] = smax(d + inset, (tThresh - hn) * 44, Math.max(6, 14 - t));
+                for (let j = 0; j < activeHillCount; j++) {
+                  const ht = activeHillTiers[j];
+                  ht.arr[i] = smax(d + ht.inset, (ht.thresh - hn) * 44, ht.k);
                 }
               }
-              if (hasClumps) {
-                // Shrink brush (-cv) carves 3D negative clumps: Layer -1 at cv <= -0.35, Layer -2 at cv <= -1.15 (then deletes!)
+              if (s1Arr) {
                 s1Arr[i] = smax(d + 5.5, (cv + 0.35) * 44, 12);
+              }
+              if (s2Arr) {
                 s2Arr[i] = smax(d + 12.5, (cv + 1.15) * 44, 10);
               }
             }
@@ -2036,6 +2136,14 @@
           if (useRaisedHills) {
             for (let t = 0; t < layer.hillTiers.length; t++) {
               const ht = layer.hillTiers[t];
+              if (ht.chunks.size === 0) {
+                if (ht.chunkSegs.size > 0) ht.chunkSegs.clear();
+                continue;
+              }
+              if (!ht.chunks.has(sck) && !ht.chunks.has(chunkKey(scx + 1, scy)) && !ht.chunks.has(chunkKey(scx, scy + 1)) && !ht.chunks.has(chunkKey(scx + 1, scy + 1))) {
+                ht.chunkSegs.delete(sck);
+                continue;
+              }
               const hseg = this._extractSingleChunkSegs(ht.chunks, scx, scy);
               if (hseg) ht.chunkSegs.set(sck, hseg);
               else ht.chunkSegs.delete(sck);
@@ -2044,6 +2152,14 @@
           if (hasClumps) {
             for (let t = 0; t < layer.sinkTiers.length; t++) {
               const st = layer.sinkTiers[t];
+              if (st.chunks.size === 0) {
+                if (st.chunkSegs.size > 0) st.chunkSegs.clear();
+                continue;
+              }
+              if (!st.chunks.has(sck) && !st.chunks.has(chunkKey(scx + 1, scy)) && !st.chunks.has(chunkKey(scx, scy + 1)) && !st.chunks.has(chunkKey(scx + 1, scy + 1))) {
+                st.chunkSegs.delete(sck);
+                continue;
+              }
               const sseg = this._extractSingleChunkSegs(st.chunks, scx, scy);
               if (sseg) st.chunkSegs.set(sck, sseg);
               else st.chunkSegs.delete(sck);
