@@ -28,47 +28,44 @@
   const canvas = document.getElementById('dirt-canvas');
   const ctx = canvas.getContext('2d');
 
-  // Strict ±1 elevation tiers (-2 Mesa -> +6 Snow):
-  //   -2 = Mesa         (lowest sunken sandstone canyon floor)
-  //   -1 = Sandy Dirt   (lighter warm sandy soil)
-  //    0 = Dirt         (normal earthy dirt)
-  //   +1 = Forest Dirt  (darker rich forest-floor loam dirt)
-  //   +2 = Low Mountain (normal rock, slightly faceted)
-  //   +3 = Mountain     (darker rock, moderately faceted)
-  //   +4 = Basalt       (jagged volcanic basalt)
-  //   +5 = Spiky Basalt (higher, bold spiky volcanic spires)
-  //   +6 = Snow         (soft, smooth alpine snow caps)
-  // Evenly-spaced elevation tiers (~0.09-0.12 apart):
-  //   snap = 0.0 -> silky smooth contours (Mesa, Sandy Dirt, Dirt, Forest Dirt, Snow)
-  //   snap = 0.45 -> loose stone-block hugging (Low Mountain)
-  //   snap = 0.78 -> stronger stone-block edges (Mountain)
-  //   snap = 1.00 -> strict whole-block Voronoi basalt edges (Basalt & Spiky Basalt!)
+  // Strict ±1 elevation tiers (-4 -> +6) + Heat Biome System (-5 to +5):
+  //   Heat +3 to +5 : Desert (warm slightly-reddish sand, flat -4..-2 basins & dunes)
+  //   Heat +2       : Mesa   (warm reddish-terracotta mesa)
+  //   Heat -1 to +1 : Grass  (lush green grass — replaces dirt; dirt texture saved!)
+  //   Heat -2       : Dark Forest (deep rich forest-pine green; cool pine lowlands in -3..-5)
+  //   Heat -3 to -5 : Snow caps on high mountains (+6)
+  //   Mountains (+2 Low Mtn -> +3 Mountain -> +4 Basalt -> +5 Spiky Basalt)
   const TIERS = [
-    { level: -1, name: 'Sandy Dirt',   tex: 'sandy',  thresh: -0.45, h: 8,  snap: 0.00, spike: 0.00, smooth: 2, topTint: 'rgba(255, 246, 228, 0.02)', wall: '#9c784f', lip: '#bd976a', out: '#4f3a23' },
-    { level: -1, name: 'Sandy Dirt',   tex: 'sandy',  thresh: -0.33, h: 7,  snap: 0.00, spike: 0.00, smooth: 2, topTint: 'rgba(255, 248, 232, 0.06)', wall: '#8f6d46', lip: '#c49f72', out: '#4a351f' },
+    // -4 is the base floor; -3 and -2 are nearly the same flat height (2.5px steps)
+    { level: -3, name: 'Desert',       tex: 'ground', thresh: -0.72, h: 2.5, snap: 0.00, spike: 0.00, smooth: 2, shade: -0.06, topTint: 'rgba(255, 240, 224, 0.02)', wall: '#b87f5a', lip: '#d49d76', out: '#5e3c25' },
+    { level: -2, name: 'Desert',       tex: 'ground', thresh: -0.58, h: 2.5, snap: 0.00, spike: 0.00, smooth: 2, shade: -0.02, topTint: 'rgba(255, 244, 228, 0.03)', wall: '#b07955', lip: '#ce9770', out: '#583822' },
 
-    { level:  0, name: 'Dirt',         tex: 'dirt',   thresh: -0.22, h: 9,  snap: 0.00, spike: 0.00, smooth: 2, topTint: 'rgba(255, 240, 218, 0.00)', wall: '#6e4d30', lip: '#85603e', out: '#3b2514' },
-    { level:  0, name: 'Dirt',         tex: 'dirt',   thresh: -0.09, h: 8,  snap: 0.00, spike: 0.00, smooth: 2, topTint: 'rgba(255, 244, 224, 0.05)', wall: '#644429', lip: '#8c6746', out: '#362112' },
+    { level: -1, name: 'Ground',       tex: 'ground', thresh: -0.44, h: 7,   snap: 0.00, spike: 0.00, smooth: 2, shade:  0.03, topTint: 'rgba(255, 248, 232, 0.03)', wall: '#6e7c44', lip: '#8fa15c', out: '#364020' },
+    { level: -1, name: 'Ground',       tex: 'ground', thresh: -0.32, h: 6,   snap: 0.00, spike: 0.00, smooth: 2, shade:  0.07, topTint: 'rgba(255, 250, 236, 0.05)', wall: '#66753e', lip: '#889a56', out: '#323c1d' },
 
-    { level:  1, name: 'Forest Dirt',  tex: 'forest', thresh:  0.04, h: 9,  snap: 0.00, spike: 0.00, smooth: 2, topTint: 'rgba(20, 14, 8, 0.02)',     wall: '#4d3521', lip: '#63462d', out: '#291a0e' },
-    { level:  1, name: 'Forest Dirt',  tex: 'forest', thresh:  0.15, h: 8,  snap: 0.00, spike: 0.00, smooth: 2, topTint: 'rgba(255, 246, 232, 0.06)', wall: '#442e1c', lip: '#6c4e34', out: '#24160b' },
+    { level:  0, name: 'Ground',       tex: 'ground', thresh: -0.20, h: 8,   snap: 0.00, spike: 0.00, smooth: 2, shade:  0.00, topTint: 'rgba(255, 255, 245, 0.02)', wall: '#566d34', lip: '#75914a', out: '#2b3818' },
+    { level:  0, name: 'Ground',       tex: 'ground', thresh: -0.08, h: 7,   snap: 0.00, spike: 0.00, smooth: 2, shade:  0.05, topTint: 'rgba(255, 255, 245, 0.05)', wall: '#4e652f', lip: '#6e8a44', out: '#263315' },
 
-    { level:  2, name: 'Low Mountain', tex: 'stone',  thresh:  0.26, h: 15, snap: 0.22, spike: 0.000, smooth: 2, topTint: 'rgba(255, 255, 255, 0.01)', wall: '#565553', lip: '#6e6d6b', out: '#2c2b2a' },
-    { level:  2, name: 'Low Mountain', tex: 'stone',  thresh:  0.36, h: 13, snap: 0.28, spike: 0.000, smooth: 2, topTint: 'rgba(255, 255, 255, 0.07)', wall: '#4c4b49', lip: '#767573', out: '#262524' },
+    { level:  1, name: 'Ground',       tex: 'ground', thresh:  0.04, h: 8,   snap: 0.00, spike: 0.00, smooth: 2, shade: -0.05, topTint: 'rgba(12, 26, 10, 0.03)',    wall: '#3f5726', lip: '#5a7838', out: '#1e2c11' },
+    { level:  1, name: 'Ground',       tex: 'ground', thresh:  0.15, h: 7,   snap: 0.00, spike: 0.00, smooth: 2, shade:  0.01, topTint: 'rgba(255, 255, 240, 0.04)', wall: '#384e21', lip: '#547034', out: '#1a270e' },
 
-    { level:  3, name: 'Mountain',     tex: 'stone',  thresh:  0.46, h: 17, snap: 0.42, spike: 0.000, smooth: 2, topTint: 'rgba(16, 18, 24, 0.25)',    wall: '#3a3b40', lip: '#4e5057', out: '#1a1b20' },
-    { level:  3, name: 'Mountain',     tex: 'stone',  thresh:  0.56, h: 14, snap: 0.50, spike: 0.000, smooth: 2, topTint: 'rgba(14, 16, 22, 0.32)',    wall: '#313237', lip: '#474951', out: '#16171c' },
+    { level:  2, name: 'Low Mountain', tex: 'stone',  thresh:  0.26, h: 15,  snap: 0.22, spike: 0.000, smooth: 2, shade: 0, topTint: 'rgba(255, 255, 255, 0.01)', wall: '#565553', lip: '#6e6d6b', out: '#2c2b2a' },
+    { level:  2, name: 'Low Mountain', tex: 'stone',  thresh:  0.36, h: 13,  snap: 0.28, spike: 0.000, smooth: 2, shade: 0, topTint: 'rgba(255, 255, 255, 0.07)', wall: '#4c4b49', lip: '#767573', out: '#262524' },
 
-    { level:  4, name: 'Basalt',       tex: 'basalt', thresh:  0.66, h: 19, snap: 0.65, spike: 0.010, smooth: 1, topTint: 'rgba(10, 12, 18, 0.06)',    wall: '#22242c', lip: '#343743', out: '#0d0e12' },
-    { level:  4, name: 'Basalt',       tex: 'basalt', thresh:  0.75, h: 16, snap: 0.72, spike: 0.014, smooth: 1, topTint: 'rgba(255, 255, 255, 0.05)', wall: '#1b1d25', lip: '#2f323f', out: '#0a0b0f' },
+    { level:  3, name: 'Mountain',     tex: 'stone',  thresh:  0.46, h: 17,  snap: 0.42, spike: 0.000, smooth: 2, shade: 0, topTint: 'rgba(16, 18, 24, 0.25)',    wall: '#3a3b40', lip: '#4e5057', out: '#1a1b20' },
+    { level:  3, name: 'Mountain',     tex: 'stone',  thresh:  0.56, h: 14,  snap: 0.50, spike: 0.000, smooth: 2, shade: 0, topTint: 'rgba(14, 16, 22, 0.32)',    wall: '#313237', lip: '#474951', out: '#16171c' },
 
-    { level:  5, name: 'Spiky Basalt', tex: 'basalt', thresh:  0.84, h: 22, snap: 0.82, spike: 0.020, smooth: 1, topTint: 'rgba(6, 8, 14, 0.14)',      wall: '#181a21', lip: '#2a2d39', out: '#08090c' },
-    { level:  5, name: 'Spiky Basalt', tex: 'basalt', thresh:  0.93, h: 18, snap: 0.88, spike: 0.024, smooth: 1, topTint: 'rgba(255, 255, 255, 0.06)', wall: '#12141a', lip: '#242732', out: '#06070a' },
+    { level:  4, name: 'Basalt',       tex: 'basalt', thresh:  0.66, h: 19,  snap: 0.65, spike: 0.010, smooth: 1, shade: 0, topTint: 'rgba(10, 12, 18, 0.06)',    wall: '#22242c', lip: '#343743', out: '#0d0e12' },
+    { level:  4, name: 'Basalt',       tex: 'basalt', thresh:  0.75, h: 16,  snap: 0.72, spike: 0.014, smooth: 1, shade: 0, topTint: 'rgba(255, 255, 255, 0.05)', wall: '#1b1d25', lip: '#2f323f', out: '#0a0b0f' },
 
-    { level:  6, name: 'Snow',         tex: 'snow',   thresh:  1.02, h: 12, snap: 0.00, spike: 0.00, smooth: 2, topTint: 'rgba(202, 226, 244, 0.16)', wall: '#9ab8d2', lip: '#cce2f4', out: '#4f718b' },
-    { level:  6, name: 'Snow',         tex: 'snow',   thresh:  1.14, h: 11, snap: 0.00, spike: 0.00, smooth: 2, topTint: 'rgba(226, 242, 254, 0.18)', wall: '#adc9df', lip: '#dfeffb', out: '#5a7e98' },
-    { level:  6, name: 'Snow',         tex: 'snow',   thresh:  1.26, h: 10, snap: 0.00, spike: 0.00, smooth: 2, topTint: 'rgba(244, 250, 255, 0.22)', wall: '#c0d8eb', lip: '#eef7fd', out: '#658aa4' },
-    { level:  6, name: 'Snow',         tex: 'snow',   thresh:  1.38, h: 9,  snap: 0.00, spike: 0.00, smooth: 2, topTint: 'rgba(255, 255, 255, 0.28)', wall: '#d4e6f5', lip: '#f8fcff', out: '#7196b0' },
+    { level:  5, name: 'Spiky Basalt', tex: 'basalt', thresh:  0.84, h: 22,  snap: 0.82, spike: 0.020, smooth: 1, shade: 0, topTint: 'rgba(6, 8, 14, 0.14)',      wall: '#181a21', lip: '#2a2d39', out: '#08090c' },
+    { level:  5, name: 'Spiky Basalt', tex: 'basalt', thresh:  0.93, h: 18,  snap: 0.88, spike: 0.024, smooth: 1, shade: 0, topTint: 'rgba(255, 255, 255, 0.06)', wall: '#12141a', lip: '#242732', out: '#06070a' },
+
+    // +6 Snow: ONLY spawns in cold heat (-5 to -3), silky smooth!
+    { level:  6, name: 'Snow',         tex: 'snow',   thresh:  1.04, h: 12,  snap: 0.00, spike: 0.00, smooth: 3, shade: 0, topTint: 'rgba(202, 226, 244, 0.16)', wall: '#9ab8d2', lip: '#cce2f4', out: '#4f718b' },
+    { level:  6, name: 'Snow',         tex: 'snow',   thresh:  1.15, h: 11,  snap: 0.00, spike: 0.00, smooth: 3, shade: 0, topTint: 'rgba(226, 242, 254, 0.18)', wall: '#adc9df', lip: '#dfeffb', out: '#5a7e98' },
+    { level:  6, name: 'Snow',         tex: 'snow',   thresh:  1.26, h: 10,  snap: 0.00, spike: 0.00, smooth: 3, shade: 0, topTint: 'rgba(244, 250, 255, 0.22)', wall: '#c0d8eb', lip: '#eef7fd', out: '#658aa4' },
+    { level:  6, name: 'Snow',         tex: 'snow',   thresh:  1.37, h: 9,   snap: 0.00, spike: 0.00, smooth: 3, shade: 0, topTint: 'rgba(255, 255, 255, 0.28)', wall: '#d4e6f5', lip: '#f8fcff', out: '#7196b0' },
   ];
 
   const state = {
@@ -78,6 +75,7 @@
     biomeNoise: null,
     rockNoise: null,
     texNoise: null,
+    heatNoise: null,
     cam: { x: 0, y: 0, zoom: 0.72 },
     viewW: window.innerWidth,
     viewH: window.innerHeight,
@@ -100,6 +98,7 @@
     state.biomeNoise = new global.TerrainNoise.Noise2D(seed + 8837);
     state.rockNoise = new global.TerrainNoise.Noise2D(seed + 19231);
     state.texNoise = new global.TerrainNoise.Noise2D(seed + 13579);
+    state.heatNoise = new global.TerrainNoise.Noise2D(seed + 27409);
     state.chunkCache.clear();
   }
 
@@ -139,16 +138,39 @@
     return (r1 + r2) / 1.45;
   }
 
+  /** Continuous climate heat map in [-5, +5] with broad organic zones */
+  function sampleHeat(wx, wy) {
+    const h = state.heatNoise;
+    const w = state.warpNoise;
+    const wxp = wx + w.sample(wx * 0.00045 + 61.3, wy * 0.00045 - 27.4) * 340;
+    const wyp = wy + w.sample(wx * 0.00045 - 19.8, wy * 0.00045 + 83.2) * 340;
+    const broad = h.sample(wxp * 0.00024, wyp * 0.00024);
+    const detail = h.sample(wxp * 0.00068 + 11.7, wyp * 0.00068 - 44.1) * 0.22;
+    const raw = (broad + detail) * 6.8;
+    return Math.max(-5, Math.min(5, raw));
+  }
+
+  function getGroundBiomeName(heat) {
+    if (heat >= 2.5) return 'Desert';
+    if (heat >= 1.5) return 'Mesa';
+    if (heat >= -1.5) return 'Grass';
+    return 'Dark Forest';
+  }
+
   function getElevationInfo(wx, wy) {
     const v = sampleDirtHeight(wx, wy);
-    let level = -2, name = 'Mesa';
+    const heat = sampleHeat(wx, wy);
+    let level = -4;
+    let name = getGroundBiomeName(heat);
     for (let t = 0; t < TIERS.length; t++) {
-      if (v >= TIERS[t].thresh) {
-        level = TIERS[t].level;
-        name = TIERS[t].name;
+      const tier = TIERS[t];
+      if (tier.level === 6 && heat > -3.0) continue;
+      if (v >= tier.thresh) {
+        level = tier.level;
+        name = tier.tex === 'ground' ? getGroundBiomeName(heat) : tier.name;
       }
     }
-    return { level, name };
+    return { level, name, heat };
   }
 
   // ---------------------------------------------------------------------------
@@ -299,7 +321,51 @@
   let texCtxScratch = null;
   let texImgScratch = null;
 
-  function drawSeamlessNoiseSurface(g, biome, worldX, worldY, yOffset = 0) {
+  function smoothstep(edge0, edge1, x) {
+    const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+    return t * t * (3 - 2 * t);
+  }
+
+  function lerp3(a, b, t) {
+    return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+  }
+
+  function rgbHex(c) {
+    const r = Math.max(0, Math.min(255, c[0] | 0));
+    const g = Math.max(0, Math.min(255, c[1] | 0));
+    const b = Math.max(0, Math.min(255, c[2] | 0));
+    return `rgb(${r},${g},${b})`;
+  }
+
+  /** Smoothly blended cliff wall/lip/outline colors for heat-driven ground biomes */
+  function getHeatWallColors(heat, tierLevel) {
+    // Base palettes [wall, lip, out] for Dark Forest (-2..), Grass (-1..+1), Mesa (+2), Desert (+3..+5)
+    const darkForest = [[42, 62, 34],   [64, 92, 50],   [20, 32, 16]];
+    const grass      = [[82, 108, 48],  [114, 148, 68], [38, 52, 22]];
+    const mesa       = [[156, 88, 56],  [192, 114, 76], [78, 40, 24]];
+    const desert     = [[186, 128, 86], [216, 158, 112],[96, 62, 38]];
+
+    const tGrass  = smoothstep(-1.75, -1.25, heat);
+    const tMesa   = smoothstep(1.25, 1.75, heat);
+    const tDesert = smoothstep(2.25, 2.75, heat);
+
+    const mix = (idx) => {
+      let c = lerp3(darkForest[idx], grass[idx], tGrass);
+      c = lerp3(c, mesa[idx], tMesa);
+      c = lerp3(c, desert[idx], tDesert);
+      // Slight elevation darkening on higher ground tiers
+      const elev = tierLevel <= -2 ? 1.04 : tierLevel === -1 ? 1.02 : tierLevel === 1 ? 0.92 : 1.0;
+      return [c[0] * elev, c[1] * elev, c[2] * elev];
+    };
+
+    return {
+      wall: rgbHex(mix(0)),
+      lip:  rgbHex(mix(1)),
+      out:  rgbHex(mix(2)),
+    };
+  }
+
+  function drawSeamlessNoiseSurface(g, biome, worldX, worldY, yOffset = 0, shadeBias = 0) {
     if (!texCanvasScratch) {
       texCanvasScratch = document.createElement('canvas');
       texCanvasScratch.width = TEX_RES;
@@ -312,22 +378,70 @@
     const tn = state.texNoise;
     const step = TILE_WORLD / TEX_RES;
 
-    if (biome === 'mesa' || biome === 'sandy' || biome === 'dirt' || biome === 'forest' || biome === 'snow') {
+    if (biome === 'ground') {
+      // Heat-driven seamless ground surface:
+      //   +3..+5 Desert (warm slightly-reddish sand with fine grain + soft wind ripples)
+      //   +2     Mesa   (warm reddish-ochre terracotta)
+      //   -1..+1 Grass  (lush vibrant green grass — replaces dirt; dirt preset saved below!)
+      //   -2..-5 Dark Forest (deep rich forest-pine green, subtle cool alpine tint in -3..-5)
+      for (let py = 0; py < TEX_RES; py++) {
+        const wy = worldY + yOffset + (py + 0.5) * step;
+        const row = py * TEX_RES * 4;
+        for (let px = 0; px < TEX_RES; px++) {
+          const wx = worldX + (px + 0.5) * step;
+          const heat = sampleHeat(wx, wy);
+
+          const n1 = tn.sample(wx * 0.0095, wy * 0.0095);
+          const n2 = tn.sample(wx * 0.028 + 19.3, wy * 0.028 - 31.7) * 0.45;
+          const n3 = tn.sample(wx * 0.095 - 7.1, wy * 0.095 + 14.2);
+          // Soft wind-blown sand ripples for Desert
+          const ripple = Math.sin(wx * 0.045 + wy * 0.022 + n1 * 2.6) * 0.5;
+
+          const tGrass  = smoothstep(-1.75, -1.25, heat);
+          const tMesa   = smoothstep(1.25, 1.75, heat);
+          const tDesert = smoothstep(2.25, 2.75, heat);
+          const tCold   = smoothstep(-2.4, -3.6, heat);
+
+          // Dark Forest (-2) -> cool pine tint (-3..-5)
+          let r = 56 - tCold * 8;
+          let gv = 94 - tCold * 4;
+          let b = 50 + tCold * 12;
+
+          // -> Grass (-1..+1)
+          r  += (112 - r)  * tGrass;
+          gv += (164 - gv) * tGrass;
+          b  += (72  - b)  * tGrass;
+
+          // -> Mesa (+2): warm reddish terracotta
+          r  += (198 - r)  * tMesa;
+          gv += (120 - gv) * tMesa;
+          b  += (80  - b)  * tMesa;
+
+          // -> Desert (+3..+5): warm sand with a tiny bit more red + sandy brightness
+          r  += (226 - r)  * tDesert;
+          gv += (168 - gv) * tDesert;
+          b  += (118 - b)  * tDesert;
+
+          const shade = n1 * 0.72 + n2 + shadeBias;
+          const sandRipple = ripple * 9 * tDesert;
+          const grain = n3 * (8 + 5 * tDesert);
+
+          const o = row + px * 4;
+          data[o]     = Math.max(0, Math.min(255, (r  + shade * 20 + sandRipple + grain) | 0));
+          data[o + 1] = Math.max(0, Math.min(255, (gv + shade * 18 + sandRipple * 0.85 + grain * 0.9) | 0));
+          data[o + 2] = Math.max(0, Math.min(255, (b  + shade * 13 + sandRipple * 0.65 + grain * 0.75) | 0));
+          data[o + 3] = 255;
+        }
+      }
+      texCtxScratch.putImageData(texImgScratch, 0, 0);
+      g.imageSmoothingEnabled = true;
+      g.drawImage(texCanvasScratch, worldX, worldY + yOffset, TILE_WORLD, TILE_WORLD);
+    } else if (biome === 'dirt' || biome === 'snow') {
+      // 'dirt' is saved here for reuse; 'snow' is crisp powdery alpine snow
       let br, bg, bb, vr, vg, vb, grainAmt, freq1, freq2;
-      if (biome === 'mesa') {
-        // -2 Mesa: warm golden-ochre terracotta canyon floor
-        br = 212; bg = 166; bb = 114; vr = 22; vg = 17; vb = 12; grainAmt = 7; freq1 = 0.008; freq2 = 0.025;
-      } else if (biome === 'sandy') {
-        // -1 Sandy Dirt: lighter warm sandy soil
-        br = 178; bg = 142; bb = 98;  vr = 18; vg = 15; vb = 11; grainAmt = 8; freq1 = 0.009; freq2 = 0.028;
-      } else if (biome === 'dirt') {
-        // 0 Normal Dirt: classic warm earthy loam
+      if (biome === 'dirt') {
         br = 140; bg = 101; bb = 65;  vr = 18; vg = 14; vb = 10; grainAmt = 9; freq1 = 0.010; freq2 = 0.032;
-      } else if (biome === 'forest') {
-        // +1 Forest Dirt: darker rich forest-floor humus soil
-        br = 102; bg = 73;  bb = 46;  vr = 16; vg = 12; vb = 9;  grainAmt = 9; freq1 = 0.011; freq2 = 0.034;
       } else {
-        // +6 Snow: crisp powdery alpine snow with soft glacial-blue drift shading
         br = 244; bg = 249; bb = 254; vr = 12; vg = 8;  vb = 4;  grainAmt = 4; freq1 = 0.009; freq2 = 0.028;
       }
 
@@ -375,6 +489,7 @@
   }
 
   let scratchH = new Float32Array(128 * 128);
+  let scratchHeat = new Float32Array(128 * 128);
   let scratchStoneH = new Float32Array(128 * 128);
   let scratchBasaltH = new Float32Array(128 * 128);
   let scratchBasaltSpike = new Float32Array(128 * 128);
@@ -382,6 +497,30 @@
   let scratchPrevMargin = new Float32Array(128 * 128);
   let scratchMorphA = new Float32Array(128 * 128);
   let scratchMorphB = new Float32Array(128 * 128);
+
+  /** Separable 3x3 Gaussian blur ([1,2,1]/4) to restore silky curves after morphological opening */
+  function smoothField(field, W, H, passes) {
+    const lastX = W - 1;
+    const lastY = H - 1;
+    for (let p = 0; p < passes; p++) {
+      for (let gy = 0; gy < H; gy++) {
+        const row = gy * W;
+        for (let gx = 0; gx < W; gx++) {
+          const l = gx > 0 ? gx - 1 : 0;
+          const r = gx < lastX ? gx + 1 : lastX;
+          scratchMorphB[row + gx] = (field[row + l] + field[row + gx] * 2 + field[row + r]) * 0.25;
+        }
+      }
+      for (let gy = 0; gy < H; gy++) {
+        const row = gy * W;
+        const rowU = gy > 0 ? row - W : 0;
+        const rowD = gy < lastY ? row + W : lastY * W;
+        for (let gx = 0; gx < W; gx++) {
+          field[row + gx] = (scratchMorphB[rowU + gx] + scratchMorphB[row + gx] * 2 + scratchMorphB[rowD + gx]) * 0.25;
+        }
+      }
+    }
+  }
 
   /**
    * Seamless world-space octagonal morphological opening (erode then dilate) on a heightfield.
@@ -504,6 +643,7 @@
     const gridLen = gridW * gridH;
     if (scratchH.length < gridLen) {
       scratchH = new Float32Array(gridLen);
+      scratchHeat = new Float32Array(gridLen);
       scratchStoneH = new Float32Array(gridLen);
       scratchBasaltH = new Float32Array(gridLen);
       scratchBasaltSpike = new Float32Array(gridLen);
@@ -524,17 +664,23 @@
     };
     g.save();
     g.translate(-worldX, -worldY);
-    drawSeamlessNoiseSurface(g, 'mesa', worldX, worldY, 0);
+    // Base -4 floor (heat-driven Desert / Mesa / Grass / Dark Forest)
+    drawSeamlessNoiseSurface(g, 'ground', worldX, worldY, 0, -0.10);
 
-    // Sample smooth base heightfield ONCE on the compact asymmetric grid
+    // Sample smooth base heightfield + Heat map ONCE on the compact asymmetric grid
     let maxVal = -9;
+    let minHeat = 9;
     for (let gy = 0; gy < gridH; gy++) {
       const wy = baseY + gy * CELL;
       const row = gy * gridW;
       for (let gx = 0; gx < gridW; gx++) {
-        const v = sampleDirtHeight(baseX + gx * CELL, wy);
+        const wx = baseX + gx * CELL;
+        const v = sampleDirtHeight(wx, wy);
+        const hv = sampleHeat(wx, wy);
         scratchH[row + gx] = v;
+        scratchHeat[row + gx] = hv;
         if (v > maxVal) maxVal = v;
+        if (hv < minHeat) minHeat = hv;
       }
     }
 
@@ -586,10 +732,12 @@
     const centerY = baseY + midGy * CELL;
 
     let prevH = 0;
-    scratchPrevMargin.fill(99); // Base -2 Mesa covers the entire chunk
+    scratchPrevMargin.fill(99); // Base -4 floor covers the entire chunk
     for (let t = 0; t < TIERS.length; t++) {
       const tier = TIERS[t];
       if (maxVal + 0.12 < tier.thresh) break;
+      // +6 Snow ONLY spawns in cold heat (-5 to -3)!
+      if (tier.level === 6 && minHeat > -2.9) break;
 
       const stepH = tier.h * hMult;
       const topH = prevH + stepH;
@@ -601,6 +749,7 @@
       const cellSrc = tier.tex === 'basalt' ? scratchBasaltH : scratchStoneH;
       const thresh = tier.thresh;
       const isBiomeStart = (t === 0 || TIERS[t - 1].level !== tier.level);
+      const isSnow = tier.level === 6;
       let anyInside = false;
 
       for (let i = 0; i < gridLen; i++) {
@@ -609,7 +758,12 @@
           : scratchH[i];
         // Monotonic ±1 clamp: a higher tier can NEVER step outside the tier directly below it!
         const prevM = scratchPrevMargin[i] - 0.004;
-        const m = rawVal - thresh;
+        let m = rawVal - thresh;
+        if (isSnow) {
+          // Smooth heat gate: Snow only forms where heat <= -3 (-5 to -3)
+          const heatMargin = (-3.0 - scratchHeat[i]) * 0.35;
+          if (heatMargin < m) m = heatMargin;
+        }
         const clamped = m < prevM ? m : prevM;
         scratchTierH[i] = clamped;
         if (clamped > 0) anyInside = true;
@@ -627,9 +781,16 @@
       const openRadius = isBiomeStart ? (snap > 0 ? 3 : 4) : 2;
       morphOpen(scratchTierH, gridW, gridH, openRadius);
 
+      // Restore silky smooth curves on smooth biomes (especially Snow!) after discrete grid opening
+      if (snap === 0) {
+        smoothField(scratchTierH, gridW, gridH, isSnow ? 2 : 1);
+      }
+
       let anySurvive = false;
       for (let i = 0; i < gridLen; i++) {
-        const v = scratchTierH[i];
+        const prevM = scratchPrevMargin[i] - 0.004;
+        const v = scratchTierH[i] < prevM ? scratchTierH[i] : prevM;
+        scratchTierH[i] = v;
         scratchPrevMargin[i] = v;
         if (v > 0) anySurvive = true;
       }
@@ -664,6 +825,8 @@
       g.restore();
 
       // 3b. Extruded 3D cliff walls (south-facing edges where dx > 0)
+      const isGroundTier = tier.tex === 'ground';
+      const chunkWallColors = isGroundTier ? getHeatWallColors(scratchHeat[midIdx], tier.level) : null;
       if (stepH > 0.3 && loops.length > 0) {
         g.lineJoin = 'round';
         g.lineCap = 'round';
@@ -676,13 +839,23 @@
             const p1 = pts[(k + 1) % n];
             if (p1.x <= p0.x + 0.05) continue;
 
+            let wallCol = tier.wall;
+            let lipCol = tier.lip;
+            if (isGroundTier) {
+              const hgx = Math.max(0, Math.min(gridW - 1, Math.round((p0.x - baseX) / CELL)));
+              const hgy = Math.max(0, Math.min(gridH - 1, Math.round((p0.y - baseY) / CELL)));
+              const hc = getHeatWallColors(scratchHeat[hgy * gridW + hgx], tier.level);
+              wallCol = hc.wall;
+              lipCol = hc.lip;
+            }
+
             g.beginPath();
             g.moveTo(p0.x, p0.y - topH);
             g.lineTo(p1.x, p1.y - topH);
             g.lineTo(p1.x, p1.y - prevH + 0.6);
             g.lineTo(p0.x, p0.y - prevH + 0.6);
             g.closePath();
-            g.fillStyle = tier.wall;
+            g.fillStyle = wallCol;
             g.fill();
 
             const lipH = Math.min(3.4, stepH * 0.45);
@@ -692,12 +865,12 @@
             g.lineTo(p1.x, p1.y - topH + lipH);
             g.lineTo(p0.x, p0.y - topH + lipH);
             g.closePath();
-            g.fillStyle = tier.lip;
+            g.fillStyle = lipCol;
             g.fill();
           }
 
           if (outW > 0.05) {
-            g.strokeStyle = tier.out;
+            g.strokeStyle = chunkWallColors ? chunkWallColors.out : tier.out;
             g.lineWidth = outW * 0.9;
             g.beginPath();
             let inRun = false;
@@ -721,23 +894,23 @@
       g.translate(0, -topH);
       g.save();
       g.clip(topPath, 'evenodd');
-      if (tier.tex === 'sandy' || tier.tex === 'dirt' || tier.tex === 'forest' || tier.tex === 'snow') {
-        drawSeamlessNoiseSurface(g, tier.tex, worldX, worldY, topH);
+      if (tier.tex === 'ground' || tier.tex === 'dirt' || tier.tex === 'snow') {
+        drawSeamlessNoiseSurface(g, tier.tex, worldX, worldY, topH, tier.shade || 0);
       } else {
         g.fillStyle = pats[tier.tex] || '#7f7d7b';
         g.fillRect(worldX, worldY + topH, TILE_WORLD, TILE_WORLD);
-        drawSeamlessNoiseSurface(g, tier.tex, worldX, worldY, topH);
+        drawSeamlessNoiseSurface(g, tier.tex, worldX, worldY, topH, 0);
       }
       g.fillStyle = tier.topTint;
       g.fillRect(worldX, worldY + topH, TILE_WORLD, TILE_WORLD);
       g.translate(0, 1.4);
-      g.strokeStyle = tier.tex === 'snow' ? 'rgba(255, 255, 255, 0.72)' : tier.level >= 2 ? 'rgba(255, 255, 255, 0.14)' : 'rgba(248, 226, 196, 0.22)';
+      g.strokeStyle = tier.tex === 'snow' ? 'rgba(255, 255, 255, 0.72)' : tier.level >= 2 ? 'rgba(255, 255, 255, 0.14)' : 'rgba(248, 240, 214, 0.22)';
       g.lineWidth = tier.tex === 'snow' ? 2.6 : 2.1;
       g.stroke(topPath);
       g.restore();
 
       if (outW > 0.05 && loops.length > 0) {
-        g.strokeStyle = tier.out;
+        g.strokeStyle = chunkWallColors ? chunkWallColors.out : tier.out;
         g.lineWidth = tier.tex === 'snow' ? outW * 0.85 : outW;
         g.lineJoin = 'round';
         g.lineCap = 'round';
@@ -975,7 +1148,8 @@
       const wy = Math.round((state.viewH * 0.5 - state.cam.y) / zy);
       const info = getElevationInfo(wx, wy);
       const sign = info.level > 0 ? '+' : '';
-      elCoords.textContent = `X ${wx} · Y ${wy} · ${sign}${info.level} ${info.name}`;
+      const hSign = info.heat >= 0 ? '+' : '';
+      elCoords.textContent = `X ${wx} · Y ${wy} · ${sign}${info.level} ${info.name} · Heat ${hSign}${info.heat.toFixed(1)}`;
     }
 
     requestAnimationFrame(loop);
