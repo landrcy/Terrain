@@ -2678,24 +2678,25 @@
           ctx.restore();
         }
 
-        // Flying liquid paint/water droplets arcing out of RPG explosions!
+        // Flying 1-color teardrop paint droplets — pointed tail stretches longer the faster they move!
         for (let i = 0; i < paintDrops.length; i++) {
           const d = paintDrops[i];
           const visVy = d.vy - d.vz;
           const visSpd = Math.hypot(d.vx, visVy);
           const ang = Math.atan2(visVy, d.vx);
-          const stretch = 1 + Math.min(1.6, visSpd * 0.0032);
+          const r = d.r;
+          const tailLen = r * (1.3 + Math.min(5.2, visSpd * 0.012));
+
           ctx.save();
           ctx.translate(d.x, d.y - d.z);
           ctx.rotate(ang);
           ctx.fillStyle = d.col;
           ctx.beginPath();
-          ctx.ellipse(0, 0, d.r * stretch, d.r * 0.78, 0, 0, Math.PI * 2);
-          ctx.fill();
-          // Glossy wet liquid highlight dot
-          ctx.fillStyle = d.sheen;
-          ctx.beginPath();
-          ctx.ellipse(d.r * 0.25, -d.r * 0.22, d.r * 0.35, d.r * 0.2, 0, 0, Math.PI * 2);
+          // Smooth classic teardrop: round head at front (+x), tapered stretched tail behind (-x)
+          ctx.arc(0, 0, r, -Math.PI * 0.5, Math.PI * 0.5, false);
+          ctx.quadraticCurveTo(-tailLen * 0.35, r * 0.85, -tailLen, 0);
+          ctx.quadraticCurveTo(-tailLen * 0.35, -r * 0.85, 0, -r);
+          ctx.closePath();
           ctx.fill();
           ctx.restore();
         }
