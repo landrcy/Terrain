@@ -1398,21 +1398,18 @@
 
         ctx.restore();
 
-        // --- Knight Helmet + Heater Shield for Shield Tank unit! ---
+        // --- Knight Helmet + Heater Shield (clean 2-color team palette: team color + darker team color!) ---
         if (guy.unitType === 'shield') {
           const isFlash = guy.hitFlash > 0;
-          const metalMain = isFlash ? '#ffffff' : '#94a3b8';
-          const metalLight = isFlash ? '#ffffff' : '#cbd5e1';
-          const metalDark = isFlash ? '#ffffff' : '#475569';
-          const teamAccent = isFlash ? '#ffffff' : `rgb(${tc.hi[0]}, ${tc.hi[1]}, ${tc.hi[2]})`;
+          const teamMain = isFlash ? '#ffffff' : `rgb(${tc.hi[0]}, ${tc.hi[1]}, ${tc.hi[2]})`;
           const teamDark = isFlash ? '#ffffff' : `rgb(${tc.outHi[0]}, ${tc.outHi[1]}, ${tc.outHi[2]})`;
 
-          // 1. Sleek rounded Knight Helmet sitting snugly over the top of the head (eye stays clearly visible!)
+          // 1. Sleek rounded Knight Helmet sitting snugly over the top of the head
           ctx.save();
           ctx.translate(headX, headY);
 
-          // Cute team-colored plume/crest sweeping back on top of the helmet
-          ctx.fillStyle = teamAccent;
+          // Team-colored plume/crest sweeping back on top of the helmet
+          ctx.fillStyle = teamMain;
           ctx.beginPath();
           ctx.moveTo(-8, -26);
           ctx.quadraticCurveTo(-24, -46, -40, -34);
@@ -1420,8 +1417,8 @@
           ctx.closePath();
           ctx.fill();
 
-          // Helmet dome cap (covers upper half of head + back of neck)
-          ctx.fillStyle = metalMain;
+          // Darker team-colored helmet dome cap
+          ctx.fillStyle = teamDark;
           ctx.beginPath();
           ctx.arc(0, -3, 30, Math.PI * 0.96, Math.PI * 2.02);
           ctx.lineTo(28, -10);
@@ -1430,29 +1427,23 @@
           ctx.closePath();
           ctx.fill();
 
-          // Subtle top highlight sheen on helmet dome
-          ctx.fillStyle = metalLight;
-          ctx.beginPath();
-          ctx.ellipse(-5, -20, 14, 5.5, -0.22, 0, Math.PI * 2);
-          ctx.fill();
-
-          // Crisp visor brow rim band
-          ctx.strokeStyle = metalDark;
-          ctx.lineWidth = 4.6;
+          // Bright team-color brow band stripe for clean 2-color contrast
+          ctx.strokeStyle = teamMain;
+          ctx.lineWidth = 4.2;
           ctx.lineCap = 'round';
           ctx.beginPath();
-          ctx.moveTo(-29, 4);
-          ctx.quadraticCurveTo(-18, -12, 29, -10);
+          ctx.moveTo(-26, -1);
+          ctx.quadraticCurveTo(-14, -14, 26, -12);
           ctx.stroke();
 
           ctx.restore();
 
-          // 2. Chunky Heater/Kite Shield held proudly in front!
+          // 2. Chunky Heater Shield held proudly in front (pure 2-color team palette!)
           ctx.save();
           ctx.translate(40, -80);
           ctx.rotate(0.06);
 
-          // Shield outer body (classic heater silhouette)
+          // Outer shield body in darker team color
           ctx.beginPath();
           ctx.moveTo(-18, -36);
           ctx.quadraticCurveTo(2, -41, 20, -34);
@@ -1460,10 +1451,10 @@
           ctx.quadraticCurveTo(18, 28, 1, 42);
           ctx.quadraticCurveTo(-16, 28, -20, 4);
           ctx.closePath();
-          ctx.fillStyle = metalMain;
+          ctx.fillStyle = teamDark;
           ctx.fill();
 
-          // Inner team-colored heraldic panel
+          // Inner panel in bright team color
           ctx.beginPath();
           ctx.moveTo(-12, -28);
           ctx.quadraticCurveTo(2, -32, 14, -26);
@@ -1471,36 +1462,18 @@
           ctx.quadraticCurveTo(12, 20, 1, 31);
           ctx.quadraticCurveTo(-10, 20, -13, 2);
           ctx.closePath();
-          ctx.fillStyle = teamAccent;
+          ctx.fillStyle = teamMain;
           ctx.fill();
 
-          // Crisp metallic cross / center boss on shield
-          ctx.strokeStyle = metalLight;
-          ctx.lineWidth = 4.4;
+          // Crisp darker team-color cross emblem on shield
+          ctx.strokeStyle = teamDark;
+          ctx.lineWidth = 5.0;
           ctx.beginPath();
           ctx.moveTo(1, -27);
-          ctx.lineTo(1, 29);
+          ctx.lineTo(1, 30);
           ctx.moveTo(-12, -4);
           ctx.lineTo(14, -4);
           ctx.stroke();
-
-          // Shield outer steel rim
-          ctx.beginPath();
-          ctx.moveTo(-18, -36);
-          ctx.quadraticCurveTo(2, -41, 20, -34);
-          ctx.lineTo(22, 4);
-          ctx.quadraticCurveTo(18, 28, 1, 42);
-          ctx.quadraticCurveTo(-16, 28, -20, 4);
-          ctx.closePath();
-          ctx.strokeStyle = metalDark;
-          ctx.lineWidth = 4.8;
-          ctx.stroke();
-
-          // Tiny metallic center rivet
-          ctx.fillStyle = teamDark;
-          ctx.beginPath();
-          ctx.arc(1, -4, 3.6, 0, Math.PI * 2);
-          ctx.fill();
 
           ctx.restore();
         }
