@@ -28,8 +28,9 @@
   const canvas = document.getElementById('dirt-canvas');
   const ctx = canvas.getContext('2d');
 
-  // Strict ±1 elevation tiers:
-  //   -1 = Sandy Dirt   (lighter warm sandy soil, lowest valley floor + sandy terrace)
+  // Strict ±1 elevation tiers (-2 Mesa -> +6 Snow):
+  //   -2 = Mesa         (lowest sunken sandstone canyon floor)
+  //   -1 = Sandy Dirt   (lighter warm sandy soil)
   //    0 = Dirt         (normal earthy dirt)
   //   +1 = Forest Dirt  (darker rich forest-floor loam dirt)
   //   +2 = Low Mountain (normal rock, slightly faceted)
@@ -38,7 +39,7 @@
   //   +5 = Spiky Basalt (higher, bold spiky volcanic spires)
   //   +6 = Snow         (soft, smooth alpine snow caps)
   const TIERS = [
-    { level: -1, name: 'Sandy Dirt',   tex: 'sandy',  thresh: -0.44, h: 7,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 246, 228, 0.04)', wall: '#9c784f', lip: '#bd976a', out: '#4f3a23' },
+    { level: -1, name: 'Sandy Dirt',   tex: 'sandy',  thresh: -0.44, h: 8,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 246, 228, 0.03)', wall: '#9c784f', lip: '#bd976a', out: '#4f3a23' },
     { level:  0, name: 'Dirt',         tex: 'dirt',   thresh: -0.26, h: 10, rock: 0.000, smooth: 2, topTint: 'rgba(255, 240, 218, 0.00)', wall: '#6e4d30', lip: '#85603e', out: '#3b2514' },
     { level:  0, name: 'Dirt',         tex: 'dirt',   thresh: -0.10, h: 9,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 244, 224, 0.05)', wall: '#66462b', lip: '#8a6544', out: '#382213' },
     { level:  1, name: 'Forest Dirt',  tex: 'forest', thresh:  0.06, h: 10, rock: 0.000, smooth: 2, topTint: 'rgba(20, 14, 8, 0.02)',     wall: '#4d3521', lip: '#63462d', out: '#291a0e' },
@@ -120,7 +121,7 @@
 
   function getElevationInfo(wx, wy) {
     const v = sampleDirtHeight(wx, wy);
-    let level = -1, name = 'Sandy Dirt';
+    let level = -2, name = 'Mesa';
     for (let t = 0; t < TIERS.length; t++) {
       if (v >= TIERS[t].thresh) {
         level = TIERS[t].level;
@@ -283,17 +284,20 @@
     const tn = state.texNoise;
     const step = TILE_WORLD / TEX_RES;
 
-    if (biome === 'sandy' || biome === 'dirt' || biome === 'forest' || biome === 'snow') {
+    if (biome === 'mesa' || biome === 'sandy' || biome === 'dirt' || biome === 'forest' || biome === 'snow') {
       let br, bg, bb, vr, vg, vb, grainAmt, freq1, freq2;
-      if (biome === 'sandy') {
-        // -1 Sandy Dirt: lighter warm golden-tan sandy soil
-        br = 186; bg = 151; bb = 107; vr = 18; vg = 15; vb = 11; grainAmt = 8; freq1 = 0.009; freq2 = 0.028;
+      if (biome === 'mesa') {
+        // -2 Mesa: warm golden-ochre terracotta canyon floor
+        br = 212; bg = 166; bb = 114; vr = 22; vg = 17; vb = 12; grainAmt = 7; freq1 = 0.008; freq2 = 0.025;
+      } else if (biome === 'sandy') {
+        // -1 Sandy Dirt: lighter warm sandy soil
+        br = 178; bg = 142; bb = 98;  vr = 18; vg = 15; vb = 11; grainAmt = 8; freq1 = 0.009; freq2 = 0.028;
       } else if (biome === 'dirt') {
         // 0 Normal Dirt: classic warm earthy loam
-        br = 142; bg = 103; bb = 67;  vr = 18; vg = 14; vb = 10; grainAmt = 9; freq1 = 0.010; freq2 = 0.032;
+        br = 140; bg = 101; bb = 65;  vr = 18; vg = 14; vb = 10; grainAmt = 9; freq1 = 0.010; freq2 = 0.032;
       } else if (biome === 'forest') {
         // +1 Forest Dirt: darker rich forest-floor humus soil
-        br = 104; bg = 75;  bb = 48;  vr = 16; vg = 12; vb = 9;  grainAmt = 9; freq1 = 0.011; freq2 = 0.034;
+        br = 102; bg = 73;  bb = 46;  vr = 16; vg = 12; vb = 9;  grainAmt = 9; freq1 = 0.011; freq2 = 0.034;
       } else {
         // +6 Snow: crisp powdery alpine snow with soft glacial-blue drift shading
         br = 244; bg = 249; bb = 254; vr = 12; vg = 8;  vb = 4;  grainAmt = 4; freq1 = 0.009; freq2 = 0.028;
@@ -377,7 +381,7 @@
     };
     g.save();
     g.translate(-worldX, -worldY);
-    drawSeamlessNoiseSurface(g, 'sandy', worldX, worldY, 0);
+    drawSeamlessNoiseSurface(g, 'mesa', worldX, worldY, 0);
 
     // Sample heightfield + rock jitter ONCE on the compact asymmetric grid
     let maxVal = -9;
