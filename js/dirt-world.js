@@ -38,18 +38,24 @@
   //   +4 = Basalt       (jagged volcanic basalt)
   //   +5 = Spiky Basalt (higher, bold spiky volcanic spires)
   //   +6 = Snow         (soft, smooth alpine snow caps)
+  // Every biome has 2 stepped sub-layers so any big/wide patch automatically gets a 2nd layer!
   const TIERS = [
-    { level: -1, name: 'Sandy Dirt',   tex: 'sandy',  thresh: -0.44, h: 8,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 246, 228, 0.03)', wall: '#9c784f', lip: '#bd976a', out: '#4f3a23' },
+    { level: -1, name: 'Sandy Dirt',   tex: 'sandy',  thresh: -0.46, h: 7,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 246, 228, 0.02)', wall: '#9c784f', lip: '#bd976a', out: '#4f3a23' },
+    { level: -1, name: 'Sandy Dirt',   tex: 'sandy',  thresh: -0.35, h: 6,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 248, 232, 0.06)', wall: '#916e46', lip: '#c49f72', out: '#4a351f' },
     { level:  0, name: 'Dirt',         tex: 'dirt',   thresh: -0.26, h: 9,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 240, 218, 0.00)', wall: '#6e4d30', lip: '#85603e', out: '#3b2514' },
-    { level:  0, name: 'Dirt',         tex: 'dirt',   thresh: -0.10, h: 8,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 244, 224, 0.05)', wall: '#66462b', lip: '#8a6544', out: '#382213' },
-    { level:  1, name: 'Forest Dirt',  tex: 'forest', thresh:  0.04, h: 10, rock: 0.000, smooth: 2, topTint: 'rgba(20, 14, 8, 0.02)',     wall: '#4d3521', lip: '#63462d', out: '#291a0e' },
-    { level:  1, name: 'Forest Dirt',  tex: 'forest', thresh:  0.15, h: 9,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 246, 232, 0.05)', wall: '#46301d', lip: '#6a4c32', out: '#26170c' },
-    { level:  2, name: 'Low Mountain', tex: 'stone',  thresh:  0.26, h: 20, rock: 0.018, smooth: 1, topTint: 'rgba(255, 255, 255, 0.02)', wall: '#565553', lip: '#6e6d6b', out: '#2c2b2a' },
-    { level:  3, name: 'Mountain',     tex: 'stone',  thresh:  0.40, h: 26, rock: 0.034, smooth: 1, topTint: 'rgba(16, 18, 24, 0.28)',    wall: '#3a3b40', lip: '#4e5057', out: '#1a1b20' },
-    { level:  4, name: 'Basalt',       tex: 'basalt', thresh:  0.54, h: 32, rock: 0.058, smooth: 0, topTint: 'rgba(10, 12, 18, 0.06)',    wall: '#22242c', lip: '#343743', out: '#0d0e12' },
-    { level:  5, name: 'Spiky Basalt', tex: 'basalt', thresh:  0.67, h: 38, rock: 0.092, smooth: 0, topTint: 'rgba(6, 8, 14, 0.14)',      wall: '#191b22', lip: '#2b2e3a', out: '#08090c' },
-    { level:  6, name: 'Snow',         tex: 'snow',   thresh:  0.76, h: 12, rock: 0.000, smooth: 2, topTint: 'rgba(218, 236, 248, 0.14)', wall: '#a8c4da', lip: '#d8ebf8', out: '#567892' },
-    { level:  6, name: 'Snow',         tex: 'snow',   thresh:  0.84, h: 11, rock: 0.000, smooth: 2, topTint: 'rgba(255, 255, 255, 0.20)', wall: '#bfd6e8', lip: '#edf6fc', out: '#6488a3' },
+    { level:  0, name: 'Dirt',         tex: 'dirt',   thresh: -0.11, h: 8,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 244, 224, 0.05)', wall: '#66462b', lip: '#8a6544', out: '#382213' },
+    { level:  1, name: 'Forest Dirt',  tex: 'forest', thresh:  0.04, h: 9,  rock: 0.000, smooth: 2, topTint: 'rgba(20, 14, 8, 0.02)',     wall: '#4d3521', lip: '#63462d', out: '#291a0e' },
+    { level:  1, name: 'Forest Dirt',  tex: 'forest', thresh:  0.15, h: 8,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 246, 232, 0.05)', wall: '#46301d', lip: '#6a4c32', out: '#26170c' },
+    { level:  2, name: 'Low Mountain', tex: 'stone',  thresh:  0.25, h: 14, rock: 0.016, smooth: 1, topTint: 'rgba(255, 255, 255, 0.01)', wall: '#565553', lip: '#6e6d6b', out: '#2c2b2a' },
+    { level:  2, name: 'Low Mountain', tex: 'stone',  thresh:  0.32, h: 11, rock: 0.020, smooth: 1, topTint: 'rgba(255, 255, 255, 0.07)', wall: '#4d4c4a', lip: '#757472', out: '#272625' },
+    { level:  3, name: 'Mountain',     tex: 'stone',  thresh:  0.40, h: 16, rock: 0.032, smooth: 1, topTint: 'rgba(16, 18, 24, 0.26)',    wall: '#3a3b40', lip: '#4e5057', out: '#1a1b20' },
+    { level:  3, name: 'Mountain',     tex: 'stone',  thresh:  0.47, h: 13, rock: 0.038, smooth: 1, topTint: 'rgba(14, 16, 22, 0.33)',    wall: '#323338', lip: '#484a52', out: '#16171c' },
+    { level:  4, name: 'Basalt',       tex: 'basalt', thresh:  0.54, h: 18, rock: 0.054, smooth: 0, topTint: 'rgba(10, 12, 18, 0.06)',    wall: '#22242c', lip: '#343743', out: '#0d0e12' },
+    { level:  4, name: 'Basalt',       tex: 'basalt', thresh:  0.60, h: 15, rock: 0.064, smooth: 0, topTint: 'rgba(255, 255, 255, 0.04)', wall: '#1c1e26', lip: '#303340', out: '#0b0c10' },
+    { level:  5, name: 'Spiky Basalt', tex: 'basalt', thresh:  0.67, h: 21, rock: 0.088, smooth: 0, topTint: 'rgba(6, 8, 14, 0.14)',      wall: '#191b22', lip: '#2b2e3a', out: '#08090c' },
+    { level:  5, name: 'Spiky Basalt', tex: 'basalt', thresh:  0.72, h: 18, rock: 0.098, smooth: 0, topTint: 'rgba(255, 255, 255, 0.05)', wall: '#14161c', lip: '#262934', out: '#06070a' },
+    { level:  6, name: 'Snow',         tex: 'snow',   thresh:  0.77, h: 12, rock: 0.000, smooth: 2, topTint: 'rgba(218, 236, 248, 0.14)', wall: '#a8c4da', lip: '#d8ebf8', out: '#567892' },
+    { level:  6, name: 'Snow',         tex: 'snow',   thresh:  0.83, h: 11, rock: 0.000, smooth: 2, topTint: 'rgba(255, 255, 255, 0.20)', wall: '#bfd6e8', lip: '#edf6fc', out: '#6488a3' },
   ];
 
   const state = {
