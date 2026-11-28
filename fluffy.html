@@ -167,13 +167,19 @@
 </head>
 <body>
   <div class="toolbar" id="toolbar">
-    <button class="tool-btn active" data-tool="spawn" title="Left-click/drag: Spawn Blue (left) or Red (right) • Right-click: Delete (1)">
+    <button class="tool-btn active" data-tool="spawn" title="Left-click/drag: Spawn Fighter • Right-click: Delete (1)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/><path d="M19 6v6M16 9h6"/>
+        <circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/>
       </svg>
-      <span>Spawn</span>
+      <span>Fighter</span>
     </button>
-    <button class="tool-btn" data-tool="basalt" title="Left-drag: Paint Basalt • Right-drag: Erase Basalt • [ / ] Size (2)">
+    <button class="tool-btn" data-tool="archer" title="Left-click/drag: Spawn Bow Guy • Right-click: Delete (2)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M13 4c5 3 5 13 0 16"/><line x1="13" y1="4" x2="13" y2="20"/><line x1="6" y1="12" x2="21" y2="12"/><polyline points="18 9 21 12 18 15"/>
+      </svg>
+      <span>Bow</span>
+    </button>
+    <button class="tool-btn" data-tool="basalt" title="Left-drag: Paint Basalt • Right-drag: Erase Basalt • [ / ] Size (3)">
       <span class="basalt-chip"></span>
       <span>Basalt</span>
     </button>
@@ -253,7 +259,7 @@
         };
       }
 
-      let activeTool = 'spawn'; // 'spawn' | 'basalt'
+      let activeTool = 'spawn'; // 'spawn' | 'archer' | 'basalt'
       let basaltBrushSize = 46;
       let spaceHeld = false;
       let battleActive = false;
@@ -262,7 +268,7 @@
       function setTool(tool) {
         activeTool = tool;
         toolBtns.forEach((b) => b.classList.toggle('active', b.dataset.tool === tool));
-        if (tool === 'spawn') {
+        if (tool === 'spawn' || tool === 'archer') {
           hint.textContent = 'Left side = Blue • Right side = Red • Right-click: Delete • Space: Fight / Reset • Middle-drag: Pan';
           canvas.style.cursor = 'crosshair';
         } else {
@@ -300,7 +306,7 @@
       const guys = [];
       let nextId = 1;
       const puffs = [];
-      const sparks = [];
+      const arrows = [];
       const debris = []; // Shattered pieces & eye bits that settle into a puddle on the floor!
 
       // -----------------------------------------------------------------------
@@ -628,7 +634,7 @@
         if (active) {
           bannerEl.classList.remove('show');
           if (!savedFormation) {
-            savedFormation = guys.map((g) => ({ x: g.x, y: g.y, team: g.team }));
+            savedFormation = guys.map((g) => ({ x: g.x, y: g.y, team: g.team, unitType: g.unitType }));
           }
           rebuildFlowFields();
           flowTimer = 0;
@@ -653,11 +659,12 @@
         setBattleActive(false);
         bannerEl.classList.remove('show');
         debris.length = 0;
+        arrows.length = 0;
         if (savedFormation && savedFormation.length > 0) {
           guys.length = 0;
           for (let i = 0; i < savedFormation.length; i++) {
             const s = savedFormation[i];
-            createGuy(s.x, s.y, s.team);
+            createGuy(s.x, s.y, s.team, s.unitType || 'melee');
           }
           savedFormation = null;
           updateScores();
@@ -672,6 +679,7 @@
         }
         guys.length = 0;
         debris.length = 0;
+        arrows.length = 0;
         savedFormation = null;
         engine.clearAll(false);
         updateScores();
@@ -684,28 +692,31 @@
         return false;
       }
 
-      function createGuy(wx, wy, forceTeam = null) {
+      function createGuy(wx, wy, forceTeam = null, unitType = 'melee') {
         const team = forceTeam || (wx < 0 ? 'blue' : 'red');
+        const isArcher = unitType === 'archer';
         const g = {
           id: nextId++,
           team,
+          unitType,
           x: wx,
           y: wy,
           vx: 0,
           vy: 0,
           scale: 0.308,
-          speed: 195 + Math.random() * 22,
+          speed: isArcher ? (168 + Math.random() * 18) : (195 + Math.random() * 22),
           facing: team === 'blue' ? 1 : -1,
           facingBlend: team === 'blue' ? 1 : -1,
 
           // Combat stats
-          hp: 100,
-          maxHp: 100,
+          hp: isArcher ? 75 : 100,
+          maxHp: isArcher ? 75 : 100,
           crackVariant: Math.floor(Math.random() * 4),
-          attackCooldown: Math.random() * 0.2,
-          lungeT: 0,       // 0..1 forward melee bump animation
+          attackCooldown: Math.random() * 0.25,
+          lungeT: 0,
           lungeDx: 0,
           lungeDy: 0,
+          aimAngle: 0,
           hitFlash: 0,
           targetEnemy: null,
 
@@ -731,7 +742,7 @@
         if (isBlocked(wx, wy, GUY_WALL_RADIUS)) return false;
         if (hasGuyNear(wx, wy, 24)) return false;
         if (!battleActive) savedFormation = null;
-        createGuy(wx, wy);
+        createGuy(wx, wy, null, activeTool === 'archer' ? 'archer' : 'melee');
         return true;
       }
 
@@ -772,19 +783,21 @@
         }
       }
 
-      function spawnHitSparks(wx, wy) {
-        for (let i = 0; i < 5; i++) {
-          const ang = Math.random() * Math.PI * 2;
-          const spd = 55 + Math.random() * 75;
-          sparks.push({
-            x: wx,
-            y: wy,
-            vx: Math.cos(ang) * spd,
-            vy: Math.sin(ang) * spd,
-            t: 0,
-            dur: 0.18 + Math.random() * 0.08,
-          });
-        }
+      function fireArrow(shooter, tx, ty) {
+        const sx = shooter.x + shooter.facing * 12;
+        const sy = shooter.y - 26;
+        const dx = tx - sx;
+        const dy = (ty - 22) - sy;
+        const dist = Math.hypot(dx, dy) || 1;
+        const spd = 440;
+        arrows.push({
+          team: shooter.team,
+          x: sx,
+          y: sy,
+          vx: (dx / dist) * spd,
+          vy: (dy / dist) * spd,
+          life: 1.4,
+        });
       }
 
       // Shatter a defeated guy into a puddle of broken pieces + their little eyeball on the floor!
@@ -883,6 +896,8 @@
         } else if (e.key === '1') {
           setTool('spawn');
         } else if (e.key === '2') {
+          setTool('archer');
+        } else if (e.key === '3') {
           setTool('basalt');
         } else if (e.key === 'Enter') {
           setBattleActive(!battleActive);
@@ -926,7 +941,7 @@
 
         if (pointer.rightDown) {
           deleteGuyAt(w.x, w.y);
-        } else if (pointer.leftDown && activeTool === 'spawn') {
+        } else if (pointer.leftDown && (activeTool === 'spawn' || activeTool === 'archer')) {
           trySpawnAt(w.x, w.y);
         }
       });
@@ -1148,8 +1163,9 @@
         ctx.lineTo(20, -2);
         ctx.stroke();
 
-        // Static noodle arms + round hands
+        // Static noodle arms + round hands (Bow guy holds a super simple bow out in front!)
         ctx.lineWidth = 7.6;
+        // Back/left arm
         ctx.beginPath();
         ctx.moveTo(-13, -100);
         ctx.bezierCurveTo(-36, -94, -46, -80, -45, -62);
@@ -1158,13 +1174,59 @@
         ctx.arc(-45, -60, 7.2, 0, Math.PI * 2);
         ctx.fill();
 
-        ctx.beginPath();
-        ctx.moveTo(13, -100);
-        ctx.bezierCurveTo(36, -94, 46, -80, 45, -62);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(45, -60, 7.2, 0, Math.PI * 2);
-        ctx.fill();
+        if (guy.unitType === 'archer') {
+          // Front arm reaches straight forward holding the super simple wooden bow!
+          ctx.beginPath();
+          ctx.moveTo(13, -100);
+          ctx.quadraticCurveTo(32, -98, 46, -92);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(48, -92, 7.2, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Super simple D-curve bow (wood arc + taut string; flashes pure white when hit!)
+          ctx.save();
+          ctx.translate(48, -92);
+          // Simple curved wooden bow limb
+          ctx.strokeStyle = guy.hitFlash > 0 ? '#ffffff' : '#784421';
+          ctx.lineWidth = 6.2;
+          ctx.beginPath();
+          ctx.moveTo(-4, -34);
+          ctx.quadraticCurveTo(22, 0, -4, 34);
+          ctx.stroke();
+
+          // Simple straight bowstring
+          ctx.strokeStyle = guy.hitFlash > 0 ? '#ffffff' : '#334155';
+          ctx.lineWidth = 2.6;
+          ctx.beginPath();
+          ctx.moveTo(-4, -34);
+          ctx.lineTo(-4, 34);
+          ctx.stroke();
+
+          // Simple little nocked arrow when ready to fire
+          if (guy.attackCooldown < 0.35) {
+            ctx.strokeStyle = guy.hitFlash > 0 ? '#ffffff' : '#1e293b';
+            ctx.lineWidth = 3.2;
+            ctx.beginPath();
+            ctx.moveTo(-4, 0);
+            ctx.lineTo(24, 0);
+            ctx.stroke();
+          }
+          ctx.restore();
+
+          // Restore body color for stacked balls
+          ctx.strokeStyle = bodyColor;
+          ctx.fillStyle = bodyColor;
+        } else {
+          // Standard front/right arm
+          ctx.beginPath();
+          ctx.moveTo(13, -100);
+          ctx.bezierCurveTo(36, -94, 46, -80, 45, -62);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(45, -60, 7.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
 
         // 3 smooth stacked balls
         ctx.beginPath();
@@ -1273,7 +1335,8 @@
         ctx.ellipse(0, 0, eyeRx, eyeRy, 0, 0, Math.PI * 2);
         ctx.fill();
 
-        ctx.fillStyle = '#111114';
+        // Full white hit-flash turns even the eye pupil pure white!
+        ctx.fillStyle = guy.hitFlash > 0 ? '#ffffff' : '#111114';
         ctx.beginPath();
         ctx.ellipse(px, py, 7.2, 7.6, 0, 0, Math.PI * 2);
         ctx.fill();
@@ -1291,7 +1354,7 @@
         lastTime = now;
 
         // Zero-cooldown non-overlapping hold-spawn!
-        if (pointer.leftDown && activeTool === 'spawn' && !pointer.panning) {
+        if (pointer.leftDown && (activeTool === 'spawn' || activeTool === 'archer') && !pointer.panning) {
           trySpawnAt(pointer.wx, pointer.wy);
         }
 
@@ -1337,30 +1400,39 @@
               const dy = nearest.y - g.y;
               if (Math.abs(dx) > 2) g.facing = dx >= 0 ? 1 : -1;
 
-              const ATTACK_RANGE = 27;
-              if (bestDist <= ATTACK_RANGE) {
+              const isArcher = g.unitType === 'archer';
+              const ATTACK_RANGE = isArcher ? 255 : 27;
+              const canShoot = isArcher && bestDist <= ATTACK_RANGE && hasLineOfSight(g.x, g.y, nearest.x, nearest.y, GUY_WALL_RADIUS);
+              if ((!isArcher && bestDist <= ATTACK_RANGE) || canShoot) {
                 // Close enough -> ATTACK!
                 g.moving = false;
                 g.hopPhase = 0;
                 if (g.attackCooldown <= 0) {
                   const inv = bestDist > 0.001 ? 1 / bestDist : 1;
                   const ux = dx * inv, uy = dy * inv;
-                  g.lungeT = 1.0;
-                  g.lungeDx = ux;
-                  g.lungeDy = uy;
-                  g.attackCooldown = 0.36 + Math.random() * 0.14;
+                  if (isArcher) {
+                    g.attackCooldown = 0.85 + Math.random() * 0.25;
+                    g.lungeT = 0.65;
+                    g.lungeDx = -ux * 0.35; // tiny bow recoil!
+                    g.lungeDy = -uy * 0.35;
+                    fireArrow(g, nearest.x, nearest.y);
+                  } else {
+                    g.lungeT = 1.0;
+                    g.lungeDx = ux;
+                    g.lungeDy = uy;
+                    g.attackCooldown = 0.36 + Math.random() * 0.14;
 
-                  const dmg = 20 + Math.random() * 10;
-                  nearest.hp -= dmg;
-                  nearest.hitFlash = 1.0;
-                  nearest.vx += ux * 155;
-                  nearest.vy += uy * 120;
-                  spawnHitSparks((g.x + nearest.x) * 0.5, (g.y + nearest.y) * 0.5 - 18);
+                    const dmg = 20 + Math.random() * 10;
+                    nearest.hp -= dmg;
+                    nearest.hitFlash = 1.0;
+                    nearest.vx += ux * 155;
+                    nearest.vy += uy * 120;
 
-                  if (nearest.hp <= 0) {
-                    deadSet.add(nearest);
-                    spawnPuffs(nearest.x, nearest.y - 14, 7, nearest.team);
-                    spawnShatterPuddle(nearest.x, nearest.y, nearest.team, ux * 150, uy * 110);
+                    if (nearest.hp <= 0) {
+                      deadSet.add(nearest);
+                      spawnPuffs(nearest.x, nearest.y - 14, 7, nearest.team);
+                      spawnShatterPuddle(nearest.x, nearest.y, nearest.team, ux * 150, uy * 110);
+                    }
                   }
                 }
               } else {
@@ -1412,6 +1484,39 @@
               g.blinkTimer = 2.2 + Math.random() * 3.4;
             }
           }
+        }
+
+        // Update flying arrows (hit enemies or Basalt walls)
+        for (let i = arrows.length - 1; i >= 0; i--) {
+          const a = arrows[i];
+          a.x += a.vx * dt;
+          a.y += a.vy * dt;
+          a.life -= dt;
+          if (a.life <= 0 || isBlocked(a.x, a.y + 18, 4)) {
+            arrows.splice(i, 1);
+            continue;
+          }
+          let hit = false;
+          for (let j = 0; j < guys.length; j++) {
+            const target = guys[j];
+            if (target.team === a.team || deadSet.has(target)) continue;
+            if (Math.hypot(target.x - a.x, (target.y - 22) - a.y) < 16) {
+              const spd = Math.hypot(a.vx, a.vy) || 1;
+              const ux = a.vx / spd, uy = a.vy / spd;
+              target.hp -= 24 + Math.random() * 8;
+              target.hitFlash = 1.0;
+              target.vx += ux * 115;
+              target.vy += uy * 85;
+              if (target.hp <= 0) {
+                deadSet.add(target);
+                spawnPuffs(target.x, target.y - 14, 7, target.team);
+                spawnShatterPuddle(target.x, target.y, target.team, ux * 150, uy * 110);
+              }
+              hit = true;
+              break;
+            }
+          }
+          if (hit) arrows.splice(i, 1);
         }
 
         // Remove defeated guys
@@ -1527,17 +1632,29 @@
           drawGuy(sorted[i]);
         }
 
-        // Comic melee hit sparks
-        for (let i = sparks.length - 1; i >= 0; i--) {
-          const s = sparks[i];
-          s.t += dt / s.dur;
-          if (s.t >= 1) { sparks.splice(i, 1); continue; }
-          s.x += s.vx * dt;
-          s.y += s.vy * dt;
-          ctx.fillStyle = `rgba(250, 204, 21, ${(1 - s.t).toFixed(3)})`;
+        // Simple crisp flying arrows
+        for (let i = 0; i < arrows.length; i++) {
+          const a = arrows[i];
+          const ang = Math.atan2(a.vy, a.vx);
+          ctx.save();
+          ctx.translate(a.x, a.y);
+          ctx.rotate(ang);
+          ctx.strokeStyle = '#1e293b';
+          ctx.lineWidth = 2.0;
+          ctx.lineCap = 'round';
           ctx.beginPath();
-          ctx.arc(s.x, s.y, 2.8 * (1 - s.t * 0.5), 0, Math.PI * 2);
+          ctx.moveTo(-7, 0);
+          ctx.lineTo(6, 0);
+          ctx.stroke();
+          // Tiny arrowhead
+          ctx.fillStyle = '#1e293b';
+          ctx.beginPath();
+          ctx.moveTo(8, 0);
+          ctx.lineTo(3.5, -2.6);
+          ctx.lineTo(3.5, 2.6);
+          ctx.closePath();
           ctx.fill();
+          ctx.restore();
         }
 
         // Basalt brush cursor circle
