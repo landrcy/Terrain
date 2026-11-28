@@ -679,23 +679,6 @@
   document.getElementById('btn-exit-freecam').addEventListener('click', () => {
     if (freecam.active) toggleFreecam();
   });
-  document.getElementById('btn-infinite-dirt').addEventListener('click', () => {
-    sfx.unlock();
-    const next = !engine.isInfiniteDirtMode();
-    state.selectedObjId = null;
-    state.hoveredObjId = null;
-    engine.setInfiniteDirtMode(next, true);
-    if (next) {
-      syncElementUI('dirt');
-      sfx.place('dirt', 0.9);
-      resetCamera();
-    } else {
-      syncElementUI('stone');
-      engine.setActiveStyle('stone');
-      sfx.whoosh();
-    }
-    requestRender();
-  });
   document.getElementById('btn-ground-mesa').addEventListener('click', () => {
     engine.toggleGroundMesa(true);
     requestRender();

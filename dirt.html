@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Infinite Dirt World</title>
+  <link rel="stylesheet" href="styles.css" />
+  <style>
+    body { background: #7a5738; }
+    #dirt-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+      cursor: grab;
+    }
+    #dirt-canvas.dragging { cursor: grabbing; }
+    .dirt-top-bar {
+      position: fixed;
+      top: 14px;
+      left: 16px;
+      right: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      z-index: 20;
+      pointer-events: none;
+      flex-wrap: wrap;
+    }
+    .dirt-top-bar > * { pointer-events: auto; }
+    .dirt-stats {
+      padding: 6px 14px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+      gap: 12px;
+    }
+    .dirt-bottom-bar {
+      position: fixed;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 20;
+    }
+    .dirt-controls-pill {
+      padding: 8px 16px;
+      gap: 18px;
+    }
+    .mini-slider {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .mini-slider input[type="range"] {
+      width: 82px;
+      accent-color: #8d6642;
+    }
+    .mini-slider .val {
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+      min-width: 34px;
+    }
+    .link-pill-btn {
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+    }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <canvas id="dirt-canvas"></canvas>
+
+    <div class="dirt-top-bar">
+      <div class="pill brand-pill">
+        <span class="brand-dot" style="background:#8d6642;box-shadow:0 0 0 3px rgba(141,102,66,0.28);"></span>
+        <span class="brand-title">Infinite Dirt World</span>
+      </div>
+
+      <div class="pill dirt-stats">
+        <span id="hud-coords">X 0 · Y 0</span>
+        <span id="hud-perf">60 FPS</span>
+      </div>
+
+      <div class="pill action-pill">
+        <button class="pill-action-btn" id="btn-new-seed" title="Generate new infinite dirt seed (R)">
+          <span>New Seed (R)</span>
+        </button>
+        <a class="pill-action-btn link-pill-btn" href="index.html" title="Back to Smooth Terrain Studio">
+          <span>← Terrain Studio</span>
+        </a>
+      </div>
+    </div>
+
+    <div class="dirt-bottom-bar">
+      <div class="pill dirt-controls-pill">
+        <label class="mini-slider">
+          <span>Height</span>
+          <input type="range" id="slider-height" min="0" max="220" value="100" />
+          <span class="val" id="val-height">100%</span>
+        </label>
+        <label class="mini-slider">
+          <span>Angle</span>
+          <input type="range" id="slider-angle" min="25" max="90" value="60" />
+          <span class="val" id="val-angle">60°</span>
+        </label>
+        <label class="mini-slider">
+          <span>Outline</span>
+          <input type="range" id="slider-outline" min="0" max="4" step="0.2" value="1.7" />
+          <span class="val" id="val-outline">1.7px</span>
+        </label>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/noise.js"></script>
+  <script src="js/voronoi.js"></script>
+  <script src="js/dirt-world.js"></script>
+</body>
+</html>
