@@ -48,7 +48,8 @@
     { level:  3, name: 'Mountain',     tex: 'stone',  thresh:  0.40, h: 26, rock: 0.034, smooth: 1, topTint: 'rgba(16, 18, 24, 0.28)',    wall: '#3a3b40', lip: '#4e5057', out: '#1a1b20' },
     { level:  4, name: 'Basalt',       tex: 'basalt', thresh:  0.54, h: 32, rock: 0.058, smooth: 0, topTint: 'rgba(10, 12, 18, 0.06)',    wall: '#22242c', lip: '#343743', out: '#0d0e12' },
     { level:  5, name: 'Spiky Basalt', tex: 'basalt', thresh:  0.67, h: 38, rock: 0.092, smooth: 0, topTint: 'rgba(6, 8, 14, 0.14)',      wall: '#191b22', lip: '#2b2e3a', out: '#08090c' },
-    { level:  6, name: 'Snow',         tex: 'snow',   thresh:  0.78, h: 22, rock: 0.000, smooth: 2, topTint: 'rgba(255, 255, 255, 0.12)', wall: '#b8d0e2', lip: '#e4f2fb', out: '#5a7c96' },
+    { level:  6, name: 'Snow',         tex: 'snow',   thresh:  0.76, h: 12, rock: 0.000, smooth: 2, topTint: 'rgba(218, 236, 248, 0.14)', wall: '#a8c4da', lip: '#d8ebf8', out: '#567892' },
+    { level:  6, name: 'Snow',         tex: 'snow',   thresh:  0.84, h: 11, rock: 0.000, smooth: 2, topTint: 'rgba(255, 255, 255, 0.20)', wall: '#bfd6e8', lip: '#edf6fc', out: '#6488a3' },
   ];
 
   const state = {
@@ -226,9 +227,9 @@
           tail = s.to;
         }
       }
-      // Filter out tiny stray 1-cell confetti specks/pinholes on rocky slopes
+      // Filter out tiny stray closed specks, but NEVER drop 2-point open border contours (prevents chunk inversion!)
       if (closed && pts.length < 8) return;
-      if (pts.length >= 3) loops.push({ pts, closed });
+      if (pts.length >= 2) loops.push({ pts, closed });
     };
 
     for (const id of edgeMap.keys()) {
@@ -412,8 +413,13 @@
       const topH = prevH + stepH;
 
       const loops = extractLoops(scratchH, scratchR, tier.thresh, tier.rock, tier.smooth, baseX, baseY, gridW, gridH);
-      const cornerVal = scratchH[0] + scratchR[0] * tier.rock;
-      const closedPolys = buildClosedPolygons(loops, cornerVal, tier.thresh, minB, maxB, minBy, maxBy);
+      const midGx = PAD_SIDE + (GRID >> 1);
+      const midGy = padTop + (GRID >> 1);
+      const midIdx = midGy * gridW + midGx;
+      const centerVal = scratchH[midIdx] + scratchR[midIdx] * tier.rock;
+      const centerX = baseX + midGx * CELL;
+      const centerY = baseY + midGy * CELL;
+      const closedPolys = buildClosedPolygons(loops, centerVal, centerX, centerY, tier.thresh, minB, maxB, minBy, maxBy);
       if (closedPolys.length === 0) {
         prevH = topH;
         continue;
@@ -542,7 +548,7 @@
     return inside;
   }
 
-  function buildClosedPolygons(loops, cornerVal, thresh, minX, maxX, minY, maxY) {
+  function buildClosedPolygons(loops, centerVal, centerX, centerY, thresh, minX, maxX, minY, maxY) {
     const closed = [];
     const open = [];
     for (let i = 0; i < loops.length; i++) {
@@ -551,17 +557,17 @@
     }
 
     if (open.length === 0) {
-      if (cornerVal > thresh) {
-        let parity = 0;
-        for (let i = 0; i < closed.length; i++) {
-          if (pointInPoly2D(minX + 0.5, minY + 0.5, closed[i])) parity ^= 1;
-        }
-        if (parity === 0) {
-          closed.push([
-            { x: minX, y: minY }, { x: maxX, y: minY },
-            { x: maxX, y: maxY }, { x: minX, y: maxY },
-          ]);
-        }
+      // Check parity at the CENTER of the visible chunk (immune to corner margin slivers!)
+      let parity = 0;
+      for (let i = 0; i < closed.length; i++) {
+        if (pointInPoly2D(centerX, centerY, closed[i])) parity ^= 1;
+      }
+      const centerInside = centerVal > thresh;
+      if ((centerInside && parity === 0) || (!centerInside && parity === 1)) {
+        closed.push([
+          { x: minX, y: minY }, { x: maxX, y: minY },
+          { x: maxX, y: maxY }, { x: minX, y: maxY },
+        ]);
       }
       return closed;
     }
