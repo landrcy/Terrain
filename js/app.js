@@ -352,11 +352,11 @@
     if (effectiveTool === 'grow' || effectiveTool === 'shrink') {
       engine.pushHistory();
       const dir = effectiveTool === 'grow' ? 1 : -1;
-      engine.applyClumpBrush(world.x, world.y, state.brushSize * 1.55, dir, 0.72);
+      engine.applyClumpBrush(world.x, world.y, state.brushSize * 1.45, dir, 0.24);
       if (effectiveTool === 'grow') sfx.place(engine.params.activeStyle, 0.6);
       else sfx.carve(true);
       requestRender();
-      // Keep growing or shrinking continuously while holding the mouse button down!
+      // Keep growing or shrinking smoothly while holding the mouse button down
       if (state.clumpTimer) clearInterval(state.clumpTimer);
       state.clumpTimer = setInterval(() => {
         if (!state.isDown || (state.tool !== 'grow' && state.tool !== 'shrink')) {
@@ -365,9 +365,9 @@
           return;
         }
         const curW = screenToWorld(state.pointerClient.x, state.pointerClient.y);
-        engine.applyClumpBrush(curW.x, curW.y, state.brushSize * 1.55, state.tool === 'grow' ? 1 : -1, 0.42);
+        engine.applyClumpBrush(curW.x, curW.y, state.brushSize * 1.45, state.tool === 'grow' ? 1 : -1, 0.13);
         requestRender();
-      }, 65);
+      }, 95);
       return;
     }
 
@@ -508,8 +508,8 @@
       state.lastWorld = world;
       requestRender();
     } else if (effectiveTool === 'grow' || effectiveTool === 'shrink') {
-      if (state.lastWorld && Math.hypot(world.x - state.lastWorld.x, world.y - state.lastWorld.y) < 5) return;
-      engine.applyClumpBrush(world.x, world.y, state.brushSize * 1.55, effectiveTool === 'grow' ? 1 : -1, 0.48);
+      if (state.lastWorld && Math.hypot(world.x - state.lastWorld.x, world.y - state.lastWorld.y) < 7) return;
+      engine.applyClumpBrush(world.x, world.y, state.brushSize * 1.45, effectiveTool === 'grow' ? 1 : -1, 0.14);
       state.lastWorld = world;
       requestRender();
     }

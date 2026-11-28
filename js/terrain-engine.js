@@ -1157,7 +1157,7 @@
      * - Grow keeps stacking higher and higher (up to 8 positive clump layers!).
      * - Shrink sinks 2 negative clump layers (-1, -2), and if you keep shrinking past -2.0 it deletes/carves the terrain away!
      */
-    applyClumpBrush(wx, wy, radius, dir = 1, strength = 0.36) {
+    applyClumpBrush(wx, wy, radius, dir = 1, strength = 0.16) {
       const r = Math.max(12, radius);
       const r2 = r * r;
       const delta = dir * strength;
@@ -1227,7 +1227,7 @@
                     bArr = this._getMutableBakedChunk(layer, cx, cy);
                   }
                   if (bArr) {
-                    const excess = (-2.0 - nextVal) * 26.0;
+                    const excess = (-2.0 - nextVal) * 14.0;
                     bArr[idx] = Math.min(MAX_DIST, bArr[idx] + excess);
                   }
                 } else {
