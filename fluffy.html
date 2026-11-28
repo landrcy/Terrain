@@ -306,8 +306,9 @@
       const guys = [];
       let nextId = 1;
       const puffs = [];
-      const arrows = [];
-      const debris = []; // Shattered pieces & eye bits that settle into a puddle on the floor!
+      const arrows = [];       // Flying arcing lines
+      const stuckArrows = [];  // Simple lines stuck into the ground at an angle!
+      const debris = [];       // Shattered pieces & eye bits that settle into a puddle on the floor!
 
       // -----------------------------------------------------------------------
       // Basalt Wall Visual SDF Sampling & Collision Push-Out
@@ -660,6 +661,7 @@
         bannerEl.classList.remove('show');
         debris.length = 0;
         arrows.length = 0;
+        stuckArrows.length = 0;
         if (savedFormation && savedFormation.length > 0) {
           guys.length = 0;
           for (let i = 0; i < savedFormation.length; i++) {
@@ -680,6 +682,7 @@
         guys.length = 0;
         debris.length = 0;
         arrows.length = 0;
+        stuckArrows.length = 0;
         savedFormation = null;
         engine.clearAll(false);
         updateScores();
@@ -783,20 +786,41 @@
         }
       }
 
+      // Launch a high-arcing super-simple team-colored line with inaccurate aim!
       function fireArrow(shooter, tx, ty) {
         const sx = shooter.x + shooter.facing * 12;
-        const sy = shooter.y - 26;
-        const dx = tx - sx;
-        const dy = (ty - 22) - sy;
-        const dist = Math.hypot(dx, dy) || 1;
-        const spd = 440;
+        const sy = shooter.y;
+        const sz = 36; // Launches from their upward-pointed bow!
+
+        // Intentionally sloppy archer aim (+/- 62px scatter!)
+        const scatterAng = Math.random() * Math.PI * 2;
+        const scatterR = Math.pow(Math.random(), 0.7) * 68;
+        const landX = tx + Math.cos(scatterAng) * scatterR;
+        const landY = ty + Math.sin(scatterAng) * scatterR * 0.72;
+
+        const dx = landX - sx;
+        const dy = landY - sy;
+        const dist = Math.hypot(dx, dy);
+
+        // Flight time scales with distance so arrows always have a crisp high volley arc
+        const flightTime = Math.max(0.42, Math.min(1.18, 0.34 + dist / 460));
+        const grav = 640;
+        const vx = dx / flightTime;
+        const vy = dy / flightTime;
+        // Solve z(t) = sz + vz*t - 0.5*g*t^2 = 0 at t = flightTime
+        const vz = (0.5 * grav * flightTime * flightTime - sz) / flightTime;
+
+        const tc = TEAM_COLORS[shooter.team];
         arrows.push({
           team: shooter.team,
+          col: `rgb(${tc.hi[0]}, ${tc.hi[1]}, ${tc.hi[2]})`,
           x: sx,
           y: sy,
-          vx: (dx / dist) * spd,
-          vy: (dy / dist) * spd,
-          life: 1.4,
+          z: sz,
+          vx,
+          vy,
+          vz,
+          grav,
         });
       }
 
@@ -1163,62 +1187,60 @@
         ctx.lineTo(20, -2);
         ctx.stroke();
 
-        // Static noodle arms + round hands (Bow guy holds a super simple bow out in front!)
+        // Static noodle arms + round hands (Bow guy holds a 1-color bow pointed UP with BOTH hands, no arrow!)
         ctx.lineWidth = 7.6;
-        // Back/left arm
-        ctx.beginPath();
-        ctx.moveTo(-13, -100);
-        ctx.bezierCurveTo(-36, -94, -46, -80, -45, -62);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(-45, -60, 7.2, 0, Math.PI * 2);
-        ctx.fill();
-
         if (guy.unitType === 'archer') {
-          // Front arm reaches straight forward holding the super simple wooden bow!
+          // Bow pivot positioned up-and-forward, tilted upward at ~ -42 deg!
+          const bowX = 36;
+          const bowY = -126;
+
+          // Back arm reaches up-forward to pull the string!
           ctx.beginPath();
-          ctx.moveTo(13, -100);
-          ctx.quadraticCurveTo(32, -98, 46, -92);
+          ctx.moveTo(-13, -100);
+          ctx.quadraticCurveTo(4, -108, bowX - 16, bowY + 12);
           ctx.stroke();
           ctx.beginPath();
-          ctx.arc(48, -92, 7.2, 0, Math.PI * 2);
+          ctx.arc(bowX - 16, bowY + 12, 6.8, 0, Math.PI * 2);
           ctx.fill();
 
-          // Super simple D-curve bow (wood arc + taut string; flashes pure white when hit!)
+          // Front arm reaches up-forward to hold the bow grip!
+          ctx.beginPath();
+          ctx.moveTo(13, -100);
+          ctx.quadraticCurveTo(28, -108, bowX + 6, bowY - 4);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(bowX + 6, bowY - 4, 6.8, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Super simple 1-color bow (same team color, pointed UP, no arrow!)
           ctx.save();
-          ctx.translate(48, -92);
-          // Simple curved wooden bow limb
-          ctx.strokeStyle = guy.hitFlash > 0 ? '#ffffff' : '#784421';
+          ctx.translate(bowX, bowY);
+          ctx.rotate(-0.74); // Pointed up!
+          ctx.strokeStyle = bodyColor;
           ctx.lineWidth = 6.2;
           ctx.beginPath();
-          ctx.moveTo(-4, -34);
-          ctx.quadraticCurveTo(22, 0, -4, 34);
+          ctx.moveTo(-6, -34);
+          ctx.quadraticCurveTo(22, 0, -6, 34);
           ctx.stroke();
 
-          // Simple straight bowstring
-          ctx.strokeStyle = guy.hitFlash > 0 ? '#ffffff' : '#334155';
-          ctx.lineWidth = 2.6;
+          // Simple string in the same 1 color
+          ctx.lineWidth = 2.8;
           ctx.beginPath();
-          ctx.moveTo(-4, -34);
-          ctx.lineTo(-4, 34);
+          ctx.moveTo(-6, -34);
+          ctx.lineTo(-14, 0);
+          ctx.lineTo(-6, 34);
           ctx.stroke();
-
-          // Simple little nocked arrow when ready to fire
-          if (guy.attackCooldown < 0.35) {
-            ctx.strokeStyle = guy.hitFlash > 0 ? '#ffffff' : '#1e293b';
-            ctx.lineWidth = 3.2;
-            ctx.beginPath();
-            ctx.moveTo(-4, 0);
-            ctx.lineTo(24, 0);
-            ctx.stroke();
-          }
           ctx.restore();
-
-          // Restore body color for stacked balls
-          ctx.strokeStyle = bodyColor;
-          ctx.fillStyle = bodyColor;
         } else {
-          // Standard front/right arm
+          // Standard melee arms
+          ctx.beginPath();
+          ctx.moveTo(-13, -100);
+          ctx.bezierCurveTo(-36, -94, -46, -80, -45, -62);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(-45, -60, 7.2, 0, Math.PI * 2);
+          ctx.fill();
+
           ctx.beginPath();
           ctx.moveTo(13, -100);
           ctx.bezierCurveTo(36, -94, 46, -80, 45, -62);
@@ -1401,8 +1423,8 @@
               if (Math.abs(dx) > 2) g.facing = dx >= 0 ? 1 : -1;
 
               const isArcher = g.unitType === 'archer';
-              const ATTACK_RANGE = isArcher ? 255 : 27;
-              const canShoot = isArcher && bestDist <= ATTACK_RANGE && hasLineOfSight(g.x, g.y, nearest.x, nearest.y, GUY_WALL_RADIUS);
+              const ATTACK_RANGE = isArcher ? 520 : 27; // Double archer range, arcing volleys!
+              const canShoot = isArcher && bestDist <= ATTACK_RANGE;
               if ((!isArcher && bestDist <= ATTACK_RANGE) || canShoot) {
                 // Close enough -> ATTACK!
                 g.moving = false;
@@ -1486,37 +1508,56 @@
           }
         }
 
-        // Update flying arrows (hit enemies or Basalt walls)
+        // Update arcing lines (hit enemies on descent, or stick into the ground at an angle!)
         for (let i = arrows.length - 1; i >= 0; i--) {
           const a = arrows[i];
           a.x += a.vx * dt;
           a.y += a.vy * dt;
-          a.life -= dt;
-          if (a.life <= 0 || isBlocked(a.x, a.y + 18, 4)) {
+          a.vz -= a.grav * dt;
+          a.z += a.vz * dt;
+
+          // Check enemy hit when diving low enough to strike a guy's body
+          let hit = false;
+          if (a.z < 40 && a.z > -4) {
+            for (let j = 0; j < guys.length; j++) {
+              const target = guys[j];
+              if (target.team === a.team || deadSet.has(target)) continue;
+              if (Math.hypot(target.x - a.x, target.y - a.y) < 18) {
+                const spd = Math.hypot(a.vx, a.vy) || 1;
+                const ux = a.vx / spd, uy = a.vy / spd;
+                target.hp -= 24 + Math.random() * 8;
+                target.hitFlash = 1.0;
+                target.vx += ux * 115;
+                target.vy += uy * 85;
+                if (target.hp <= 0) {
+                  deadSet.add(target);
+                  spawnPuffs(target.x, target.y - 14, 7, target.team);
+                  spawnShatterPuddle(target.x, target.y, target.team, ux * 150, uy * 110);
+                }
+                hit = true;
+                break;
+              }
+            }
+          }
+          if (hit) {
             arrows.splice(i, 1);
             continue;
           }
-          let hit = false;
-          for (let j = 0; j < guys.length; j++) {
-            const target = guys[j];
-            if (target.team === a.team || deadSet.has(target)) continue;
-            if (Math.hypot(target.x - a.x, (target.y - 22) - a.y) < 16) {
-              const spd = Math.hypot(a.vx, a.vy) || 1;
-              const ux = a.vx / spd, uy = a.vy / spd;
-              target.hp -= 24 + Math.random() * 8;
-              target.hitFlash = 1.0;
-              target.vx += ux * 115;
-              target.vy += uy * 85;
-              if (target.hp <= 0) {
-                deadSet.add(target);
-                spawnPuffs(target.x, target.y - 14, 7, target.team);
-                spawnShatterPuddle(target.x, target.y, target.team, ux * 150, uy * 110);
-              }
-              hit = true;
-              break;
+
+          // Landed on the ground -> stick into the tan floor at its impact angle!
+          if (a.z <= 0) {
+            const impactAng = Math.atan2(a.vy - a.vz, a.vx);
+            if (!isBlocked(a.x, a.y, 4)) {
+              stuckArrows.push({
+                x: a.x,
+                y: a.y,
+                ang: impactAng,
+                col: a.col,
+              });
+              if (stuckArrows.length > 420) stuckArrows.shift();
             }
+            arrows.splice(i, 1);
           }
-          if (hit) arrows.splice(i, 1);
         }
 
         // Remove defeated guys
@@ -1626,35 +1667,37 @@
           ctx.fill();
         }
 
+        // Simple lines stuck into the ground at their landing angle!
+        ctx.lineCap = 'round';
+        ctx.lineWidth = 2.4;
+        for (let i = 0; i < stuckArrows.length; i++) {
+          const s = stuckArrows[i];
+          ctx.strokeStyle = s.col;
+          ctx.beginPath();
+          ctx.moveTo(s.x, s.y);
+          ctx.lineTo(s.x - Math.cos(s.ang) * 14, s.y - Math.sin(s.ang) * 14);
+          ctx.stroke();
+        }
+
         // Y-sort little guys
         const sorted = guys.slice().sort((a, b) => a.y - b.y);
         for (let i = 0; i < sorted.length; i++) {
           drawGuy(sorted[i]);
         }
 
-        // Simple crisp flying arrows
+        // Super simple arcing team-colored lines flying through the air!
+        ctx.lineCap = 'round';
+        ctx.lineWidth = 2.6;
         for (let i = 0; i < arrows.length; i++) {
           const a = arrows[i];
-          const ang = Math.atan2(a.vy, a.vx);
-          ctx.save();
-          ctx.translate(a.x, a.y);
-          ctx.rotate(ang);
-          ctx.strokeStyle = '#1e293b';
-          ctx.lineWidth = 2.0;
-          ctx.lineCap = 'round';
+          const ang = Math.atan2(a.vy - a.vz, a.vx);
+          const sx = a.x;
+          const sy = a.y - a.z;
+          ctx.strokeStyle = a.col;
           ctx.beginPath();
-          ctx.moveTo(-7, 0);
-          ctx.lineTo(6, 0);
+          ctx.moveTo(sx - Math.cos(ang) * 9, sy - Math.sin(ang) * 9);
+          ctx.lineTo(sx + Math.cos(ang) * 9, sy + Math.sin(ang) * 9);
           ctx.stroke();
-          // Tiny arrowhead
-          ctx.fillStyle = '#1e293b';
-          ctx.beginPath();
-          ctx.moveTo(8, 0);
-          ctx.lineTo(3.5, -2.6);
-          ctx.lineTo(3.5, 2.6);
-          ctx.closePath();
-          ctx.fill();
-          ctx.restore();
         }
 
         // Basalt brush cursor circle
