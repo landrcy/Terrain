@@ -1831,7 +1831,7 @@
           y: sy,
           vx: Math.cos(ang) * spd,
           vy: Math.sin(ang) * spd,
-          life: 2.4, // Flies until it actually hits an enemy or Basalt wall!
+          life: 1.45, // Auto-explodes at max range (~750px) if it hasn't hit an enemy or Basalt wall!
           smokeT: 0,
         });
         // Backblast smoke puff behind the RPG launcher!
@@ -2913,7 +2913,8 @@
               }
             });
             if (!removed && r.life <= 0) {
-              // Flew way off without hitting anything -> vanish quietly without exploding in empty air
+              // Reached max range without hitting anything -> auto-explode into paint!
+              explodeRocket(r.x, r.y + 20, r.team, deadSet);
               removed = true;
             }
           }
