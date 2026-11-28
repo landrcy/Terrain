@@ -28,19 +28,19 @@
   const canvas = document.getElementById('dirt-canvas');
   const ctx = canvas.getContext('2d');
 
-  // Strict ±1 elevation tiers with per-biome edge rockiness & smoothing
+  // Strict ±1 elevation tiers with clean, bold, sculptural edge facets (zero messy confetti!)
   const TIERS = [
-    { level: -1, name: 'Mesa',         tex: 'mesa',   thresh: -0.44, h: 7,  rock: 0.00, smooth: 2, topTint: 'rgba(255, 244, 224, 0.05)', wall: '#9a6d48', lip: '#b8885e', out: '#4a311e' },
-    { level:  0, name: 'Dirt',         tex: 'dirt',   thresh: -0.26, h: 11, rock: 0.00, smooth: 2, topTint: 'rgba(255, 240, 218, 0.00)', wall: '#6b4a2e', lip: '#825d3c', out: '#3a2414' },
-    { level:  0, name: 'Dirt',         tex: 'dirt',   thresh: -0.08, h: 9,  rock: 0.00, smooth: 2, topTint: 'rgba(255, 244, 224, 0.06)', wall: '#634328', lip: '#886342', out: '#382213' },
-    { level:  0, name: 'Dirt',         tex: 'dirt',   thresh:  0.08, h: 8,  rock: 0.00, smooth: 2, topTint: 'rgba(255, 248, 232, 0.11)', wall: '#5c3d24', lip: '#8f6a48', out: '#352011' },
-    { level:  1, name: 'Low Mountain', tex: 'stone',  thresh:  0.22, h: 12, rock: 0.045, smooth: 1, topTint: 'rgba(255, 255, 255, 0.02)', wall: '#565553', lip: '#6e6d6b', out: '#2c2b2a' },
-    { level:  1, name: 'Low Mountain', tex: 'stone',  thresh:  0.34, h: 10, rock: 0.052, smooth: 1, topTint: 'rgba(255, 255, 255, 0.07)', wall: '#4e4d4b', lip: '#686765', out: '#282726' },
-    { level:  2, name: 'Mountain',     tex: 'stone',  thresh:  0.45, h: 14, rock: 0.082, smooth: 1, topTint: 'rgba(16, 18, 24, 0.28)',    wall: '#3a3b40', lip: '#4e5057', out: '#1a1b20' },
-    { level:  2, name: 'Mountain',     tex: 'stone',  thresh:  0.56, h: 12, rock: 0.095, smooth: 1, topTint: 'rgba(14, 16, 22, 0.34)',    wall: '#323338', lip: '#474950', out: '#17181d' },
-    { level:  3, name: 'Basalt',       tex: 'basalt', thresh:  0.65, h: 16, rock: 0.145, smooth: 0, topTint: 'rgba(10, 12, 18, 0.06)',    wall: '#22242c', lip: '#343743', out: '#0d0e12' },
-    { level:  4, name: 'Spiky Basalt', tex: 'basalt', thresh:  0.75, h: 21, rock: 0.225, smooth: 0, topTint: 'rgba(6, 8, 14, 0.14)',      wall: '#191b22', lip: '#2b2e3a', out: '#08090c' },
-    { level:  5, name: 'Snow',         tex: 'snow',   thresh:  0.84, h: 11, rock: 0.00,  smooth: 2, topTint: 'rgba(255, 255, 255, 0.12)', wall: '#b8d0e2', lip: '#e4f2fb', out: '#5a7c96' },
+    { level: -1, name: 'Mesa',         tex: 'mesa',   thresh: -0.44, h: 7,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 244, 224, 0.05)', wall: '#9a6d48', lip: '#b8885e', out: '#4a311e' },
+    { level:  0, name: 'Dirt',         tex: 'dirt',   thresh: -0.26, h: 11, rock: 0.000, smooth: 2, topTint: 'rgba(255, 240, 218, 0.00)', wall: '#6b4a2e', lip: '#825d3c', out: '#3a2414' },
+    { level:  0, name: 'Dirt',         tex: 'dirt',   thresh: -0.08, h: 9,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 244, 224, 0.06)', wall: '#634328', lip: '#886342', out: '#382213' },
+    { level:  0, name: 'Dirt',         tex: 'dirt',   thresh:  0.08, h: 8,  rock: 0.000, smooth: 2, topTint: 'rgba(255, 248, 232, 0.11)', wall: '#5c3d24', lip: '#8f6a48', out: '#352011' },
+    { level:  1, name: 'Low Mountain', tex: 'stone',  thresh:  0.22, h: 12, rock: 0.018, smooth: 1, topTint: 'rgba(255, 255, 255, 0.02)', wall: '#565553', lip: '#6e6d6b', out: '#2c2b2a' },
+    { level:  1, name: 'Low Mountain', tex: 'stone',  thresh:  0.34, h: 10, rock: 0.022, smooth: 1, topTint: 'rgba(255, 255, 255, 0.07)', wall: '#4e4d4b', lip: '#686765', out: '#282726' },
+    { level:  2, name: 'Mountain',     tex: 'stone',  thresh:  0.45, h: 14, rock: 0.034, smooth: 1, topTint: 'rgba(16, 18, 24, 0.28)',    wall: '#3a3b40', lip: '#4e5057', out: '#1a1b20' },
+    { level:  2, name: 'Mountain',     tex: 'stone',  thresh:  0.56, h: 12, rock: 0.042, smooth: 1, topTint: 'rgba(14, 16, 22, 0.34)',    wall: '#323338', lip: '#474950', out: '#17181d' },
+    { level:  3, name: 'Basalt',       tex: 'basalt', thresh:  0.65, h: 16, rock: 0.058, smooth: 0, topTint: 'rgba(10, 12, 18, 0.06)',    wall: '#22242c', lip: '#343743', out: '#0d0e12' },
+    { level:  4, name: 'Spiky Basalt', tex: 'basalt', thresh:  0.75, h: 21, rock: 0.092, smooth: 0, topTint: 'rgba(6, 8, 14, 0.14)',      wall: '#191b22', lip: '#2b2e3a', out: '#08090c' },
+    { level:  5, name: 'Snow',         tex: 'snow',   thresh:  0.84, h: 11, rock: 0.000, smooth: 2, topTint: 'rgba(255, 255, 255, 0.12)', wall: '#b8d0e2', lip: '#e4f2fb', out: '#5a7c96' },
   ];
 
   const state = {
@@ -103,13 +103,12 @@
     return continent * 0.44 + n1 + n2 + n3 + ridge;
   }
 
-  /** Jagged studio-style volcanic/rocky edge noise (matches Basalt/Stone in Smooth Terrain Studio!) */
+  /** Clean, bold, angular rocky/spiky facets (lower frequency so edges are sculptural, not messy static!) */
   function sampleRockJitter(wx, wy) {
     const r = state.rockNoise;
-    const r1 = r.sample(wx * 0.022, wy * 0.022);
-    const r2 = (1.0 - Math.abs(r.sample(wx * 0.052 - 14.2, wy * 0.052 + 42.8)) * 2.0) * 0.72;
-    const r3 = r.sample(wx * 0.092 + 63.1, wy * 0.092 - 8.5) * 0.44;
-    return (r1 + r2 + r3) / 1.45;
+    const r1 = r.sample(wx * 0.011, wy * 0.011);
+    const r2 = (1.0 - Math.abs(r.sample(wx * 0.023 - 14.2, wy * 0.023 + 42.8)) * 2.0) * 0.58;
+    return (r1 + r2) / 1.45;
   }
 
   function getElevationInfo(wx, wy) {
@@ -219,6 +218,8 @@
           tail = s.to;
         }
       }
+      // Filter out tiny stray 1-cell confetti specks/pinholes on rocky slopes
+      if (closed && pts.length < 8) return;
       if (pts.length >= 3) loops.push({ pts, closed });
     };
 
