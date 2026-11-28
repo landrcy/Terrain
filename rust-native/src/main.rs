@@ -931,7 +931,7 @@ async fn main() {
                                         bullets.push(Bullet { team: my_team, is_sniper: true, rem_dmg: 400.0, hit_ids: Vec::new(), x: sx, y: sy, vx: ang.cos() * 2150.0, vy: ang.sin() * 2150.0, life: 2.5 });
                                     }
                                     UnitType::Rpg => {
-                                        guys[i].attack_cd = rand::gen_range(3.45, 4.10) / cd_div;
+                                        guys[i].attack_cd = rand::gen_range(6.9, 8.2) / cd_div;
                                         let sx = guys[i].x + guys[i].facing * 24.0;
                                         let sy = guys[i].y - 34.0;
                                         let ang = (ty - 22.0 - sy).atan2(tx - sx) + rand::gen_range(-0.04, 0.04);
