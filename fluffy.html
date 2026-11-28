@@ -121,6 +121,8 @@
     }
     .score-blue { color: #2563eb; }
     .score-red  { color: #dc2626; }
+    .score-zombie { color: #16a34a; display: none; }
+    .score-zombie.show { display: inline; }
     .score-vs   { color: #94a3b8; font-size: 11px; font-weight: 600; }
 
     .brush-wrap {
@@ -162,6 +164,7 @@
     }
     .banner.blue { background: #2563eb; }
     .banner.red  { background: #dc2626; }
+    .banner.zombie { background: #16a34a; }
 
     .hint {
       position: fixed;
@@ -225,7 +228,13 @@
       </svg>
       <span>Hobbit</span>
     </button>
-    <button class="tool-btn" data-tool="basalt" title="Left-drag: Paint Basalt • Right-drag: Erase Basalt • [ / ] Size (8)">
+    <button class="tool-btn" data-tool="zombie" title="Left-click/drag: Spawn Green Zombie (infects on kill!) • Right-click: Delete (8)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="#16a34a" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/><path d="M16 11l5-1"/>
+      </svg>
+      <span>Zombie</span>
+    </button>
+    <button class="tool-btn" data-tool="basalt" title="Left-drag: Paint Basalt • Right-drag: Erase Basalt • [ / ] Size (9)">
       <span class="basalt-chip"></span>
       <span>Basalt</span>
     </button>
@@ -249,6 +258,7 @@
       <span class="score-blue" id="score-blue">0</span>
       <span class="score-vs">VS</span>
       <span class="score-red" id="score-red">0</span>
+      <span class="score-zombie" id="score-zombie">• 0</span>
     </div>
     <button class="tool-btn" id="btn-mute" title="Toggle Sound (M)" style="padding: 0 9px;">🔊</button>
   </div>
@@ -267,6 +277,7 @@
       const hint = document.getElementById('hint');
       const scoreBlueEl = document.getElementById('score-blue');
       const scoreRedEl = document.getElementById('score-red');
+      const scoreZombieEl = document.getElementById('score-zombie');
       const btnFight = document.getElementById('btn-fight');
       const fightLabel = document.getElementById('fight-label');
       const btnReset = document.getElementById('btn-reset');
@@ -426,8 +437,10 @@
         activeTool = tool;
         toolBtns.forEach((b) => b.classList.toggle('active', b.dataset.tool === tool));
         syncBrushSlider();
-        if (tool === 'spawn' || tool === 'archer' || tool === 'shield' || tool === 'gun' || tool === 'giant' || tool === 'rpg' || tool === 'hobbit') {
-          hint.textContent = 'Left side = Blue • Right side = Red • Right-click: Delete • [ / ]: Brush Size • Space: Fight / Reset';
+        if (tool !== 'basalt') {
+          hint.textContent = tool === 'zombie'
+            ? 'Click/drag anywhere to spawn Green Zombies (they infect anyone they kill!) • Right-click: Delete • Space: Fight / Reset'
+            : 'Left side = Blue • Right side = Red • Right-click: Delete • [ / ]: Brush Size • Space: Fight / Reset';
           canvas.style.cursor = 'crosshair';
         } else {
           hint.textContent = 'Left-drag: Paint Basalt • Right-drag: Erase Basalt • [ / ]: Size • Space: Fight / Reset';
@@ -439,18 +452,25 @@
 
       const TEAM_COLORS = {
         blue: {
-          hi: [59, 130, 246],   // Full HP bright blue (#3b82f6)
-          lo: [23, 37, 84],     // Low HP deep dark navy (#172554)
-          outHi: [29, 78, 216], // Darker blue outline (#1d4ed8)
-          outLo: [12, 20, 48],  // Very dark outline when low HP
+          hi: [59, 130, 246],
+          lo: [23, 37, 84],
+          outHi: [29, 78, 216],
+          outLo: [12, 20, 48],
           puff: 'rgba(59, 130, 246, ',
         },
         red: {
-          hi: [239, 68, 68],    // Full HP bright red (#ef4444)
-          lo: [69, 10, 10],     // Low HP deep dark crimson (#450a0a)
-          outHi: [153, 27, 27], // Darker red outline (#991b1b)
-          outLo: [38, 6, 6],    // Very dark outline when low HP
+          hi: [239, 68, 68],
+          lo: [69, 10, 10],
+          outHi: [153, 27, 27],
+          outLo: [38, 6, 6],
           puff: 'rgba(239, 68, 68, ',
+        },
+        zombie: {
+          hi: [34, 197, 94],    // Bright zombie green (#22c55e)
+          lo: [10, 62, 28],
+          outHi: [21, 128, 61], // Darker green
+          outLo: [5, 46, 22],   // Crack color
+          puff: 'rgba(34, 197, 94, ',
         },
       };
 
@@ -576,13 +596,13 @@
       // -----------------------------------------------------------------------
       // Multi-Source Team Flow Field (ONE Dijkstra pass per team -> instant battle pathfinding!)
       // -----------------------------------------------------------------------
-      const flowFields = { blue: null, red: null }; // flowFields.blue guides Blue -> nearest Red!
+      const flowFields = { blue: null, red: null, zombie: null };
       let flowTimer = 0;
 
-      function buildTeamFlowField(targetTeam) {
+      function buildTeamFlowField(myTeam) {
         const targets = [];
         for (let i = 0; i < guys.length; i++) {
-          if (guys[i].team === targetTeam) targets.push(guys[i]);
+          if (guys[i].team !== myTeam) targets.push(guys[i]);
         }
         if (targets.length === 0) return null;
         // Fast path: if no Basalt walls exist at all, no grid needed!
@@ -754,30 +774,32 @@
       }
 
       function rebuildFlowFields() {
-        flowFields.blue = buildTeamFlowField('red');
-        flowFields.red  = buildTeamFlowField('blue');
+        flowFields.blue   = buildTeamFlowField('blue');
+        flowFields.red    = buildTeamFlowField('red');
+        flowFields.zombie = buildTeamFlowField('zombie');
       }
 
       // -----------------------------------------------------------------------
       // Guy Spawning, Deletion, & Battle Controls
       // -----------------------------------------------------------------------
       function updateScores() {
-        let b = 0, r = 0;
+        let b = 0, r = 0, z = 0;
         for (let i = 0; i < guys.length; i++) {
           if (guys[i].team === 'blue') b++;
-          else r++;
+          else if (guys[i].team === 'red') r++;
+          else z++;
         }
         scoreBlueEl.textContent = b;
         scoreRedEl.textContent = r;
+        scoreZombieEl.textContent = `• ${z}`;
+        scoreZombieEl.classList.toggle('show', z > 0);
 
         if (battleActive) {
-          if (b > 0 && r === 0) {
-            showBanner('BLUE WINS!', 'blue');
-            setBattleActive(false);
-          } else if (r > 0 && b === 0) {
-            showBanner('RED WINS!', 'red');
-            setBattleActive(false);
-          } else if (b === 0 && r === 0) {
+          const teamsAlive = (b > 0 ? 1 : 0) + (r > 0 ? 1 : 0) + (z > 0 ? 1 : 0);
+          if (teamsAlive <= 1) {
+            if (b > 0) showBanner('BLUE WINS!', 'blue');
+            else if (r > 0) showBanner('RED WINS!', 'red');
+            else if (z > 0) showBanner('ZOMBIES WIN!', 'zombie');
             setBattleActive(false);
           }
         }
@@ -871,7 +893,8 @@
       }
 
       function createGuy(wx, wy, forceTeam = null, unitType = 'melee') {
-        const team = forceTeam || (wx < 0 ? 'blue' : 'red');
+        const isZombie = unitType === 'zombie';
+        const team = isZombie ? 'zombie' : (forceTeam || (wx < 0 ? 'blue' : 'red'));
         const isArcher = unitType === 'archer';
         const isShield = unitType === 'shield';
         const isGun = unitType === 'gun';
@@ -888,20 +911,20 @@
           vy: 0,
           moveVx: 0,
           moveVy: 0,
-          scale: isGiant ? 1.54 : isShield ? 0.335 : isHobbit ? 0.277 : 0.308, // Hobbit is 10% smaller!
-          speed: isGiant ? (132 + Math.random() * 10) : isShield ? (145 + Math.random() * 14) : isRpg ? (152 + Math.random() * 14) : isHobbit ? (222 + Math.random() * 24) : (isArcher || isGun) ? (168 + Math.random() * 18) : (195 + Math.random() * 22),
+          scale: isGiant ? 1.54 : isShield ? 0.335 : isHobbit ? 0.277 : isZombie ? 0.285 : 0.308, // Zombie slightly smaller than Fighter!
+          speed: isZombie ? (292 + Math.random() * 32) : isGiant ? (132 + Math.random() * 10) : isShield ? (145 + Math.random() * 14) : isRpg ? (152 + Math.random() * 14) : isHobbit ? (222 + Math.random() * 24) : (isArcher || isGun) ? (168 + Math.random() * 18) : (195 + Math.random() * 22),
           facing: team === 'blue' ? 1 : -1,
           facingBlend: team === 'blue' ? 1 : -1,
 
-          // Combat stats
-          hp: isGiant ? 1400 : isShield ? 260 : isRpg ? 90 : isHobbit ? 42 : (isArcher || isGun) ? 80 : 100,
-          maxHp: isGiant ? 1400 : isShield ? 260 : isRpg ? 90 : isHobbit ? 42 : (isArcher || isGun) ? 80 : 100,
+          // Combat stats (Zombie: 50% less HP = 50 HP!)
+          hp: isGiant ? 1400 : isShield ? 260 : isRpg ? 90 : isZombie ? 50 : isHobbit ? 42 : (isArcher || isGun) ? 80 : 100,
+          maxHp: isGiant ? 1400 : isShield ? 260 : isRpg ? 90 : isZombie ? 50 : isHobbit ? 42 : (isArcher || isGun) ? 80 : 100,
           crackVariant: Math.floor(Math.random() * 4),
           attackCooldown: isRpg ? (0.4 + Math.random() * 0.4) : (Math.random() * 0.25),
           lungeT: 0,
           lungeDx: 0,
           lungeDy: 0,
-          leapActive: false, // Hobbit jump-at-enemy leap state!
+          leapActive: false,
           leapT: 0,
           leapDur: 0.32,
           leapVx: 0,
@@ -910,14 +933,14 @@
           muzzleFlash: 0,
           hitFlash: 0,
           targetEnemy: null,
-          stuckInMe: [], // Arrows that stuck right into this guy!
+          stuckInMe: [],
 
-          // Hops
+          // Hops (Zombie hops 50% faster!)
           moving: false,
           hopPhase: Math.random(),
-          hopFreq: isGiant ? 2.1 : isShield ? 4.8 : isHobbit ? 7.2 : 6.0,
+          hopFreq: isZombie ? 8.6 : isGiant ? 2.1 : isShield ? 4.8 : isHobbit ? 7.2 : 6.0,
           hopSide: Math.random() < 0.5 ? 1 : -1,
-          hopHeight: isGiant ? 34 : isShield ? 12 : isHobbit ? 13 : 15,
+          hopHeight: isGiant ? 34 : isShield ? 12 : isHobbit ? 13 : isZombie ? 14 : 15,
           landSquash: 1.0,
 
           time: Math.random() * 10,
@@ -930,16 +953,37 @@
         return g;
       }
 
+      // When a Zombie kills someone, they instantly turn into a Green Zombie right where they stand!
+      function infectIntoZombie(victim) {
+        victim.team = 'zombie';
+        victim.unitType = 'zombie';
+        victim.scale = 0.285;
+        victim.speed = 292 + Math.random() * 32;
+        victim.hp = 50;
+        victim.maxHp = 50;
+        victim.hopFreq = 8.6;
+        victim.hopHeight = 14;
+        victim.leapActive = false;
+        victim.attackCooldown = 0.22;
+        victim.hitFlash = 1.0;
+        victim.landSquash = 1.0;
+        victim.stuckInMe = [];
+        spawnPuffs(victim.x, victim.y - 12, 8, 'zombie');
+        updateScores();
+      }
+
       function trySpawnAt(wx, wy) {
         const isGiant = activeTool === 'giant';
         const isHobbit = activeTool === 'hobbit';
+        const isZombie = activeTool === 'zombie';
         const unitType = activeTool === 'archer' ? 'archer'
           : activeTool === 'shield' ? 'shield'
           : activeTool === 'gun' ? 'gun'
           : activeTool === 'giant' ? 'giant'
           : activeTool === 'rpg' ? 'rpg'
-          : activeTool === 'hobbit' ? 'hobbit' : 'melee';
-        const spacing = isGiant ? 78 : isHobbit ? 21 : 25;
+          : activeTool === 'hobbit' ? 'hobbit'
+          : activeTool === 'zombie' ? 'zombie' : 'melee';
+        const spacing = isGiant ? 78 : (isHobbit || isZombie) ? 21 : 25;
         const wallPad = isGiant ? 32 : GUY_WALL_RADIUS;
 
         // Small brush -> single precise spawn right at cursor
@@ -1396,6 +1440,8 @@
         } else if (e.key === '7') {
           setTool('hobbit');
         } else if (e.key === '8') {
+          setTool('zombie');
+        } else if (e.key === '9') {
           setTool('basalt');
         } else if (e.key === 'm' || e.key === 'M') {
           SFX.toggleMute();
@@ -1445,7 +1491,7 @@
 
         if (pointer.rightDown) {
           deleteGuyAt(w.x, w.y);
-        } else if (pointer.leftDown && (activeTool === 'spawn' || activeTool === 'archer' || activeTool === 'shield' || activeTool === 'gun' || activeTool === 'giant' || activeTool === 'rpg' || activeTool === 'hobbit')) {
+        } else if (pointer.leftDown && activeTool !== 'basalt') {
           trySpawnAt(w.x, w.y);
         }
       });
@@ -2135,7 +2181,7 @@
         lastTime = now;
 
         // Zero-cooldown non-overlapping hold-spawn!
-        if (pointer.leftDown && (activeTool === 'spawn' || activeTool === 'archer' || activeTool === 'shield' || activeTool === 'gun' || activeTool === 'giant' || activeTool === 'rpg' || activeTool === 'hobbit') && !pointer.panning) {
+        if (pointer.leftDown && activeTool !== 'basalt' && !pointer.panning) {
           trySpawnAt(pointer.wx, pointer.wy);
         }
         if (screenShake > 0) screenShake = Math.max(0, screenShake - dt * 26);
@@ -2290,20 +2336,33 @@
                     g.lungeDx = ux;
                     g.lungeDy = uy;
                     const isShield = g.unitType === 'shield';
-                    g.attackCooldown = isShield ? (0.48 + Math.random() * 0.16) : isHobbit ? (0.34 + Math.random() * 0.14) : (0.36 + Math.random() * 0.14);
+                    const isZombie = g.unitType === 'zombie';
+                    // Zombie: attacks 50% faster (~0.24s) and deals 70% less damage (6-9 dmg)!
+                    g.attackCooldown = isZombie ? (0.22 + Math.random() * 0.08)
+                      : isShield ? (0.48 + Math.random() * 0.16)
+                      : isHobbit ? (0.34 + Math.random() * 0.14)
+                      : (0.36 + Math.random() * 0.14);
 
-                    const dmg = isShield ? (16 + Math.random() * 8) : isHobbit ? (7 + Math.random() * 5) : (20 + Math.random() * 10);
+                    const dmg = isZombie ? (6 + Math.random() * 3)
+                      : isShield ? (16 + Math.random() * 8)
+                      : isHobbit ? (7 + Math.random() * 5)
+                      : (20 + Math.random() * 10);
                     nearest.hp -= dmg;
                     nearest.hitFlash = 1.0;
-                    const kb = (isShield ? 210 : isHobbit ? 75 : 155) * (nearest.unitType === 'giant' ? 0.12 : 1.0);
+                    const kb = (isShield ? 210 : isZombie ? 90 : isHobbit ? 75 : 155) * (nearest.unitType === 'giant' ? 0.12 : 1.0);
                     nearest.vx += ux * kb;
                     nearest.vy += uy * (kb * 0.78);
                     SFX.hit(isShield);
 
                     if (nearest.hp <= 0) {
-                      deadSet.add(nearest);
-                      spawnPuffs(nearest.x, nearest.y - 14, nearest.unitType === 'giant' ? 14 : 7, nearest.team);
-                      spawnShatterPuddle(nearest.x, nearest.y, nearest.team, ux * 150, uy * 110);
+                      if (isZombie) {
+                        // Zombie kill -> victim turns into a Green Zombie!
+                        infectIntoZombie(nearest);
+                      } else {
+                        deadSet.add(nearest);
+                        spawnPuffs(nearest.x, nearest.y - 14, nearest.unitType === 'giant' ? 14 : 7, nearest.team);
+                        spawnShatterPuddle(nearest.x, nearest.y, nearest.team, ux * 150, uy * 110);
+                      }
                     }
                   }
                 }
@@ -2824,12 +2883,15 @@
             ctx.fill();
             ctx.stroke();
           } else if (spawnBrushSize > 24) {
+            const isZ = activeTool === 'zombie';
             const isLeft = pointer.wx < 0;
             ctx.strokeStyle = pointer.rightDown
               ? 'rgba(220, 38, 38, 0.75)'
+              : isZ ? 'rgba(22, 163, 74, 0.70)'
               : isLeft ? 'rgba(37, 99, 235, 0.65)' : 'rgba(220, 38, 38, 0.65)';
             ctx.fillStyle = pointer.rightDown
               ? 'rgba(220, 38, 38, 0.08)'
+              : isZ ? 'rgba(22, 163, 74, 0.09)'
               : isLeft ? 'rgba(37, 99, 235, 0.08)' : 'rgba(220, 38, 38, 0.08)';
             ctx.lineWidth = 1.6 / camera.zoom;
             ctx.beginPath();
