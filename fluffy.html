@@ -328,6 +328,7 @@
         wy: -10,
         leftDown: false,
         rightDown: false,
+        spawnCooldown: 0,
         panning: false,
         panStartX: 0,
         panStartY: 0,
@@ -402,6 +403,7 @@
           if (activeTool === 'spawn') {
             createGuy(w.x, w.y);
             spawnRipple(w.x, w.y);
+            pointer.spawnCooldown = 0.14; // brief beat before rapid hold-spawning kicks in
           } else {
             assignGroupFormation(w.x, w.y);
             spawnRipple(w.x, w.y);
@@ -725,6 +727,17 @@
         const dt = Math.min(0.05, (now - lastTime) / 1000);
         lastTime = now;
         const nowSec = now / 1000;
+
+        // Hold left-click in Spawn mode to keep spawning little guys continuously!
+        if (pointer.leftDown && activeTool === 'spawn' && !pointer.panning) {
+          pointer.spawnCooldown -= dt;
+          if (pointer.spawnCooldown <= 0) {
+            const jx = (Math.random() - 0.5) * 14;
+            const jy = (Math.random() - 0.5) * 10;
+            createGuy(pointer.wx + jx, pointer.wy + jy);
+            pointer.spawnCooldown = 0.085;
+          }
+        }
 
         let anyMoving = false;
 
