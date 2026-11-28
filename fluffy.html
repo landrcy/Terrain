@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Little Guy</title>
+  <title>Little Guys</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
@@ -20,36 +20,121 @@
       display: block;
       width: 100%;
       height: 100%;
-      cursor: pointer;
+      cursor: crosshair;
     }
-    .hint {
+    canvas.panning { cursor: grabbing; }
+
+    /* Floating Top Toolbar Pill (matches Smooth Terrain Studio) */
+    .toolbar {
       position: fixed;
-      bottom: 18px;
+      top: 14px;
       left: 50%;
       transform: translateX(-50%);
-      padding: 8px 16px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 5px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid rgba(15, 23, 42, 0.09);
+      box-shadow: 0 6px 22px rgba(15, 23, 42, 0.08);
+      z-index: 10;
+    }
+    .tool-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 34px;
+      padding: 0 13px;
+      border: none;
+      border-radius: 999px;
+      background: transparent;
+      color: #475569;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.14s ease, color 0.14s ease;
+    }
+    .tool-btn:hover {
+      background: rgba(15, 23, 42, 0.055);
+      color: #0f172a;
+    }
+    .tool-btn.active {
+      background: #14161a;
+      color: #ffffff;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.22);
+    }
+    .tool-btn svg {
+      width: 15px;
+      height: 15px;
+      flex-shrink: 0;
+    }
+    .divider {
+      width: 1px;
+      height: 20px;
+      background: rgba(15, 23, 42, 0.12);
+      margin: 0 3px;
+    }
+    .count-badge {
+      font-size: 12px;
+      font-weight: 600;
+      color: #475569;
+      padding: 0 10px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .hint {
+      position: fixed;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 7px 15px;
       border-radius: 999px;
       background: rgba(255, 255, 255, 0.9);
       border: 1px solid rgba(0, 0, 0, 0.08);
       box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
       color: #555;
-      font-size: 12.5px;
+      font-size: 12px;
       font-weight: 500;
       pointer-events: none;
-      transition: opacity 0.5s ease;
+      white-space: nowrap;
     }
-    .hint.hidden { opacity: 0; }
   </style>
 </head>
 <body>
+  <div class="toolbar" id="toolbar">
+    <button class="tool-btn active" data-tool="spawn" title="Left-click: Spawn • Right-click: Delete (1)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/><path d="M19 6v6M16 9h6"/>
+      </svg>
+      <span>Spawn</span>
+    </button>
+    <button class="tool-btn" data-tool="move" title="Click anywhere to command the group (2)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M4 21V4l14 4-14 4"/><circle cx="18" cy="19" r="2.2"/>
+      </svg>
+      <span>Move Group</span>
+    </button>
+    <div class="divider"></div>
+    <span class="count-badge" id="count-badge">1 guy</span>
+    <button class="tool-btn" id="btn-clear" title="Clear all little guys">
+      <span>Clear</span>
+    </button>
+  </div>
+
   <canvas id="stage"></canvas>
-  <div class="hint" id="hint">Click anywhere to move • Scroll to zoom • Right-drag to pan</div>
+  <div class="hint" id="hint">Left-click: Spawn guy • Right-click: Delete guy • Scroll: Zoom • Space+drag: Pan</div>
 
   <script>
     (() => {
       const canvas = document.getElementById('stage');
       const ctx = canvas.getContext('2d');
       const hint = document.getElementById('hint');
+      const countBadge = document.getElementById('count-badge');
+      const toolBtns = Array.from(document.querySelectorAll('[data-tool]'));
+      const btnClear = document.getElementById('btn-clear');
 
       let W = 0, H = 0, DPR = 1;
       function resize() {
@@ -64,11 +149,7 @@
       resize();
 
       // Same 2.5D top-down studio camera as Smooth Terrain Studio
-      const camera = {
-        x: 0,
-        y: 0,
-        zoom: 1.0,
-      };
+      const camera = { x: 0, y: 0, zoom: 1.0 };
 
       function screenToWorld(sx, sy) {
         return {
@@ -77,45 +158,145 @@
         };
       }
 
-      // Small, smooth all-black character state
-      const guy = {
+      let activeTool = 'spawn'; // 'spawn' | 'move'
+      let spaceHeld = false;
+
+      function setTool(tool) {
+        activeTool = tool;
+        toolBtns.forEach((b) => b.classList.toggle('active', b.dataset.tool === tool));
+        if (tool === 'spawn') {
+          hint.textContent = 'Left-click: Spawn guy • Right-click: Delete guy • Scroll: Zoom • Space+drag: Pan';
+          canvas.style.cursor = 'crosshair';
+        } else {
+          hint.textContent = 'Click anywhere to send the group • Right-click: Delete guy • Scroll: Zoom • Space+drag: Pan';
+          canvas.style.cursor = 'pointer';
+        }
+      }
+
+      toolBtns.forEach((b) => b.addEventListener('click', () => setTool(b.dataset.tool)));
+
+      // Little guys array & group command state
+      const guys = [];
+      let nextId = 1;
+
+      const groupGoal = {
+        active: false,
         x: 0,
         y: 0,
-        scale: 0.308,      // 30% smaller cute little guy!
-        speed: 220,        // Constant movement rate (world px/sec)
-        facing: 1,         // +1 right, -1 left
-        facingBlend: 1,
-        targetX: null,
-        targetY: null,
-
-        // Rapid cartoony hopping (6 jumps/sec = 2x faster!)
-        moving: false,
-        hopPhase: 0,       // 0..1 within current jump
-        hopFreq: 6.0,      // 6 jumps per second!
-        hopSide: 1,        // Alternates +1 (right lean) and -1 (left lean) each jump — single direction per jump!
-        hopHeight: 15,     // Snappy little hop height in world px
-        landSquash: 0,
-
-        time: 0,
-        blinkTimer: 2.6,
-        blinkPhase: 0,
-      };
-
-      const pointer = {
-        sx: W * 0.62,
-        sy: H * 0.48,
-        wx: 120,
-        wy: -10,
-        leftDown: false,
-        panning: false,
-        panStartX: 0,
-        panStartY: 0,
-        camStartX: 0,
-        camStartY: 0,
+        placedAt: 0,
+        arrivedFade: 1, // 1 while walking, smoothly fades out when everyone arrives
+        pathStartX: 0,
+        pathStartY: 0,
       };
 
       const ripples = [];
       const puffs = [];
+
+      function updateCount() {
+        countBadge.textContent = guys.length === 1 ? '1 guy' : `${guys.length} guys`;
+      }
+
+      function createGuy(wx, wy) {
+        const g = {
+          id: nextId++,
+          x: wx,
+          y: wy,
+          scale: 0.308,
+          speed: 220,
+          facing: 1,
+          facingBlend: 1,
+
+          // Individual target in the group formation
+          targetX: null,
+          targetY: null,
+          slotOffsetX: 0,
+          slotOffsetY: 0,
+
+          // Rapid 6/s single-direction hops, no walk limb animation
+          moving: false,
+          hopPhase: Math.random(), // Slightly staggered hops so the group feels lively!
+          hopFreq: 6.0,
+          hopSide: Math.random() < 0.5 ? 1 : -1,
+          hopHeight: 15,
+          landSquash: 1.0, // Cute pop-in squash on spawn!
+
+          time: Math.random() * 10,
+          blinkTimer: 1.8 + Math.random() * 3.2,
+          blinkPhase: 0,
+        };
+        guys.push(g);
+        spawnPuffs(wx, wy, 4);
+        updateCount();
+        return g;
+      }
+
+      // Compute neat organic phyllotaxis/cluster formation offsets so they walk together as a cohesive group!
+      function assignGroupFormation(destX, destY) {
+        const n = guys.length;
+        if (n === 0) return;
+
+        // Sort guys by angle/distance from group center so they don't needlessly cross paths
+        let cx = 0, cy = 0;
+        for (let i = 0; i < n; i++) { cx += guys[i].x; cy += guys[i].y; }
+        cx /= n; cy /= n;
+
+        groupGoal.active = true;
+        groupGoal.x = destX;
+        groupGoal.y = destY;
+        groupGoal.placedAt = performance.now() / 1000;
+        groupGoal.arrivedFade = 1;
+        groupGoal.pathStartX = cx;
+        groupGoal.pathStartY = cy;
+
+        const goldenAngle = 2.39996323;
+        const spacing = 24;
+        for (let i = 0; i < n; i++) {
+          const g = guys[i];
+          if (i === 0) {
+            g.slotOffsetX = 0;
+            g.slotOffsetY = 0;
+          } else {
+            const r = spacing * Math.sqrt(i);
+            const ang = i * goldenAngle;
+            g.slotOffsetX = Math.cos(ang) * r;
+            g.slotOffsetY = Math.sin(ang) * r * 0.68; // slightly flattened for 2.5D perspective!
+          }
+          g.targetX = destX + g.slotOffsetX;
+          g.targetY = destY + g.slotOffsetY;
+        }
+      }
+
+      function deleteGuyAt(wx, wy) {
+        if (guys.length === 0) return false;
+        let bestIdx = -1;
+        let bestDist = 42 / Math.max(0.5, camera.zoom);
+        for (let i = 0; i < guys.length; i++) {
+          const g = guys[i];
+          // Hit center is slightly above feet (~24px up)
+          const d = Math.hypot(g.x - wx, (g.y - 24) - wy);
+          if (d < bestDist) {
+            bestDist = d;
+            bestIdx = i;
+          }
+        }
+        if (bestIdx !== -1) {
+          const removed = guys.splice(bestIdx, 1)[0];
+          spawnPuffs(removed.x, removed.y - 16, 6);
+          updateCount();
+          if (guys.length === 0) groupGoal.active = false;
+          return true;
+        }
+        return false;
+      }
+
+      btnClear.addEventListener('click', () => {
+        for (let i = 0; i < guys.length; i++) {
+          spawnPuffs(guys[i].x, guys[i].y - 14, 3);
+        }
+        guys.length = 0;
+        groupGoal.active = false;
+        updateCount();
+      });
 
       function spawnRipple(wx, wy) {
         ripples.push({ x: wx, y: wy, t: 0, dur: 0.42 });
@@ -124,22 +305,57 @@
       function spawnPuffs(wx, wy, count = 3) {
         for (let i = 0; i < count; i++) {
           const ang = Math.random() * Math.PI * 2;
-          const spd = 14 + Math.random() * 24;
+          const spd = 14 + Math.random() * 26;
           puffs.push({
-            x: wx + (Math.random() - 0.5) * 8,
-            y: wy + (Math.random() - 0.5) * 3,
+            x: wx + (Math.random() - 0.5) * 10,
+            y: wy + (Math.random() - 0.5) * 5,
             vx: Math.cos(ang) * spd,
-            vy: Math.sin(ang) * spd * 0.4 - 4,
-            r: 2.2 + Math.random() * 2.5,
+            vy: Math.sin(ang) * spd * 0.45 - 5,
+            r: 2.4 + Math.random() * 2.8,
             t: 0,
-            dur: 0.22 + Math.random() * 0.12,
+            dur: 0.24 + Math.random() * 0.14,
           });
         }
       }
 
+      // Start with 1 little guy in the center
+      createGuy(0, 0);
+
+      const pointer = {
+        sx: W * 0.62,
+        sy: H * 0.48,
+        wx: 120,
+        wy: -10,
+        leftDown: false,
+        rightDown: false,
+        panning: false,
+        panStartX: 0,
+        panStartY: 0,
+        camStartX: 0,
+        camStartY: 0,
+      };
+
       window.addEventListener('contextmenu', (e) => e.preventDefault());
 
-      window.addEventListener('pointermove', (e) => {
+      window.addEventListener('keydown', (e) => {
+        if (e.code === 'Space') {
+          spaceHeld = true;
+          canvas.style.cursor = 'grab';
+        } else if (e.key === '1') {
+          setTool('spawn');
+        } else if (e.key === '2') {
+          setTool('move');
+        }
+      });
+
+      window.addEventListener('keyup', (e) => {
+        if (e.code === 'Space') {
+          spaceHeld = false;
+          if (!pointer.panning) setTool(activeTool);
+        }
+      });
+
+      canvas.addEventListener('pointermove', (e) => {
         pointer.sx = e.clientX;
         pointer.sy = e.clientY;
         if (pointer.panning) {
@@ -149,41 +365,61 @@
         const w = screenToWorld(e.clientX, e.clientY);
         pointer.wx = w.x;
         pointer.wy = w.y;
-        if (pointer.leftDown) {
-          guy.targetX = w.x;
-          guy.targetY = w.y;
+
+        if (pointer.rightDown) {
+          deleteGuyAt(w.x, w.y);
+        } else if (pointer.leftDown && activeTool === 'move' && !pointer.panning) {
+          assignGroupFormation(w.x, w.y);
         }
       });
 
-      window.addEventListener('pointerdown', (e) => {
+      canvas.addEventListener('pointerdown', (e) => {
         pointer.sx = e.clientX;
         pointer.sy = e.clientY;
         const w = screenToWorld(e.clientX, e.clientY);
         pointer.wx = w.x;
         pointer.wy = w.y;
 
-        if (e.button === 2 || e.button === 1) {
+        if (e.button === 1 || (e.button === 0 && spaceHeld)) {
           pointer.panning = true;
           pointer.panStartX = e.clientX;
           pointer.panStartY = e.clientY;
           pointer.camStartX = camera.x;
           pointer.camStartY = camera.y;
+          canvas.classList.add('panning');
           return;
         }
 
-        pointer.leftDown = true;
-        guy.targetX = w.x;
-        guy.targetY = w.y;
-        hint.classList.add('hidden');
-        spawnRipple(w.x, w.y);
+        // Right-click ALWAYS deletes little guys!
+        if (e.button === 2) {
+          pointer.rightDown = true;
+          deleteGuyAt(w.x, w.y);
+          return;
+        }
+
+        if (e.button === 0) {
+          pointer.leftDown = true;
+          if (activeTool === 'spawn') {
+            createGuy(w.x, w.y);
+            spawnRipple(w.x, w.y);
+          } else {
+            assignGroupFormation(w.x, w.y);
+            spawnRipple(w.x, w.y);
+          }
+        }
       });
 
       window.addEventListener('pointerup', (e) => {
-        if (e.button === 2 || e.button === 1) pointer.panning = false;
-        else pointer.leftDown = false;
+        if (e.button === 1 || pointer.panning) {
+          pointer.panning = false;
+          canvas.classList.remove('panning');
+          if (!spaceHeld) setTool(activeTool);
+        }
+        if (e.button === 2) pointer.rightDown = false;
+        if (e.button === 0) pointer.leftDown = false;
       });
 
-      window.addEventListener('wheel', (e) => {
+      canvas.addEventListener('wheel', (e) => {
         e.preventDefault();
         const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
         const before = screenToWorld(e.clientX, e.clientY);
@@ -197,11 +433,9 @@
       }, { passive: false });
 
       function drawBaseplate() {
-        // Same crisp white studio baseplate as Smooth Terrain Studio
         ctx.fillStyle = '#f7f8fa';
         ctx.fillRect(0, 0, W, H);
 
-        // Subtle infinite studio dot/grid pattern in world space
         const step = 64;
         const left = camera.x - (W * 0.5) / camera.zoom;
         const right = camera.x + (W * 0.5) / camera.zoom;
@@ -228,21 +462,111 @@
           ctx.lineTo(right, y);
         }
         ctx.stroke();
+        ctx.restore();
+      }
+
+      // Draw the animated dotted path from the moving group to the destination + cute little waypoint icon!
+      function drawDottedPathAndIcon(nowSec) {
+        if (!groupGoal.active || groupGoal.arrivedFade <= 0.01) return;
+
+        // Compute live group centroid of moving guys (or all guys)
+        let cx = 0, cy = 0, count = 0;
+        for (let i = 0; i < guys.length; i++) {
+          if (guys[i].targetX !== null) {
+            cx += guys[i].x;
+            cy += guys[i].y;
+            count++;
+          }
+        }
+        if (count === 0 && guys.length > 0) {
+          for (let i = 0; i < guys.length; i++) { cx += guys[i].x; cy += guys[i].y; }
+          count = guys.length;
+        }
+        if (count === 0) return;
+        cx /= count;
+        cy /= count;
+
+        const gx = groupGoal.x;
+        const gy = groupGoal.y;
+        const alpha = groupGoal.arrivedFade;
+
+        // 1. Crisp animated dotted path from group center to destination!
+        const dist = Math.hypot(gx - cx, gy - cy);
+        if (dist > 10) {
+          ctx.save();
+          ctx.strokeStyle = `rgba(20, 24, 34, ${(0.36 * alpha).toFixed(3)})`;
+          ctx.lineWidth = 2.6;
+          ctx.lineCap = 'round';
+          ctx.setLineDash([2, 10]);
+          ctx.lineDashOffset = -(nowSec * 42);
+          ctx.beginPath();
+          ctx.moveTo(cx, cy);
+          ctx.lineTo(gx, gy);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.restore();
+        }
+
+        // 2. Cute little destination pin/flag icon right where you clicked!
+        const bob = Math.sin(nowSec * 5.2) * 2.5;
+        const popAge = Math.min(1, (nowSec - groupGoal.placedAt) / 0.18);
+        const popScale = popAge < 1 ? 0.5 + 0.5 * (1 - Math.pow(1 - popAge, 3)) : 1;
+
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.translate(gx, gy);
+
+        // Ground target ring
+        ctx.strokeStyle = 'rgba(20, 24, 34, 0.32)';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 12 * popScale, 5.2 * popScale, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = 'rgba(20, 24, 34, 0.14)';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 5.5 * popScale, 2.4 * popScale, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Floating little flag/pin icon above the ring
+        ctx.translate(0, -4 + bob);
+        ctx.scale(popScale, popScale);
+
+        // Pole
+        ctx.strokeStyle = '#14161a';
+        ctx.lineWidth = 2.4;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(0, -22);
+        ctx.stroke();
+
+        // Little pennant flag
+        ctx.fillStyle = '#14161a';
+        ctx.beginPath();
+        ctx.moveTo(0, -22);
+        ctx.lineTo(14, -17.5);
+        ctx.lineTo(0, -12.5);
+        ctx.closePath();
+        ctx.fill();
+
+        // Tiny white dot accent on flag
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(4.5, -17.3, 1.7, 0, Math.PI * 2);
+        ctx.fill();
 
         ctx.restore();
       }
 
-      function drawGuy() {
-        // Current hop arc (0..1 -> 0 at takeoff & landing, 1 at peak)
+      function drawGuy(guy) {
         const arc = guy.moving ? 4 * guy.hopPhase * (1 - guy.hopPhase) : 0;
         const airY = guy.hopHeight * arc;
 
-        // Single clean direction per jump (no multi-direction midair wiggle!):
-        // Smoothly leans & arcs out to ONE side (hopSide) and lands cleanly back in the middle!
+        // Single clean direction per jump (no multi-direction midair wiggle)
         const singleArcSway = arc * 6.5 * guy.hopSide;
         const singleArcTilt = arc * 0.22 * guy.hopSide;
 
-        // Snappy cartoony squash & stretch
         let scaleX = 1;
         let scaleY = 1;
         if (guy.moving) {
@@ -268,7 +592,7 @@
 
         const sc = guy.scale;
 
-        // 1. Soft ground shadow (stays on the baseplate under his feet)
+        // 1. Soft ground shadow
         const shadowScale = Math.max(0.55, 1 - airY / 65);
         ctx.save();
         ctx.translate(guy.x + singleArcSway * 0.25, guy.y + 2 * sc);
@@ -278,7 +602,7 @@
         ctx.fill();
         ctx.restore();
 
-        // 2. Smooth all-black character (zero fuzz!)
+        // 2. Smooth all-black character (zero fuzz, zero walk limb animation)
         const drawX = guy.x + singleArcSway;
         const drawY = guy.y - airY;
         const flipX = guy.facingBlend;
@@ -295,9 +619,8 @@
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
 
-        // --- Simple static noodle legs + cute flat-bottomed feet (no walk animation) ---
+        // Static noodle legs + feet
         ctx.lineWidth = 7.2;
-        // Back/left leg
         ctx.beginPath();
         ctx.moveTo(-12, -36);
         ctx.bezierCurveTo(-10, -18, -14, -8, -16, -3);
@@ -308,7 +631,6 @@
         ctx.lineTo(-4, -2);
         ctx.stroke();
 
-        // Front/right leg
         ctx.lineWidth = 7.2;
         ctx.beginPath();
         ctx.moveTo(12, -36);
@@ -320,9 +642,8 @@
         ctx.lineTo(20, -2);
         ctx.stroke();
 
-        // --- Simple static noodle arms + round ball hands (no walk animation) ---
+        // Static noodle arms + round hands
         ctx.lineWidth = 7.2;
-        // Left arm
         ctx.beginPath();
         ctx.moveTo(-13, -100);
         ctx.bezierCurveTo(-36, -94, -46, -80, -45, -62);
@@ -331,7 +652,6 @@
         ctx.arc(-45, -60, 7.0, 0, Math.PI * 2);
         ctx.fill();
 
-        // Right arm
         ctx.beginPath();
         ctx.moveTo(13, -100);
         ctx.bezierCurveTo(36, -94, 46, -80, 45, -62);
@@ -340,38 +660,34 @@
         ctx.arc(45, -60, 7.0, 0, Math.PI * 2);
         ctx.fill();
 
-        // --- 3 Smooth Stacked All-Black Balls (no fuzz!) ---
-        // 1. Bottom belly/hip ball
+        // 3 smooth stacked black balls
         ctx.beginPath();
         ctx.ellipse(-1, -58, 31, 29, 0, 0, Math.PI * 2);
         ctx.fill();
 
-        // 2. Middle chest ball
         ctx.beginPath();
         ctx.ellipse(0, -98, 19, 17, 0, 0, Math.PI * 2);
         ctx.fill();
 
-        // 3. Round head ball + smooth little nose nub
         const headX = 1;
         const headY = -136;
         ctx.beginPath();
         ctx.ellipse(headX, headY, 28, 26.5, 0, 0, Math.PI * 2);
         ctx.fill();
 
-        // Smooth nose nub sticking out to the right
+        // Smooth nose nub
         ctx.lineWidth = 12.5;
         ctx.beginPath();
         ctx.moveTo(headX + 21, headY + 3);
         ctx.lineTo(headX + 37, headY + 3.5);
         ctx.stroke();
 
-        // --- ONE BIG SIMPLE EYE always looking at the cursor ---
+        // ONE BIG SIMPLE EYE always looking at the cursor
         const eyeLocalX = headX + 2.5;
         const eyeLocalY = headY - 2;
         const eyeRx = 14.8;
         const eyeRy = 15.6;
 
-        // World position of eye center so pupil points accurately at cursor
         const eyeWorldX = drawX + eyeLocalX * flipX * scaleX * sc;
         const eyeWorldY = drawY + eyeLocalY * scaleY * sc;
         const lookDx = (pointer.wx - eyeWorldX) * (flipX >= 0 ? 1 : -1);
@@ -408,76 +724,113 @@
       function tick(now) {
         const dt = Math.min(0.05, (now - lastTime) / 1000);
         lastTime = now;
-        guy.time += dt;
+        const nowSec = now / 1000;
 
-        // Update constant-rate movement toward clicked target
-        if (guy.targetX !== null) {
-          const dx = guy.targetX - guy.x;
-          const dy = guy.targetY - guy.y;
-          const dist = Math.hypot(dx, dy);
-          const step = guy.speed * dt;
+        let anyMoving = false;
 
-          if (dist <= step) {
-            guy.x = guy.targetX;
-            guy.y = guy.targetY;
-            guy.targetX = null;
-            guy.targetY = null;
-            if (guy.moving) {
-              guy.moving = false;
-              guy.hopPhase = 0;
-              guy.landSquash = 1.0;
-              spawnPuffs(guy.x, guy.y, 3);
+        // 1. Move each guy at a constant speed toward their group formation slot
+        for (let i = 0; i < guys.length; i++) {
+          const g = guys[i];
+          g.time += dt;
+
+          if (g.targetX !== null) {
+            const dx = g.targetX - g.x;
+            const dy = g.targetY - g.y;
+            const dist = Math.hypot(dx, dy);
+            const step = g.speed * dt;
+
+            if (dist <= step) {
+              g.x = g.targetX;
+              g.y = g.targetY;
+              g.targetX = null;
+              g.targetY = null;
+              if (g.moving) {
+                g.moving = false;
+                g.hopPhase = 0;
+                g.landSquash = 1.0;
+                spawnPuffs(g.x, g.y, 2);
+              }
+            } else {
+              anyMoving = true;
+              g.x += (dx / dist) * step;
+              g.y += (dy / dist) * step;
+              if (Math.abs(dx) > 2) g.facing = dx >= 0 ? 1 : -1;
+
+              if (!g.moving) {
+                g.moving = true;
+                g.hopPhase = Math.random() * 0.25;
+              }
+
+              g.hopPhase += dt * g.hopFreq;
+              if (g.hopPhase >= 1) {
+                g.hopPhase -= Math.floor(g.hopPhase);
+                g.hopSide *= -1;
+                if (guys.length <= 24 || Math.random() < 0.35) spawnPuffs(g.x, g.y, 1);
+              }
             }
           } else {
-            // Smooth constant-speed movement!
-            guy.x += (dx / dist) * step;
-            guy.y += (dy / dist) * step;
-            if (Math.abs(dx) > 2) guy.facing = dx >= 0 ? 1 : -1;
+            const dx = pointer.wx - g.x;
+            if (Math.abs(dx) > 8) g.facing = dx >= 0 ? 1 : -1;
+            if (g.landSquash > 0) g.landSquash = Math.max(0, g.landSquash - dt * 7.5);
+          }
 
-            if (!guy.moving) {
-              guy.moving = true;
-              guy.hopPhase = 0;
-              spawnPuffs(guy.x, guy.y, 2);
-            }
+          g.facingBlend += (g.facing - g.facingBlend) * Math.min(1, dt * 18);
+          if (Math.abs(g.facingBlend) < 0.08) g.facingBlend = g.facing * 0.08;
 
-            // Advance rapid 3-jumps-per-second hop cycle
-            guy.hopPhase += dt * guy.hopFreq;
-            if (guy.hopPhase >= 1) {
-              guy.hopPhase -= Math.floor(guy.hopPhase);
-              guy.hopSide *= -1; // Alternate right/left on each new jump (1 direction per jump!)
-              spawnPuffs(guy.x, guy.y, 3);
+          if (g.blinkPhase > 0) {
+            g.blinkPhase += dt * 8.0;
+            if (g.blinkPhase >= 1) g.blinkPhase = 0;
+          } else {
+            g.blinkTimer -= dt;
+            if (g.blinkTimer <= 0) {
+              g.blinkPhase = 0.01;
+              g.blinkTimer = 2.2 + Math.random() * 3.4;
             }
           }
-        } else {
-          // Idle: face cursor smoothly
-          const dx = pointer.wx - guy.x;
-          if (Math.abs(dx) > 8) guy.facing = dx >= 0 ? 1 : -1;
-          if (guy.landSquash > 0) guy.landSquash = Math.max(0, guy.landSquash - dt * 7.5);
         }
 
-        guy.facingBlend += (guy.facing - guy.facingBlend) * Math.min(1, dt * 18);
-        if (Math.abs(guy.facingBlend) < 0.08) guy.facingBlend = guy.facing * 0.08;
+        // 2. Gentle crowd separation so guys stay nicely spaced in a group without stacking!
+        const minSep = 22;
+        for (let i = 0; i < guys.length; i++) {
+          for (let j = i + 1; j < guys.length; j++) {
+            const a = guys[i];
+            const b = guys[j];
+            const dx = b.x - a.x;
+            const dy = (b.y - a.y) * 1.35;
+            const d = Math.hypot(dx, dy);
+            if (d > 0.001 && d < minSep) {
+              const push = (minSep - d) * 0.14;
+              const ux = dx / d;
+              const uy = dy / d;
+              a.x -= ux * push;
+              a.y -= (uy * push) / 1.35;
+              b.x += ux * push;
+              b.y += (uy * push) / 1.35;
+            }
+          }
+        }
 
-        // Occasional quick blink
-        if (guy.blinkPhase > 0) {
-          guy.blinkPhase += dt * 8.0;
-          if (guy.blinkPhase >= 1) guy.blinkPhase = 0;
-        } else {
-          guy.blinkTimer -= dt;
-          if (guy.blinkTimer <= 0) {
-            guy.blinkPhase = 0.01;
-            guy.blinkTimer = 2.4 + Math.random() * 3.0;
+        // Fade out the destination icon & dotted path smoothly once the group arrives
+        if (groupGoal.active) {
+          if (anyMoving) {
+            groupGoal.arrivedFade = Math.min(1, groupGoal.arrivedFade + dt * 6);
+          } else {
+            groupGoal.arrivedFade = Math.max(0, groupGoal.arrivedFade - dt * 2.2);
+            if (groupGoal.arrivedFade <= 0.01) groupGoal.active = false;
           }
         }
 
         // Draw white baseplate
         drawBaseplate();
 
-        // Draw world-space elements (ripples, puffs, character)
+        // Draw world-space elements
         ctx.save();
         ctx.translate(W * 0.5, H * 0.5);
         ctx.scale(camera.zoom, camera.zoom);
         ctx.translate(-camera.x, -camera.y);
+
+        // Dotted path & little clicked destination icon
+        drawDottedPathAndIcon(nowSec);
 
         // Click ripples
         for (let i = ripples.length - 1; i >= 0; i--) {
@@ -492,7 +845,7 @@
           ctx.stroke();
         }
 
-        // Landing dust puffs
+        // Landing / spawn / delete dust puffs
         for (let i = puffs.length - 1; i >= 0; i--) {
           const p = puffs[i];
           p.t += dt / p.dur;
@@ -506,9 +859,13 @@
           ctx.fill();
         }
 
-        drawGuy();
-        ctx.restore();
+        // Y-sort little guys so front guys cleanly overlap back guys in 2.5D!
+        const sorted = guys.slice().sort((a, b) => a.y - b.y);
+        for (let i = 0; i < sorted.length; i++) {
+          drawGuy(sorted[i]);
+        }
 
+        ctx.restore();
         requestAnimationFrame(tick);
       }
       requestAnimationFrame(tick);
