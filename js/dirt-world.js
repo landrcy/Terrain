@@ -19,7 +19,7 @@
   const PAD_CELLS = 10;     // 80px overlap margin around chunk so elevated cliffs/shadows never clip at edges
   const PAD_WORLD = PAD_CELLS * CELL;
   const GRID_PAD = GRID + PAD_CELLS * 2;
-  const MAX_CACHED_CHUNKS = 72;
+  const MAX_CACHED_CHUNKS = 320; // Large chunk cache (never evicts visible chunks -> zero flashing!)
 
   const canvas = document.getElementById('dirt-canvas');
   const ctx = canvas.getContext('2d');
@@ -53,6 +53,8 @@
   function initNoise(seed) {
     state.seed = seed;
     state.noise = new global.TerrainNoise.Noise2D(seed);
+    state.warpNoise = new global.TerrainNoise.Noise2D(seed + 4219);
+    state.biomeNoise = new global.TerrainNoise.Noise2D(seed + 8837);
     state.chunkCache.clear();
   }
 
@@ -65,10 +67,23 @@
 
   function sampleDirtHeight(wx, wy) {
     const g = state.noise;
-    const n1 = g.sample(wx * 0.0024, wy * 0.0024);
-    const n2 = g.sample(wx * 0.0056 + 43.7, wy * 0.0056 - 29.1) * 0.46;
-    const n3 = g.sample(wx * 0.0118 - 17.3, wy * 0.0118 + 51.9) * 0.18;
-    return n1 + n2 + n3;
+    const w = state.warpNoise;
+    const b = state.biomeNoise;
+
+    // Domain warping twists and curves hill ranges organically so terrain never looks repetitive
+    const warpX = w.sample(wx * 0.0022 + 13.4, wy * 0.0022 - 7.9) * 145;
+    const warpY = w.sample(wx * 0.0022 - 29.1, wy * 0.0022 + 41.6) * 145;
+    const px = wx + warpX;
+    const py = wy + warpY;
+
+    // Regional biome variation: wide plains, clusters of small mounds, and massive 4-tier dirt ridges
+    const region = b.sample(wx * 0.0011 - 5.2, wy * 0.0011 + 19.7); // [-1..1]
+    const n1 = g.sample(px * 0.0026, py * 0.0026);
+    const n2 = g.sample(px * 0.0062 + 43.7, py * 0.0062 - 29.1) * 0.52;
+    const n3 = g.sample(px * 0.0135 - 17.3, py * 0.0135 + 51.9) * 0.24;
+    const ridge = (1.0 - Math.abs(g.sample(px * 0.0038 + 88.2, py * 0.0038 - 64.5))) * 0.28 - 0.14;
+
+    return n1 + n2 + n3 + ridge + region * 0.22;
   }
 
   // ---------------------------------------------------------------------------
@@ -500,8 +515,12 @@
     if (state.chunkCache.size <= MAX_CACHED_CHUNKS) return;
     const arr = Array.from(state.chunkCache.entries()).sort((a, b) => a[1].lastUsed - b[1].lastUsed);
     const toDrop = arr.length - MAX_CACHED_CHUNKS;
-    for (let i = 0; i < toDrop; i++) {
+    let dropped = 0;
+    for (let i = 0; i < arr.length && dropped < toDrop; i++) {
+      // NEVER evict a chunk currently visible on screen (eliminates flashing completely!)
+      if (arr[i][1].lastUsed >= state.frameCount - 2) break;
       state.chunkCache.delete(arr[i][0]);
+      dropped++;
     }
   }
 
@@ -532,14 +551,15 @@
     const minY = -state.cam.y / zy;
     const maxY = (state.viewH - state.cam.y) / zy;
 
-    const cx0 = Math.floor(minX / TILE_WORLD) - 1;
-    const cx1 = Math.floor(maxX / TILE_WORLD) + 1;
-    const cy0 = Math.floor(minY / TILE_WORLD) - 1;
-    const cy1 = Math.floor(maxY / TILE_WORLD) + 1;
+    // Wider pre-load margin (2 chunks beyond screen edge) so panning feels instant!
+    const cx0 = Math.floor(minX / TILE_WORLD) - 2;
+    const cx1 = Math.floor(maxX / TILE_WORLD) + 2;
+    const cy0 = Math.floor(minY / TILE_WORLD) - 2;
+    const cy1 = Math.floor(maxY / TILE_WORLD) + 2;
 
-    // Bake at most 2 missing chunks per frame so panning NEVER stutters!
+    // Bake up to 4 missing chunks per frame (28 on initial load) so large views fill in smoothly without stutter
     let bakedThisFrame = 0;
-    const maxBakePerFrame = state.frameCount < 10 ? 12 : 2;
+    const maxBakePerFrame = state.frameCount < 8 ? 28 : 4;
 
     // Prioritize chunks closest to viewport center
     const midCx = (cx0 + cx1) * 0.5;
@@ -566,7 +586,7 @@
       evictOldChunks();
     }
 
-    // Draw frame: base dirt background + blazing-fast blitted chunk tiles!
+    // Draw frame: seamless full-dirt ground fallback + blazing-fast blitted chunk tiles!
     ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
     ctx.fillStyle = '#7a5738';
     ctx.fillRect(0, 0, state.viewW, state.viewH);
@@ -575,11 +595,19 @@
     ctx.translate(state.cam.x, state.cam.y);
     ctx.scale(zx, zy);
 
+    // Fill background with seamless dirt texture so even streaming edge chunks never flash blank!
+    if (!state.bgPattern) state.bgPattern = ctx.createPattern(state.dirtPatternTile, 'repeat');
+    if (state.bgPattern) {
+      ctx.fillStyle = state.bgPattern;
+      ctx.fillRect(minX - 20, minY - 20, maxX - minX + 40, maxY - minY + 40);
+      ctx.fillStyle = 'rgba(48, 28, 12, 0.13)';
+      ctx.fillRect(minX - 20, minY - 20, maxX - minX + 40, maxY - minY + 40);
+    }
+
     for (let cy = cy0; cy <= cy1; cy++) {
       for (let cx = cx0; cx <= cx1; cx++) {
         const entry = state.chunkCache.get(`${cx},${cy}`);
         if (entry) {
-          // +0.5px overlap prevents any subpixel hairline gaps at fractional zoom
           ctx.drawImage(entry.canvas, cx * TILE_WORLD, cy * TILE_WORLD, TILE_WORLD + 0.5, TILE_WORLD + 0.5);
         }
       }
@@ -627,7 +655,7 @@
     e.preventDefault();
     const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
     const prev = state.cam.zoom;
-    const next = Math.max(0.28, Math.min(2.6, prev * factor));
+    const next = Math.max(0.18, Math.min(2.6, prev * factor));
     const ratio = next / prev;
     state.cam.x = e.clientX - (e.clientX - state.cam.x) * ratio;
     state.cam.y = e.clientY - (e.clientY - state.cam.y) * ratio;
