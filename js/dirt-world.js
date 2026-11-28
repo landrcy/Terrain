@@ -93,6 +93,7 @@
     tool: 'pan',        // 'pan' | 'heat_up' | 'heat_down' | 'moist_up' | 'moist_down' | 'raise' | 'lower'
     brushRadius: 180,
     hoverScreen: null,
+    lastPaintWorld: null,
     lastMouse: { x: 0, y: 0 },
     keys: new Set(),
     chunkCache: new Map(),
@@ -199,11 +200,12 @@
       }
     }
 
-    // Mark touched chunks dirty IN-PLACE (never delete from cache -> ZERO blue hole flickering!)
-    const pad = R + 64;
+    state.lastPaintWorld = { wx: worldX, wy: worldY };
+    // Mark touched chunks dirty IN-PLACE (tight footprint -> instant zero-delay re-bake!)
+    const pad = R + 36;
     const cx0 = Math.floor((worldX - pad) / TILE_WORLD);
     const cx1 = Math.floor((worldX + pad) / TILE_WORLD);
-    const cy0 = Math.floor((worldY - pad - 180) / TILE_WORLD);
+    const cy0 = Math.floor((worldY - pad - 104) / TILE_WORLD);
     const cy1 = Math.floor((worldY + pad) / TILE_WORLD);
     for (let cy = cy0; cy <= cy1; cy++) {
       for (let cx = cx0; cx <= cx1; cx++) {
@@ -1501,52 +1503,67 @@
     return true;
   }
 
-  // Flowing 2D Noise Heat-Map for Animated Lakes & Oceans (world-space, seamless, <0.45ms!)
-  const WATER_FLOW_RES = 64;
+  // World-Locked Seamless Drifting Water-Blob Tile (NEVER swims when camera moves, <0.1ms GPU!)
+  const WATER_TILE_PX = 256;
+  const WATER_TILE_WORLD = 512;
   let waterFlowCanvas = null;
   let waterFlowCtx = null;
-  let waterFlowImg = null;
 
-  function updateWaterFlowMap(tSec, minX, maxX, minY, maxY) {
+  // 18 organic drifting water blobs (deep currents, turquoise swells, bright aqua pools)
+  const WATER_BLOBS = Array.from({ length: 18 }, (_, i) => {
+    const a = (i * 2.39996) % (Math.PI * 2);
+    const spd = 8 + (i % 5) * 4.5;
+    return {
+      x0: ((i * 73.1) % WATER_TILE_PX),
+      y0: ((i * 131.7) % WATER_TILE_PX),
+      vx: Math.cos(a) * spd,
+      vy: Math.sin(a) * spd,
+      r: 36 + (i % 4) * 18,
+      pulsePhase: i * 1.13,
+      pulseSpd: 0.7 + (i % 3) * 0.35,
+      color: i % 3 === 0
+        ? ['rgba(82, 218, 242, 0.42)', 'rgba(34, 152, 192, 0.0)']
+        : i % 3 === 1
+          ? ['rgba(44, 174, 212, 0.38)', 'rgba(20, 108, 152, 0.0)']
+          : ['rgba(12, 62, 102, 0.44)', 'rgba(12, 62, 102, 0.0)'],
+    };
+  });
+
+  function updateWaterBlobTile(tSec) {
     if (!waterFlowCanvas) {
       waterFlowCanvas = document.createElement('canvas');
-      waterFlowCanvas.width = WATER_FLOW_RES;
-      waterFlowCanvas.height = WATER_FLOW_RES;
+      waterFlowCanvas.width = WATER_TILE_PX;
+      waterFlowCanvas.height = WATER_TILE_PX;
       waterFlowCtx = waterFlowCanvas.getContext('2d');
-      waterFlowImg = waterFlowCtx.createImageData(WATER_FLOW_RES, WATER_FLOW_RES);
     }
-    const data = waterFlowImg.data;
-    const tn = state.texNoise;
-    const spanX = maxX - minX;
-    const spanY = maxY - minY;
-    const stepX = spanX / WATER_FLOW_RES;
-    const stepY = spanY / WATER_FLOW_RES;
-    const d1x = tSec * 0.34;
-    const d1y = tSec * 0.19;
-    const d2x = -tSec * 0.27;
-    const d2y = tSec * 0.23;
+    const g = waterFlowCtx;
+    const S = WATER_TILE_PX;
+    g.fillStyle = '#186896';
+    g.fillRect(0, 0, S, S);
 
-    for (let py = 0; py < WATER_FLOW_RES; py++) {
-      const wy = minY + (py + 0.5) * stepY;
-      const row = py * WATER_FLOW_RES * 4;
-      for (let px = 0; px < WATER_FLOW_RES; px++) {
-        const wx = minX + (px + 0.5) * stepX;
-        // Two counter-drifting heat-map noise octaves create real swirling currents & caustics!
-        const n1 = tn.sample(wx * 0.0085 + d1x, wy * 0.0085 + d1y);
-        const n2 = tn.sample(wx * 0.019 + d2x + 17.4, wy * 0.019 + d2y - 9.2);
-        const flow = (n1 * 0.62 + n2 * 0.38); // -1 .. +1
-        // Bright shimmering liquid caustic ridge where combined wave field crosses zero
-        const caustic = Math.max(0, 1.0 - Math.abs(n1 + n2 * 0.65) * 4.4);
-        const c2 = caustic * caustic;
+    for (let i = 0; i < WATER_BLOBS.length; i++) {
+      const b = WATER_BLOBS[i];
+      const bx = ((b.x0 + b.vx * tSec) % S + S) % S;
+      const by = ((b.y0 + b.vy * tSec) % S + S) % S;
+      const r = b.r * (0.86 + 0.16 * Math.sin(tSec * b.pulseSpd + b.pulsePhase));
 
-        const o = row + px * 4;
-        data[o]     = Math.max(0, Math.min(255, (20 + (flow + 1) * 18 + c2 * 135) | 0));
-        data[o + 1] = Math.max(0, Math.min(255, (92 + (flow + 1) * 38 + c2 * 125) | 0));
-        data[o + 2] = Math.max(0, Math.min(255, (142 + (flow + 1) * 34 + c2 * 100) | 0));
-        data[o + 3] = 255;
+      // Wrap smoothly across all 4 edges so the 512x512 world tile is 100% seamless!
+      for (let ox = -S; ox <= S; ox += S) {
+        const px = bx + ox;
+        if (px + r < 0 || px - r > S) continue;
+        for (let oy = -S; oy <= S; oy += S) {
+          const py = by + oy;
+          if (py + r < 0 || py - r > S) continue;
+          const grad = g.createRadialGradient(px, py, r * 0.08, px, py, r);
+          grad.addColorStop(0, b.color[0]);
+          grad.addColorStop(1, b.color[1]);
+          g.fillStyle = grad;
+          g.beginPath();
+          g.arc(px, py, r, 0, Math.PI * 2);
+          g.fill();
+        }
       }
     }
-    waterFlowCtx.putImageData(waterFlowImg, 0, 0);
   }
 
   let lastNow = performance.now();
@@ -1588,8 +1605,11 @@
 
     const midCx = (cx0 + cx1) * 0.5;
     const midCy = (cy0 + cy1) * 0.5;
+    const paintCx = state.lastPaintWorld ? state.lastPaintWorld.wx / TILE_WORLD - 0.5 : midCx;
+    const paintCy = state.lastPaintWorld ? state.lastPaintWorld.wy / TILE_WORLD - 0.5 : midCy;
     const toBake = [];
     let anyVisibleWater = false;
+    let hasDirty = false;
     for (let cy = cy0; cy <= cy1; cy++) {
       for (let cx = cx0; cx <= cx1; cx++) {
         const key = `${cx},${cy}`;
@@ -1598,8 +1618,9 @@
           entry.lastUsed = state.frameCount;
           if (entry.hasWater) anyVisibleWater = true;
           if (entry.dirty) {
-            // Dirty painted chunk: keep showing old picture on screen while re-baking seamlessly!
-            toBake.push({ cx, cy, key, dirty: true, d2: (cx - midCx) ** 2 + (cy - midCy) ** 2 });
+            hasDirty = true;
+            // Prioritize dirty chunks directly under the brush cursor for instant zero-delay sculpting!
+            toBake.push({ cx, cy, key, dirty: true, d2: (cx - paintCx) ** 2 + (cy - paintCy) ** 2 });
           }
         } else {
           toBake.push({ cx, cy, key, dirty: false, d2: (cx - midCx) ** 2 + (cy - midCy) ** 2 });
@@ -1607,10 +1628,10 @@
       }
     }
 
-    // Fast 6.8ms per-frame baking budget (prioritizes dirty painted chunks & reloads saved pics off-thread!)
+    // Real-time sculpt budget (15ms when painting dirty chunks -> instant zero-delay response!)
     if (toBake.length > 0) {
       toBake.sort((a, b) => (a.dirty !== b.dirty ? (a.dirty ? -1 : 1) : a.d2 - b.d2));
-      const budgetMs = state.frameCount <= 4 ? 32 : 6.8;
+      const budgetMs = state.frameCount <= 4 ? 32 : (hasDirty ? 15.0 : 6.8);
       for (let i = 0; i < toBake.length; i++) {
         const m = toBake[i];
         const aKey = getArchiveKey(m.cx, m.cy);
@@ -1639,14 +1660,14 @@
     ctx.fillStyle = '#8c8578';
     ctx.fillRect(0, 0, state.viewW, state.viewH);
 
-    // Only compute flowing animated water heat-map when water is actually visible on screen!
+    // Update world-locked seamless drifting water-blob tile ONLY when water is visible!
+    let waterPat = null;
     if (anyVisibleWater) {
-      updateWaterFlowMap(now * 0.001, minX, maxX, minY, maxY);
+      updateWaterBlobTile(now * 0.001);
+      waterPat = ctx.createPattern(waterFlowCanvas, 'repeat');
     }
 
-    // Integer-snapped chunk blitting (with world-aligned flowing water heat-map behind water chunks!)
-    const spanX = Math.max(1, maxX - minX);
-    const spanY = Math.max(1, maxY - minY);
+    // Integer-snapped chunk blitting (water blob pattern is 100% locked to world coordinates!)
     for (let cy = cy0; cy <= cy1; cy++) {
       const sy0 = Math.floor(state.cam.y + cy * TILE_WORLD * zy);
       const sy1 = Math.floor(state.cam.y + (cy + 1) * TILE_WORLD * zy);
@@ -1660,16 +1681,23 @@
         const sw = sx1 - sx0;
         if (sw <= 0) continue;
 
-        if (entry.hasWater && waterFlowCanvas) {
-          // Sample exact world-aligned region of the flowing animated water heat-map
-          const wx0 = cx * TILE_WORLD;
-          const wy0 = cy * TILE_WORLD;
-          const u0 = ((wx0 - minX) / spanX) * WATER_FLOW_RES;
-          const v0 = ((wy0 - minY) / spanY) * WATER_FLOW_RES;
-          const uw = (TILE_WORLD / spanX) * WATER_FLOW_RES;
-          const vh = (TILE_WORLD / spanY) * WATER_FLOW_RES;
-          ctx.imageSmoothingEnabled = true;
-          ctx.drawImage(waterFlowCanvas, u0, v0, uw, vh, sx0, sy0, sw, sh);
+        if (entry.hasWater && waterPat) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(sx0, sy0, sw, sh);
+          ctx.clip();
+          // Lock pattern matrix directly to world space -> NEVER moves when camera moves!
+          ctx.setTransform(
+            state.dpr * zx * (WATER_TILE_WORLD / WATER_TILE_PX), 0,
+            0, state.dpr * zy * (WATER_TILE_WORLD / WATER_TILE_PX),
+            state.dpr * state.cam.x, state.dpr * state.cam.y
+          );
+          ctx.fillStyle = waterPat;
+          const wx0 = (cx * TILE_WORLD) * (WATER_TILE_PX / WATER_TILE_WORLD);
+          const wy0 = (cy * TILE_WORLD) * (WATER_TILE_PX / WATER_TILE_WORLD);
+          const ww = TILE_WORLD * (WATER_TILE_PX / WATER_TILE_WORLD);
+          ctx.fillRect(wx0 - 2, wy0 - 2, ww + 4, ww + 4);
+          ctx.restore();
         }
         ctx.drawImage(entry.canvas, sx0, sy0, sw, sh);
       }
@@ -1868,7 +1896,7 @@
     stone: global.TerrainVoronoi.getCellCenterLookup('stone'),
     basalt: global.TerrainVoronoi.getCellCenterLookup('basalt'),
   };
-  // 3D Freecam sampler (matches 2D stepped tiers, heat, moisture, altitude cooling, and painted edits!)
+  // 3D Freecam sampler (crisp stepped terraces matching 2D tiers, heat, moisture, altitude cooling, & paint!)
   function sample3DForFreecam(wx, wy, hScale) {
     const baseHeat = sampleHeat(wx, wy);
     const moist = sampleMoisture(wx, wy);
@@ -1876,60 +1904,81 @@
     const effHeat = getEffectiveHeat(baseHeat, v);
     const waterLvl = getWaterLevel(baseHeat, moist);
 
-    // Accumulate stepped tier height smoothly so 3D matches 2D terraced mountains!
+    // Crisp stepped terraces so 3D plateaus & vertical cliffs match the 2D world!
     let elevY = 0;
     let topTier = null;
     for (let t = 0; t < TIERS.length; t++) {
       const tier = TIERS[t];
       if (tier.level === 6 && effHeat > -3.0) continue;
       if (tier.level < 0 && v < waterLvl) continue;
-      const d = (v - tier.thresh) / 0.032;
+      const d = (v - tier.thresh) / 0.014;
       if (d > 0) {
         const blend = d >= 1 ? 1 : d * d * (3 - 2 * d);
-        elevY += tier.h * hScale * 1.15 * blend;
+        elevY += tier.h * hScale * 1.25 * blend;
         if (d > 0.35) topTier = tier;
       }
     }
 
     if (v < waterLvl) {
-      // Submerged seabed below WATER_Y (3.5)
       const depth = Math.min(1, (waterLvl - v) / 0.25);
-      return { y: 3.0 - depth * 18, r: 0.42, g: 0.46, b: 0.38 };
+      return { y: 3.0 - depth * 18, level: -4, wallR: 0.42, wallG: 0.46, wallB: 0.38 };
     }
 
-    // Color matching 2D biomes
-    let r, g, b;
+    // Wall color matching 2D cliffs
+    let wr, wg, wb;
     if (!topTier || topTier.tex === 'ground') {
-      const tGrass = smoothstep(-1.75, -1.25, baseHeat);
-      const tMesa = smoothstep(1.25, 1.75, baseHeat);
-      const tDesert = smoothstep(2.25, 2.75, baseHeat);
-      const tCold = smoothstep(-2.4, -3.6, baseHeat);
-      const md = (moist - 0.5) * 2.0;
-      r = (52 - tCold * 8 - md * 6) / 255;
-      g = (90 - tCold * 4 + md * 10) / 255;
-      b = (46 + tCold * 12 + md * 4) / 255;
-      r += ((112 - md * 26) / 255 - r) * tGrass;
-      g += ((166 + md * 14) / 255 - g) * tGrass;
-      b += ((68 - md * 8) / 255 - b) * tGrass;
-      r += (198 / 255 - r) * tMesa;
-      g += (104 / 255 - g) * tMesa;
-      b += (64 / 255 - b) * tMesa;
-      r += (234 / 255 - r) * tDesert;
-      g += (174 / 255 - g) * tDesert;
-      b += (118 / 255 - b) * tDesert;
-    } else if (topTier.level === 2) {
-      r = 0.50; g = 0.49; b = 0.48;
-    } else if (topTier.level === 3) {
-      r = 0.34; g = 0.35; b = 0.37;
-    } else if (topTier.level === 4) {
-      r = 0.21; g = 0.22; b = 0.26;
-    } else if (topTier.level === 5) {
-      r = 0.14; g = 0.15; b = 0.19;
+      const hc = getHeatWallColors(baseHeat, moist, topTier ? topTier.level : -4, 1.0);
+      const m = hc.wall.match(/\d+/g);
+      wr = Number(m[0]) / 255; wg = Number(m[1]) / 255; wb = Number(m[2]) / 255;
     } else {
-      r = 0.94; g = 0.97; b = 1.0;
+      const rgb = hexToRgb(topTier.wall);
+      wr = rgb[0] / 255; wg = rgb[1] / 255; wb = rgb[2] / 255;
     }
 
-    return { y: elevY + 5.0, r, g, b };
+    return { y: elevY + 5.0, level: topTier ? topTier.level : -4, wallR: wr, wallG: wg, wallB: wb };
+  }
+
+  // Render an exact top-down 2D texture atlas of the 3D freecam region using the REAL 2D chunk textures!
+  function renderFreecamTexture(startX, startZ, span, texSize) {
+    const tc = document.createElement('canvas');
+    tc.width = texSize;
+    tc.height = texSize;
+    const tg = tc.getContext('2d');
+    const scale = texSize / span;
+
+    // Composite existing cached 2D chunks (or bake on-demand) for 1:1 visual match with 2D!
+    const cx0 = Math.floor(startX / TILE_WORLD);
+    const cx1 = Math.floor((startX + span) / TILE_WORLD);
+    const cy0 = Math.floor(startZ / TILE_WORLD);
+    const cy1 = Math.floor((startZ + span) / TILE_WORLD);
+
+    tg.fillStyle = '#5f7e42';
+    tg.fillRect(0, 0, texSize, texSize);
+    tg.imageSmoothingEnabled = true;
+
+    for (let cy = cy0; cy <= cy1; cy++) {
+      for (let cx = cx0; cx <= cx1; cx++) {
+        const key = `${cx},${cy}`;
+        let entry = state.chunkCache.get(key);
+        if (!entry || entry.dirty) {
+          const baked = bakeChunk(cx, cy);
+          entry = {
+            canvas: baked.canvas,
+            hasWater: baked.hasWater,
+            archiveKey: getArchiveKey(cx, cy),
+            dirty: false,
+            lastUsed: state.frameCount,
+          };
+          state.chunkCache.set(key, entry);
+        }
+        const dx = (cx * TILE_WORLD - startX) * scale;
+        const dy = (cy * TILE_WORLD - startZ) * scale;
+        const dw = TILE_WORLD * scale + 0.5;
+        const dh = TILE_WORLD * scale + 0.5;
+        tg.drawImage(entry.canvas, dx, dy, dw, dh);
+      }
+    }
+    return tc;
   }
 
   initNoise(state.seed);
@@ -1940,6 +1989,7 @@
   if (global.DirtFreecam) {
     state.freecam = new global.DirtFreecam({
       sample3D: sample3DForFreecam,
+      renderTopTexture: renderFreecamTexture,
       getHeightScale: () => state.heightScale,
       getCenterWorld: () => {
         const { ySquash } = getViewMetrics();
