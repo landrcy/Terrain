@@ -268,6 +268,12 @@
       </svg>
       <span>Arsenal</span>
     </button>
+    <button class="tool-btn" data-tool="bulk" title="Left-click/drag: Spawn Bulk (6-pack + huge floor-length arms + mega knockback punches!) • Right-click: Delete (K)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="5.5" r="3"/><path d="M5 9.5h14"/><path d="M5 9.5c-2 4-2 8-1 11.5"/><path d="M19 9.5c2 4 2 8 1 11.5"/><rect x="8.5" y="10" width="7" height="8" rx="1.5"/>
+      </svg>
+      <span>Bulk</span>
+    </button>
     <button class="tool-btn" data-tool="basalt" title="Left-drag: Paint Basalt • Right-drag: Erase Basalt • [ / ] Size (0)">
       <span class="basalt-chip"></span>
       <span>Basalt</span>
@@ -1035,10 +1041,10 @@
           sctx.strokeStyle = bodyColor;
           sctx.fillStyle = bodyColor;
         } else if (unitType === 'arsenal') {
-          // Flowing black-and-yellow Helldiver cape behind the body!
+          // Flowing black & team-shaded Helldiver cape behind the body!
           const capeDark = isFlash ? '#ffffff' : '#14171e';
-          const hdGold   = isFlash ? '#ffffff' : '#facc15';
-          const armorMid = isFlash ? '#ffffff' : '#262c38';
+          const teamHi   = isFlash ? '#ffffff' : `rgb(${tc.hi[0]}, ${tc.hi[1]}, ${tc.hi[2]})`;
+          const armorMid = isFlash ? '#ffffff' : '#333b48';
           sctx.fillStyle = capeDark;
           sctx.beginPath();
           sctx.moveTo(-14, -108);
@@ -1047,8 +1053,8 @@
           sctx.quadraticCurveTo(-18, -64, -6, -98);
           sctx.closePath();
           sctx.fill();
-          // Gold Helldiver stripe along cape hem
-          sctx.strokeStyle = hdGold;
+          // Team-shaded stripe along cape hem
+          sctx.strokeStyle = teamHi;
           sctx.lineWidth = 4.2;
           sctx.beginPath();
           sctx.moveTo(-59, -18);
@@ -1068,6 +1074,29 @@
           sctx.stroke();
           sctx.strokeStyle = bodyColor;
           sctx.fillStyle = bodyColor;
+        } else if (unitType === 'bulk') {
+          // MASSIVE muscular gorilla-like arms that hang all the way down to the floor!
+          sctx.lineWidth = 22;
+          sctx.beginPath();
+          sctx.moveTo(-22, -102);
+          sctx.bezierCurveTo(-58, -94, -68, -50, -60, -10);
+          sctx.stroke();
+          sctx.beginPath();
+          sctx.arc(-59, -8, 17, 0, Math.PI * 2);
+          sctx.fill();
+
+          sctx.beginPath();
+          sctx.moveTo(22, -102);
+          sctx.bezierCurveTo(60, -94, 70, -50, 62, -10);
+          sctx.stroke();
+          sctx.beginPath();
+          sctx.arc(61, -8, 17, 0, Math.PI * 2);
+          sctx.fill();
+          // Giant bulging shoulder delts
+          sctx.beginPath();
+          sctx.ellipse(-34, -102, 18, 15, -0.2, 0, Math.PI * 2);
+          sctx.ellipse(34, -102, 18, 15, 0.2, 0, Math.PI * 2);
+          sctx.fill();
         } else if (isHobbit) {
           sctx.beginPath();
           sctx.moveTo(-16, -78);
@@ -1152,21 +1181,45 @@
           sctx.stroke();
         }
 
-        // Arsenal Helldiver Armour + Rotary Minigun (drawn over body so armor & gun pop!)
+        // Bulk's defined 6-pack abs + pecs!
+        if (unitType === 'bulk' && !isFlash) {
+          const abDark = `rgb(${tc.outHi[0]}, ${tc.outHi[1]}, ${tc.outHi[2]})`;
+          sctx.strokeStyle = abDark;
+          sctx.lineCap = 'round';
+          sctx.lineWidth = 3.2;
+          // Broad pec line
+          sctx.beginPath();
+          sctx.moveTo(-22, -96);
+          sctx.quadraticCurveTo(-10, -90, 0, -94);
+          sctx.quadraticCurveTo(10, -90, 22, -96);
+          sctx.stroke();
+          // 6-pack abs (2 columns x 3 rows)
+          sctx.fillStyle = abDark;
+          const abRows = [-82, -68, -54];
+          for (let r = 0; r < 3; r++) {
+            sctx.beginPath();
+            sctx.roundRect(-14, abRows[r], 11.5, 9.5, 3.5);
+            sctx.roundRect(2.5, abRows[r], 11.5, 9.5, 3.5);
+            sctx.fill();
+          }
+        }
+
+        // Arsenal Helldiver Armour + Rotary Minigun (black, grey, and team red/blue shades!)
         if (unitType === 'arsenal') {
-          const armorDark = isFlash ? '#ffffff' : '#151921';
-          const armorMid  = isFlash ? '#ffffff' : '#2a313e';
-          const hdGold    = isFlash ? '#ffffff' : '#facc15';
+          const armorDark = isFlash ? '#ffffff' : '#14171e';
+          const armorMid  = isFlash ? '#ffffff' : '#333b48';
           const steel     = isFlash ? '#ffffff' : '#64748b';
           const teamMain  = isFlash ? '#ffffff' : `rgb(${tc.hi[0]}, ${tc.hi[1]}, ${tc.hi[2]})`;
+          const teamDark  = isFlash ? '#ffffff' : `rgb(${tc.outHi[0]}, ${tc.outHi[1]}, ${tc.outHi[2]})`;
+          const teamGlow  = isFlash ? '#ffffff' : `rgb(${Math.min(255, tc.hi[0] + 65)}, ${Math.min(255, tc.hi[1] + 65)}, ${Math.min(255, tc.hi[2] + 65)})`;
 
           // Heavy Helldiver chestplate & waist armor
           sctx.fillStyle = armorDark;
           sctx.beginPath();
           sctx.roundRect(-27, -108, 54, 52, 12);
           sctx.fill();
-          // Gold diagonal Helldiver chest stripes + team badge
-          sctx.strokeStyle = hdGold;
+          // Team-shaded chest stripes + badge
+          sctx.strokeStyle = teamMain;
           sctx.lineWidth = 4.0;
           sctx.beginPath();
           sctx.moveTo(-18, -96);
@@ -1174,18 +1227,22 @@
           sctx.moveTo(-14, -64);
           sctx.lineTo(14, -64);
           sctx.stroke();
+          sctx.fillStyle = teamDark;
+          sctx.beginPath();
+          sctx.arc(0, -80, 8.5, 0, Math.PI * 2);
+          sctx.fill();
           sctx.fillStyle = teamMain;
           sctx.beginPath();
-          sctx.arc(0, -80, 7.5, 0, Math.PI * 2);
+          sctx.arc(0, -80, 5.0, 0, Math.PI * 2);
           sctx.fill();
 
-          // Bulky armored shoulder pauldrons with yellow trim
+          // Bulky armored shoulder pauldrons with team trim
           sctx.fillStyle = armorMid;
           sctx.beginPath();
           sctx.ellipse(-25, -102, 15, 11, -0.25, 0, Math.PI * 2);
           sctx.ellipse(24, -102, 15, 11, 0.25, 0, Math.PI * 2);
           sctx.fill();
-          sctx.strokeStyle = hdGold;
+          sctx.strokeStyle = teamMain;
           sctx.lineWidth = 3.2;
           sctx.beginPath();
           sctx.arc(-25, -102, 11, Math.PI * 1.1, Math.PI * 1.9);
@@ -1194,19 +1251,19 @@
           sctx.arc(24, -102, 11, Math.PI * 1.1, Math.PI * 1.9);
           sctx.stroke();
 
-          // Iconic Helldiver Tactical Helmet with glowing yellow visor!
+          // Iconic Helldiver Tactical Helmet with glowing team-shaded visor!
           sctx.save();
           sctx.translate(headX, headY);
           sctx.fillStyle = armorDark;
           sctx.beginPath();
           sctx.arc(0, -2, 31.5, 0, Math.PI * 2);
           sctx.fill();
-          // Top crest ridge in Helldiver yellow
-          sctx.fillStyle = hdGold;
+          // Top crest ridge in team color
+          sctx.fillStyle = teamMain;
           sctx.beginPath();
           sctx.roundRect(-6, -34, 14, 11, 4);
           sctx.fill();
-          // Metallic face guard cheek plate
+          // Metallic grey face guard cheek plate
           sctx.fillStyle = armorMid;
           sctx.beginPath();
           sctx.moveTo(-26, 6);
@@ -1215,8 +1272,8 @@
           sctx.quadraticCurveTo(-22, 24, -26, 6);
           sctx.closePath();
           sctx.fill();
-          // Glowing golden Helldiver visor slit
-          sctx.fillStyle = hdGold;
+          // Glowing team-shaded Helldiver visor slit
+          sctx.fillStyle = teamMain;
           sctx.beginPath();
           sctx.moveTo(-10, -10);
           sctx.lineTo(29, -8);
@@ -1225,7 +1282,7 @@
           sctx.closePath();
           sctx.fill();
           // Bright visor highlight
-          sctx.fillStyle = isFlash ? '#ffffff' : '#fef9c3';
+          sctx.fillStyle = teamGlow;
           sctx.fillRect(6, -7, 16, 3.5);
           sctx.restore();
 
@@ -1237,7 +1294,7 @@
           sctx.beginPath();
           sctx.roundRect(-10, 8, 22, 18, 5);
           sctx.fill();
-          sctx.fillStyle = hdGold;
+          sctx.fillStyle = teamDark;
           sctx.fillRect(-4, 12, 10, 10);
           // Main minigun motor housing
           sctx.fillStyle = armorDark;
@@ -1263,7 +1320,7 @@
           sctx.fillStyle = armorDark;
           sctx.fillRect(36, -11, 6, 23);
           sctx.fillRect(62, -11, 7, 23);
-          sctx.fillStyle = hdGold;
+          sctx.fillStyle = teamMain;
           sctx.fillRect(64, -11, 2.5, 23);
           sctx.restore();
         }
@@ -1962,6 +2019,7 @@
         const isBomber = unitType === 'bomber';
         const isSavage = unitType === 'savage';
         const isArsenal = unitType === 'arsenal';
+        const isBulk = unitType === 'bulk';
         const g = {
           id: nextId++,
           team,
@@ -1972,14 +2030,14 @@
           vy: 0,
           moveVx: 0,
           moveVy: 0,
-          scale: isGiant ? 1.54 : isArsenal ? 0.36 : isShield ? 0.335 : isHobbit ? 0.277 : isZombie ? 0.285 : 0.308,
-          speed: isZombie ? (292 + Math.random() * 32) : isBomber ? (282 + Math.random() * 26) : isSavage ? (248 + Math.random() * 24) : isArsenal ? (82 + Math.random() * 12) : isGiant ? (132 + Math.random() * 10) : isShield ? (145 + Math.random() * 14) : (isRpg || isSniper) ? (150 + Math.random() * 15) : isHobbit ? (222 + Math.random() * 24) : (isArcher || isGun) ? (168 + Math.random() * 18) : (195 + Math.random() * 22),
+          scale: isGiant ? 1.54 : isBulk ? 0.42 : isArsenal ? 0.36 : isShield ? 0.335 : isHobbit ? 0.277 : isZombie ? 0.285 : 0.308,
+          speed: isZombie ? (292 + Math.random() * 32) : isBomber ? (282 + Math.random() * 26) : isSavage ? (248 + Math.random() * 24) : isArsenal ? (82 + Math.random() * 12) : isBulk ? (152 + Math.random() * 16) : isGiant ? (132 + Math.random() * 10) : isShield ? (145 + Math.random() * 14) : (isRpg || isSniper) ? (150 + Math.random() * 15) : isHobbit ? (222 + Math.random() * 24) : (isArcher || isGun) ? (168 + Math.random() * 18) : (195 + Math.random() * 22),
           facing: team === 'blue' ? 1 : -1,
           facingBlend: team === 'blue' ? 1 : -1,
 
           // Combat stats
-          hp: isGiant ? 1400 : isArsenal ? 420 : isShield ? 260 : isRpg ? 90 : isSavage ? 82 : isSniper ? 75 : isBomber ? 55 : isZombie ? 50 : isHobbit ? 42 : (isArcher || isGun) ? 80 : 100,
-          maxHp: isGiant ? 1400 : isArsenal ? 420 : isShield ? 260 : isRpg ? 90 : isSavage ? 82 : isSniper ? 75 : isBomber ? 55 : isZombie ? 50 : isHobbit ? 42 : (isArcher || isGun) ? 80 : 100,
+          hp: isGiant ? 1400 : isArsenal ? 420 : isBulk ? 340 : isShield ? 260 : isRpg ? 90 : isSavage ? 82 : isSniper ? 75 : isBomber ? 55 : isZombie ? 50 : isHobbit ? 42 : (isArcher || isGun) ? 80 : 100,
+          maxHp: isGiant ? 1400 : isArsenal ? 420 : isBulk ? 340 : isShield ? 260 : isRpg ? 90 : isSavage ? 82 : isSniper ? 75 : isBomber ? 55 : isZombie ? 50 : isHobbit ? 42 : (isArcher || isGun) ? 80 : 100,
           crackVariant: Math.floor(Math.random() * 4),
           attackCooldown: (isRpg || isSniper) ? (0.6 + Math.random() * 0.5) : (Math.random() * 0.25),
           lungeT: 0,
@@ -1991,6 +2049,10 @@
           leapVx: 0,
           leapVy: 0,
           leapCooldown: Math.random() * 0.3,
+          retreatTimer: 0,
+          retreatCheckTimer: 0.35 + Math.random() * 0.45,
+          retreatDx: 0,
+          retreatDy: 0,
           muzzleFlash: 0,
           hitFlash: 0,
           targetEnemy: null,
@@ -2000,9 +2062,9 @@
           // Hops
           moving: false,
           hopPhase: Math.random(),
-          hopFreq: isZombie ? 8.6 : isBomber ? 8.2 : isSavage ? 7.2 : isArsenal ? 3.0 : isGiant ? 2.1 : isShield ? 4.8 : isHobbit ? 7.2 : 6.0,
+          hopFreq: isZombie ? 8.6 : isBomber ? 8.2 : isSavage ? 7.2 : isArsenal ? 3.0 : isBulk ? 4.2 : isGiant ? 2.1 : isShield ? 4.8 : isHobbit ? 7.2 : 6.0,
           hopSide: Math.random() < 0.5 ? 1 : -1,
-          hopHeight: isGiant ? 34 : isArsenal ? 8 : isShield ? 12 : isHobbit ? 13 : isZombie ? 14 : 15,
+          hopHeight: isGiant ? 34 : isBulk ? 11 : isArsenal ? 8 : isShield ? 12 : isHobbit ? 13 : isZombie ? 14 : 15,
           landSquash: 1.0,
 
           time: Math.random() * 10,
@@ -2047,8 +2109,9 @@
           : activeTool === 'sniper' ? 'sniper'
           : activeTool === 'bomber' ? 'bomber'
           : activeTool === 'savage' ? 'savage'
-          : activeTool === 'arsenal' ? 'arsenal' : 'melee';
-        const spacing = isGiant ? 78 : activeTool === 'arsenal' ? 30 : (isHobbit || isZombie) ? 21 : 25;
+          : activeTool === 'arsenal' ? 'arsenal'
+          : activeTool === 'bulk' ? 'bulk' : 'melee';
+        const spacing = isGiant ? 78 : (activeTool === 'arsenal' || activeTool === 'bulk') ? 32 : (isHobbit || isZombie) ? 21 : 25;
         const wallPad = isGiant ? 32 : GUY_WALL_RADIUS;
 
         // Small brush -> single precise spawn right at cursor
@@ -2734,6 +2797,8 @@
           setTool('savage');
         } else if (e.key === 'a' || e.key === 'A') {
           setTool('arsenal');
+        } else if (e.key === 'k' || e.key === 'K') {
+          setTool('bulk');
         } else if (e.key === '0') {
           setTool('basalt');
         } else if (e.key === 'm' || e.key === 'M') {
@@ -3231,14 +3296,66 @@
               const isSniper = g.unitType === 'sniper';
               const isArsenal = g.unitType === 'arsenal';
               const isSavage = g.unitType === 'savage';
+              const isBulk = g.unitType === 'bulk';
               const isGiant = g.unitType === 'giant';
               const isHobbit = g.unitType === 'hobbit';
+              const isRanged = isArcher || isGun || isRpg || isSniper || isArsenal;
               const targetGiantBonus = nearest.unitType === 'giant' ? 42 : 0;
-              const ATTACK_RANGE = isSniper ? 1440 : isArcher ? 624 : isRpg ? 585 : isGun ? 532 : isArsenal ? 410 : isGiant ? (85 + targetGiantBonus) : (27 + targetGiantBonus);
+              const ATTACK_RANGE = isSniper ? 1440 : isArcher ? 624 : isRpg ? 585 : isGun ? 532 : isArsenal ? 410 : isGiant ? (85 + targetGiantBonus) : isBulk ? (36 + targetGiantBonus) : (27 + targetGiantBonus);
               const canShoot = (isArcher && bestDist <= ATTACK_RANGE) ||
                 ((isGun || isRpg || isSniper || isArsenal) && bestDist <= ATTACK_RANGE && hasLineOfSight(g.x, g.y, nearest.x, nearest.y, GUY_WALL_RADIUS));
 
-              if ((isHobbit || isSavage) && g.leapActive) {
+              // Ranged units sometimes panic & run away when a crowd of enemies gets close (cannot shoot while running!)
+              if (isRanged) {
+                if (g.retreatTimer > 0) {
+                  g.retreatTimer -= dt;
+                } else {
+                  g.retreatCheckTimer -= dt;
+                  if (g.retreatCheckTimer <= 0) {
+                    g.retreatCheckTimer = 0.45 + Math.random() * 0.35;
+                    let nearCount = 0;
+                    let ax = 0, ay = 0;
+                    forEachGuyInRadius(g.x, g.y, 138, (o) => {
+                      if (o.team === g.team || o.hp <= 0 || deadSet.has(o)) return;
+                      const odx = g.x - o.x, ody = g.y - o.y;
+                      const od = Math.hypot(odx, ody);
+                      if (od <= 138) {
+                        nearCount++;
+                        const inv = od > 0.001 ? 1 / od : 1;
+                        ax += odx * inv;
+                        ay += ody * inv;
+                      }
+                    });
+                    if (nearCount >= 3 && Math.random() < (nearCount >= 5 ? 0.65 : 0.42)) {
+                      const alen = Math.hypot(ax, ay);
+                      if (alen > 0.001) {
+                        g.retreatDx = ax / alen;
+                        g.retreatDy = ay / alen;
+                      } else {
+                        const a = Math.random() * Math.PI * 2;
+                        g.retreatDx = Math.cos(a);
+                        g.retreatDy = Math.sin(a);
+                      }
+                      g.retreatTimer = 0.70 + Math.random() * 0.55;
+                    }
+                  }
+                }
+              }
+
+              if (isRanged && g.retreatTimer > 0) {
+                // Fleeing from nearby enemy crowd — CANNOT shoot while running!
+                const hpFrac = Math.max(0, Math.min(1, g.hp / g.maxHp));
+                const hpSpeedMult = 0.70 + 0.30 * hpFrac;
+                g.x += g.retreatDx * g.speed * 1.08 * hpSpeedMult * dt;
+                g.y += g.retreatDy * g.speed * 1.08 * hpSpeedMult * dt;
+                if (Math.abs(g.retreatDx) > 0.08) g.facing = g.retreatDx >= 0 ? 1 : -1;
+                g.moving = true;
+                g.hopPhase += dt * g.hopFreq * 1.12 * hpSpeedMult;
+                if (g.hopPhase >= 1) {
+                  g.hopPhase -= Math.floor(g.hopPhase);
+                  g.hopSide *= -1;
+                }
+              } else if ((isHobbit || isSavage) && g.leapActive) {
                 // Mid-leap flying straight at the enemy!
                 g.x += g.leapVx * dt;
                 g.y += g.leapVy * dt;
@@ -3371,22 +3488,25 @@
                     } else {
                     g.attackCooldown = isZombieBase ? (0.22 + Math.random() * 0.08)
                       : (isSavage ? (0.25 + Math.random() * 0.10)
+                      : isBulk ? (0.60 + Math.random() * 0.16)
                       : isShield ? (0.48 + Math.random() * 0.16)
                       : isHobbit ? (0.34 + Math.random() * 0.14)
                       : (0.36 + Math.random() * 0.14)) / cdDiv;
 
                     const dmg = isZombieBase ? (9 + Math.random() * 4.5)
+                      : isBulk ? (44 + Math.random() * 14)
                       : isSavage ? (32 + Math.random() * 12)
                       : isShield ? (16 + Math.random() * 8)
                       : isHobbit ? (7 + Math.random() * 5)
                       : (20 + Math.random() * 10);
                     nearest.hp -= dmg;
                     nearest.hitFlash = 1.0;
-                    const kb = (isShield ? 360 : isSavage ? 210 : isZombieBase ? 165 : isHobbit ? 140 : 260) * (nearest.unitType === 'giant' ? 0.14 : 1.0);
+                    const kb = (isBulk ? 840 : isShield ? 360 : isSavage ? 210 : isZombieBase ? 165 : isHobbit ? 140 : 260) * (nearest.unitType === 'giant' ? (isBulk ? 0.38 : 0.14) : 1.0);
                     nearest.vx += ux * kb;
                     nearest.vy += uy * (kb * 0.78);
                     if (isSavage) spawnSlashArc(nearest.x, nearest.y - 22, Math.atan2(uy, ux), g.team);
-                    SFX.hit(isShield || isSavage);
+                    if (isBulk) spawnDustKick(nearest.x, nearest.y, 7);
+                    SFX.hit(isShield || isSavage || isBulk);
 
                     if (nearest.hp <= 0) {
                       if (g.team === 'zombie') {

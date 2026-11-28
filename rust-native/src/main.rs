@@ -21,6 +21,7 @@ enum UnitType {
     Bomber = 9,
     Savage = 10,
     Arsenal = 11,
+    Bulk = 12,
 }
 
 impl UnitType {
@@ -38,9 +39,10 @@ impl UnitType {
             UnitType::Bomber => "B:Bomb",
             UnitType::Savage => "V:Savg",
             UnitType::Arsenal => "A:Arsn",
+            UnitType::Bulk => "K:Bulk",
         }
     }
-    fn all() -> [UnitType; 12] {
+    fn all() -> [UnitType; 13] {
         [
             UnitType::Melee,
             UnitType::Archer,
@@ -54,6 +56,7 @@ impl UnitType {
             UnitType::Bomber,
             UnitType::Savage,
             UnitType::Arsenal,
+            UnitType::Bulk,
         ]
     }
 }
@@ -106,6 +109,10 @@ struct Guy {
     leap_vx: f32,
     leap_vy: f32,
     leap_cd: f32,
+    retreat_t: f32,
+    retreat_check_t: f32,
+    retreat_dx: f32,
+    retreat_dy: f32,
     target_idx: Option<usize>,
     retarget_t: f32,
     alive: bool,
@@ -288,6 +295,7 @@ fn make_guy(id: u32, wx: f32, wy: f32, force_team: Option<Team>, ut: UnitType) -
         UnitType::Bomber => (0.308, 290.0, 55.0, 8.2, 15.0),
         UnitType::Savage => (0.308, 258.0, 82.0, 7.2, 15.0),
         UnitType::Arsenal => (0.36, 86.0, 420.0, 3.0, 8.0),
+        UnitType::Bulk => (0.42, 158.0, 340.0, 4.2, 11.0),
         UnitType::Melee => (0.308, 204.0, 100.0, 6.0, 15.0),
     };
     Guy {
@@ -322,6 +330,10 @@ fn make_guy(id: u32, wx: f32, wy: f32, force_team: Option<Team>, ut: UnitType) -
         leap_vx: 0.0,
         leap_vy: 0.0,
         leap_cd: rand::gen_range(0.0, 0.3),
+        retreat_t: 0.0,
+        retreat_check_t: rand::gen_range(0.35, 0.8),
+        retreat_dx: 0.0,
+        retreat_dy: 0.0,
         target_idx: None,
         retarget_t: rand::gen_range(0.0, 0.16),
         alive: true,
@@ -412,7 +424,7 @@ fn draw_guy(g: &Guy) {
 
     // Curved noodle arms + round ball hands + weapons
     let arm_y = if is_hobbit { -78.0 } else { -100.0 };
-    if g.ut != UnitType::Archer && g.ut != UnitType::Rpg && g.ut != UnitType::Sniper {
+    if g.ut != UnitType::Archer && g.ut != UnitType::Rpg && g.ut != UnitType::Sniper && g.ut != UnitType::Bulk {
         draw_quad_curve(
             vec2(dx - 13.0 * s * f, dy + arm_y * s),
             vec2(dx - 40.0 * s * f, dy + (arm_y + 10.0) * s),
@@ -547,16 +559,36 @@ fn draw_guy(g: &Guy) {
             draw_line(kx + 6.0 * s * f, ky - 4.0 * s, kx + 44.0 * s * f, ky - 14.0 * s, 2.5 * s, edge);
         }
         UnitType::Arsenal => {
-            // Flowing Helldiver cape behind body
+            // Flowing black & team-shaded Helldiver cape behind body
             let cape = if is_flash { WHITE } else { Color::from_rgba(20, 23, 30, 255) };
-            let gold = if is_flash { WHITE } else { Color::from_rgba(250, 204, 21, 255) };
             draw_triangle(
                 vec2(dx - 12.0 * s * f, dy - 106.0 * s),
                 vec2(dx - 64.0 * s * f, dy - 12.0 * s),
                 vec2(dx - 20.0 * s * f, dy - 18.0 * s),
                 cape,
             );
-            draw_line(dx - 59.0 * s * f, dy - 18.0 * s, dx - 24.0 * s * f, dy - 22.0 * s, 4.2 * s, gold);
+            draw_line(dx - 59.0 * s * f, dy - 18.0 * s, dx - 24.0 * s * f, dy - 22.0 * s, 4.2 * s, col);
+        }
+        UnitType::Bulk => {
+            // Massive muscular arms reaching all the way down to the floor!
+            draw_quad_curve(
+                vec2(dx - 22.0 * s * f, dy - 102.0 * s),
+                vec2(dx - 65.0 * s * f, dy - 66.0 * s),
+                vec2(dx - 60.0 * s * f, dy - 10.0 * s),
+                21.0 * s,
+                col,
+            );
+            draw_circle(dx - 59.0 * s * f, dy - 8.0 * s, 17.0 * s, col);
+            draw_quad_curve(
+                vec2(dx + 22.0 * s * f, dy - 102.0 * s),
+                vec2(dx + 66.0 * s * f, dy - 66.0 * s),
+                vec2(dx + 62.0 * s * f, dy - 10.0 * s),
+                21.0 * s,
+                col,
+            );
+            draw_circle(dx + 61.0 * s * f, dy - 8.0 * s, 17.0 * s, col);
+            draw_ellipse(dx - 34.0 * s, dy - 102.0 * s, 18.0 * s, 14.0 * s, 0.0, col);
+            draw_ellipse(dx + 34.0 * s, dy - 102.0 * s, 18.0 * s, 14.0 * s, 0.0, col);
         }
         _ => {
             draw_quad_curve(
@@ -593,25 +625,34 @@ fn draw_guy(g: &Guy) {
         draw_line(dx - 24.0 * s * f, dy + (head_y - 11.0) * s, dx - 50.0 * s * f, dy + (head_y - 4.0) * s, 5.2 * s, dark);
     }
 
-    // Arsenal Helldiver Armour + Rotary Minigun!
+    // Bulk 6-pack abs + pecs
+    if g.ut == UnitType::Bulk && !is_flash {
+        draw_line(dx - 20.0 * s, dy - 94.0 * s, dx + 20.0 * s, dy - 94.0 * s, 3.2 * s, dark);
+        for row_y in [-82.0_f32, -68.0, -54.0] {
+            draw_rectangle(dx - 14.0 * s, dy + row_y * s, 11.0 * s, 9.0 * s, dark);
+            draw_rectangle(dx + 3.0 * s, dy + row_y * s, 11.0 * s, 9.0 * s, dark);
+        }
+    }
+
+    // Arsenal Helldiver Armour + Rotary Minigun (black, grey, and team red/blue shades!)
     if g.ut == UnitType::Arsenal {
-        let armor_dark = if is_flash { WHITE } else { Color::from_rgba(21, 25, 33, 255) };
-        let armor_mid = if is_flash { WHITE } else { Color::from_rgba(42, 49, 62, 255) };
-        let gold = if is_flash { WHITE } else { Color::from_rgba(250, 204, 21, 255) };
+        let armor_dark = if is_flash { WHITE } else { Color::from_rgba(20, 23, 30, 255) };
+        let armor_mid = if is_flash { WHITE } else { Color::from_rgba(51, 59, 72, 255) };
         let steel = if is_flash { WHITE } else { Color::from_rgba(100, 116, 139, 255) };
 
-        // Chestplate + gold trim + team badge
+        // Chestplate + team-shaded trim & badge
         draw_rectangle(dx - 26.0 * s, dy - 106.0 * s, 52.0 * s, 50.0 * s, armor_dark);
-        draw_line(dx - 18.0 * s, dy - 96.0 * s, dx + 18.0 * s, dy - 96.0 * s, 4.0 * s, gold);
-        draw_circle(dx, dy - 80.0 * s, 7.5 * s, col);
+        draw_line(dx - 18.0 * s, dy - 96.0 * s, dx + 18.0 * s, dy - 96.0 * s, 4.0 * s, col);
+        draw_circle(dx, dy - 80.0 * s, 8.0 * s, dark);
+        draw_circle(dx, dy - 80.0 * s, 4.5 * s, col);
         // Shoulder pauldrons
         draw_ellipse(dx - 25.0 * s, dy - 102.0 * s, 14.0 * s, 10.0 * s, 0.0, armor_mid);
         draw_ellipse(dx + 25.0 * s, dy - 102.0 * s, 14.0 * s, 10.0 * s, 0.0, armor_mid);
-        // Helldiver helmet + glowing gold visor
+        // Helldiver helmet + glowing team-shaded visor
         draw_circle(dx + 1.0 * s * f, dy + (head_y - 2.0) * s, 31.0 * s, armor_dark);
-        draw_rectangle(dx - 5.0 * s, dy + (head_y - 34.0) * s, 12.0 * s, 10.0 * s, gold);
-        draw_line(dx - 6.0 * s * f, dy + (head_y - 4.0) * s, dx + 27.0 * s * f, dy + (head_y - 2.0) * s, 11.0 * s, gold);
-        // Rotary minigun + 4 barrels
+        draw_rectangle(dx - 5.0 * s, dy + (head_y - 34.0) * s, 12.0 * s, 10.0 * s, col);
+        draw_line(dx - 6.0 * s * f, dy + (head_y - 4.0) * s, dx + 27.0 * s * f, dy + (head_y - 2.0) * s, 11.0 * s, col);
+        // Rotary minigun + barrels
         let mx = dx + 22.0 * s * f;
         let my = dy - 72.0 * s;
         draw_rectangle(mx - 18.0 * s, my - 12.0 * s, 38.0 * s, 22.0 * s, armor_dark);
@@ -620,6 +661,7 @@ fn draw_guy(g: &Guy) {
         draw_line(mx + 18.0 * s * f, my - 2.0 * s, mx + 76.0 * s * f, my - 2.0 * s, 3.6 * s, steel);
         draw_line(mx + 18.0 * s * f, my + 4.0 * s, mx + 76.0 * s * f, my + 4.0 * s, 3.6 * s, steel);
         draw_line(mx + 62.0 * s * f, my - 11.0 * s, mx + 62.0 * s * f, my + 11.0 * s, 6.0 * s, armor_dark);
+        draw_line(mx + 64.0 * s * f, my - 11.0 * s, mx + 64.0 * s * f, my + 11.0 * s, 2.5 * s, col);
         if g.muzzle_flash > 0.0 {
             let mf = g.muzzle_flash;
             let fx = mx + 78.0 * s * f;
@@ -712,6 +754,7 @@ async fn main() {
         if is_key_pressed(KeyCode::B) { active_unit = UnitType::Bomber; }
         if is_key_pressed(KeyCode::V) { active_unit = UnitType::Savage; }
         if is_key_pressed(KeyCode::A) { active_unit = UnitType::Arsenal; }
+        if is_key_pressed(KeyCode::K) { active_unit = UnitType::Bulk; }
         if is_key_pressed(KeyCode::LeftBracket) { brush_size = (brush_size - 16.0).max(16.0); }
         if is_key_pressed(KeyCode::RightBracket) { brush_size = (brush_size + 16.0).min(240.0); }
 
@@ -942,8 +985,69 @@ async fn main() {
                     let ut = guys[i].ut;
                     let hp_mult = 0.70 + 0.30 * (guys[i].hp / guys[i].max_hp).clamp(0.0, 1.0);
                     let giant_bonus = if t_ut == UnitType::Giant { 42.0 } else { 0.0 };
+                    let is_ranged = matches!(ut, UnitType::Archer | UnitType::Gun | UnitType::Rpg | UnitType::Sniper | UnitType::Arsenal);
 
-                    if (ut == UnitType::Hobbit || ut == UnitType::Savage) && guys[i].leap_active {
+                    // Ranged units sometimes panic & run away when a crowd of enemies gets close (cannot shoot while running!)
+                    if is_ranged {
+                        if guys[i].retreat_t > 0.0 {
+                            guys[i].retreat_t -= dt;
+                        } else {
+                            guys[i].retreat_check_t -= dt;
+                            if guys[i].retreat_check_t <= 0.0 {
+                                guys[i].retreat_check_t = rand::gen_range(0.45, 0.80);
+                                let gx = guys[i].x; let gy = guys[i].y;
+                                let cx0 = (gx / CELL_SIZE).floor() as i32;
+                                let cy0 = (gy / CELL_SIZE).floor() as i32;
+                                let mut near_cnt = 0;
+                                let mut ax = 0.0_f32; let mut ay = 0.0_f32;
+                                for dy_c in -4..=4 {
+                                    for dx_c in -4..=4 {
+                                        let mut cur = grid.head[SpatialGrid::hash(cx0 + dx_c, cy0 + dy_c)];
+                                        while cur != -1 {
+                                            let j = cur as usize;
+                                            cur = grid.next[j];
+                                            if guys[j].alive && guys[j].team != my_team {
+                                                let odx = gx - guys[j].x; let ody = gy - guys[j].y;
+                                                let od = odx.hypot(ody);
+                                                if od <= 138.0 {
+                                                    near_cnt += 1;
+                                                    let inv = 1.0 / od.max(0.001);
+                                                    ax += odx * inv; ay += ody * inv;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                let chance = if near_cnt >= 5 { 0.65 } else { 0.42 };
+                                if near_cnt >= 3 && rand::gen_range(0.0, 1.0) < chance {
+                                    let alen = ax.hypot(ay);
+                                    if alen > 0.001 {
+                                        guys[i].retreat_dx = ax / alen;
+                                        guys[i].retreat_dy = ay / alen;
+                                    } else {
+                                        let a = rand::gen_range(0.0, std::f32::consts::TAU);
+                                        guys[i].retreat_dx = a.cos();
+                                        guys[i].retreat_dy = a.sin();
+                                    }
+                                    guys[i].retreat_t = rand::gen_range(0.70, 1.25);
+                                }
+                            }
+                        }
+                    }
+
+                    if is_ranged && guys[i].retreat_t > 0.0 {
+                        let rdx = guys[i].retreat_dx;
+                        let rdy = guys[i].retreat_dy;
+                        guys[i].x += rdx * guys[i].speed * 1.08 * hp_mult * dt;
+                        guys[i].y += rdy * guys[i].speed * 1.08 * hp_mult * dt;
+                        if rdx.abs() > 0.08 { guys[i].facing = if rdx >= 0.0 { 1.0 } else { -1.0 }; }
+                        guys[i].moving = true;
+                        guys[i].hop_phase += dt * guys[i].hop_freq * 1.12 * hp_mult;
+                        if guys[i].hop_phase >= 1.0 {
+                            guys[i].hop_phase -= guys[i].hop_phase.floor();
+                            guys[i].hop_side *= -1.0;
+                        }
+                    } else if (ut == UnitType::Hobbit || ut == UnitType::Savage) && guys[i].leap_active {
                         guys[i].x += guys[i].leap_vx * dt;
                         guys[i].y += guys[i].leap_vy * dt;
                         guys[i].leap_t += dt / guys[i].leap_dur;
@@ -1053,6 +1157,7 @@ async fn main() {
                             UnitType::Rpg => 585.0,
                             UnitType::Gun => 532.0,
                             UnitType::Arsenal => 410.0,
+                            UnitType::Bulk => 36.0 + giant_bonus,
                             _ => 27.0 + giant_bonus,
                         };
                         if dist <= range {
@@ -1120,6 +1225,7 @@ async fn main() {
                                         let (cd, dmg, kb) = match ut {
                                             UnitType::Zombie => (rand::gen_range(0.22, 0.30), rand::gen_range(9.0, 13.5), 165.0),
                                             UnitType::Savage => (rand::gen_range(0.25, 0.35) / cd_div, rand::gen_range(32.0, 44.0), 210.0),
+                                            UnitType::Bulk => (rand::gen_range(0.60, 0.76) / cd_div, rand::gen_range(44.0, 58.0), 840.0),
                                             UnitType::Shield => (rand::gen_range(0.48, 0.64) / cd_div, rand::gen_range(16.0, 24.0), 360.0),
                                             UnitType::Hobbit => (rand::gen_range(0.34, 0.48) / cd_div, rand::gen_range(7.0, 12.0), 140.0),
                                             _ => (rand::gen_range(0.36, 0.50) / cd_div, rand::gen_range(20.0, 30.0), 260.0),
@@ -1130,7 +1236,7 @@ async fn main() {
                                         if ut == UnitType::Savage {
                                             slashes.push(SlashArc { x: tx, y: ty - 22.0, ang: uy.atan2(ux), t: 0.0, dur: 0.16, col: if my_team == Team::Zombie { Color::from_rgba(134, 239, 172, 255) } else { WHITE } });
                                         }
-                                        let kb_m = if t_ut == UnitType::Giant { 0.14 } else { 1.0 };
+                                        let kb_m = if t_ut == UnitType::Giant { if ut == UnitType::Bulk { 0.38 } else { 0.14 } } else { 1.0 };
                                         guys[ti].vx += ux * kb * kb_m;
                                         guys[ti].vy += uy * kb * 0.78 * kb_m;
                                         if guys[ti].hp <= 0.0 {
@@ -1667,15 +1773,15 @@ async fn main() {
         let mut bx = 8.0;
         for u in UnitType::all() {
             let active = active_unit == u;
-            let bw = 56.0;
+            let bw = 52.0;
             if active {
                 draw_rectangle(bx, 7.0, bw, 32.0, Color::from_rgba(20, 22, 26, 255));
             }
             if is_mouse_button_pressed(MouseButton::Left) && mpos.x >= bx && mpos.x <= bx + bw && mpos.y >= 7.0 && mpos.y <= 39.0 {
                 active_unit = u;
             }
-            draw_text(u.label(), bx + 3.0, 27.0, 13.5, if active { WHITE } else { Color::from_rgba(40, 46, 56, 255) });
-            bx += bw + 2.5;
+            draw_text(u.label(), bx + 2.0, 27.0, 13.0, if active { WHITE } else { Color::from_rgba(40, 46, 56, 255) });
+            bx += bw + 2.0;
         }
 
         let status = format!(
