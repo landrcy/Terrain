@@ -99,6 +99,7 @@
     chunkCache: new Map(),
     archivedChunks: new Map(),   // Compressed Blob archive of previously visited chunk pics
     pendingSwaps: new Map(),     // Staged dirty chunks swapped atomically -> zero lag AND zero seams!
+    pendingRegion: null,         // Active world bounds being updated (for cyan striped overlay!)
     restoringKeys: new Set(),
     editChunks: new Map(),
     freecam: null,
@@ -202,6 +203,16 @@
     }
 
     state.lastPaintWorld = { wx: worldX, wy: worldY };
+    // Expand active cyan "updating" selection overlay bounds around the painted area
+    if (!state.pendingRegion) {
+      state.pendingRegion = { minX: worldX - R, maxX: worldX + R, minY: worldY - R, maxY: worldY + R };
+    } else {
+      if (worldX - R < state.pendingRegion.minX) state.pendingRegion.minX = worldX - R;
+      if (worldX + R > state.pendingRegion.maxX) state.pendingRegion.maxX = worldX + R;
+      if (worldY - R < state.pendingRegion.minY) state.pendingRegion.minY = worldY - R;
+      if (worldY + R > state.pendingRegion.maxY) state.pendingRegion.maxY = worldY + R;
+    }
+
     // Mark ALL dependent chunks dirty (exact PAD_SIDE + scaled cliff overhang above!)
     const padX = R + PAD_SIDE * CELL + 8;
     const padTop = R + Math.ceil(190 * state.heightScale) + 32;
@@ -1842,6 +1853,7 @@
             });
           }
           state.pendingSwaps.clear();
+          state.pendingRegion = null;
         }
       } else {
         toBake.sort((a, b) => a.d2 - b.d2);
@@ -1915,6 +1927,47 @@
           ctx.restore();
         }
         ctx.drawImage(entry.canvas, sx0, sy0, sw, sh);
+      }
+    }
+
+    // Cyan striped "selection box" overlay over any area currently in the process of updating!
+    if (hasDirty && state.pendingRegion) {
+      const pr = state.pendingRegion;
+      const rx0 = Math.floor(state.cam.x + pr.minX * zx);
+      const ry0 = Math.floor(state.cam.y + pr.minY * zy);
+      const rx1 = Math.ceil(state.cam.x + pr.maxX * zx);
+      const ry1 = Math.ceil(state.cam.y + pr.maxY * zy);
+      const rw = rx1 - rx0;
+      const rh = ry1 - ry0;
+      if (rw > 2 && rh > 2) {
+        ctx.save();
+        ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
+        // Translucent cyan selection fill
+        ctx.fillStyle = 'rgba(38, 224, 255, 0.16)';
+        ctx.fillRect(rx0, ry0, rw, rh);
+
+        // Animated diagonal cyan hatch lines clipped inside the selection box
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(rx0, ry0, rw, rh);
+        ctx.clip();
+        const stripeGap = 14;
+        const drift = (now * 0.045) % stripeGap;
+        ctx.strokeStyle = 'rgba(64, 236, 255, 0.42)';
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        for (let d = -rh + drift; d < rw + rh; d += stripeGap) {
+          ctx.moveTo(rx0 + d, ry0);
+          ctx.lineTo(rx0 + d - rh, ry0 + rh);
+        }
+        ctx.stroke();
+        ctx.restore();
+
+        // Crisp cyan selection box outline
+        ctx.strokeStyle = 'rgba(56, 236, 255, 0.92)';
+        ctx.lineWidth = 1.8;
+        ctx.strokeRect(rx0 + 0.5, ry0 + 0.5, rw - 1, rh - 1);
+        ctx.restore();
       }
     }
 
