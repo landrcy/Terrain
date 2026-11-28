@@ -53,17 +53,17 @@
     { level:  1, name: 'Forest Dirt',  tex: 'forest', thresh:  0.04, h: 9,  snap: 0.00, spike: 0.00, smooth: 2, topTint: 'rgba(20, 14, 8, 0.02)',     wall: '#4d3521', lip: '#63462d', out: '#291a0e' },
     { level:  1, name: 'Forest Dirt',  tex: 'forest', thresh:  0.15, h: 8,  snap: 0.00, spike: 0.00, smooth: 2, topTint: 'rgba(255, 246, 232, 0.06)', wall: '#442e1c', lip: '#6c4e34', out: '#24160b' },
 
-    { level:  2, name: 'Low Mountain', tex: 'stone',  thresh:  0.26, h: 15, snap: 0.45, spike: 0.00, smooth: 1, topTint: 'rgba(255, 255, 255, 0.01)', wall: '#565553', lip: '#6e6d6b', out: '#2c2b2a' },
-    { level:  2, name: 'Low Mountain', tex: 'stone',  thresh:  0.36, h: 13, snap: 0.55, spike: 0.00, smooth: 1, topTint: 'rgba(255, 255, 255, 0.07)', wall: '#4c4b49', lip: '#767573', out: '#262524' },
+    { level:  2, name: 'Low Mountain', tex: 'stone',  thresh:  0.26, h: 15, snap: 0.22, spike: 0.000, smooth: 2, topTint: 'rgba(255, 255, 255, 0.01)', wall: '#565553', lip: '#6e6d6b', out: '#2c2b2a' },
+    { level:  2, name: 'Low Mountain', tex: 'stone',  thresh:  0.36, h: 13, snap: 0.28, spike: 0.000, smooth: 2, topTint: 'rgba(255, 255, 255, 0.07)', wall: '#4c4b49', lip: '#767573', out: '#262524' },
 
-    { level:  3, name: 'Mountain',     tex: 'stone',  thresh:  0.46, h: 17, snap: 0.78, spike: 0.00, smooth: 0, topTint: 'rgba(16, 18, 24, 0.25)',    wall: '#3a3b40', lip: '#4e5057', out: '#1a1b20' },
-    { level:  3, name: 'Mountain',     tex: 'stone',  thresh:  0.56, h: 14, snap: 0.85, spike: 0.00, smooth: 0, topTint: 'rgba(14, 16, 22, 0.32)',    wall: '#313237', lip: '#474951', out: '#16171c' },
+    { level:  3, name: 'Mountain',     tex: 'stone',  thresh:  0.46, h: 17, snap: 0.42, spike: 0.000, smooth: 2, topTint: 'rgba(16, 18, 24, 0.25)',    wall: '#3a3b40', lip: '#4e5057', out: '#1a1b20' },
+    { level:  3, name: 'Mountain',     tex: 'stone',  thresh:  0.56, h: 14, snap: 0.50, spike: 0.000, smooth: 2, topTint: 'rgba(14, 16, 22, 0.32)',    wall: '#313237', lip: '#474951', out: '#16171c' },
 
-    { level:  4, name: 'Basalt',       tex: 'basalt', thresh:  0.66, h: 19, snap: 1.00, spike: 0.02, smooth: 0, topTint: 'rgba(10, 12, 18, 0.06)',    wall: '#22242c', lip: '#343743', out: '#0d0e12' },
-    { level:  4, name: 'Basalt',       tex: 'basalt', thresh:  0.75, h: 16, snap: 1.00, spike: 0.03, smooth: 0, topTint: 'rgba(255, 255, 255, 0.05)', wall: '#1b1d25', lip: '#2f323f', out: '#0a0b0f' },
+    { level:  4, name: 'Basalt',       tex: 'basalt', thresh:  0.66, h: 19, snap: 0.65, spike: 0.010, smooth: 1, topTint: 'rgba(10, 12, 18, 0.06)',    wall: '#22242c', lip: '#343743', out: '#0d0e12' },
+    { level:  4, name: 'Basalt',       tex: 'basalt', thresh:  0.75, h: 16, snap: 0.72, spike: 0.014, smooth: 1, topTint: 'rgba(255, 255, 255, 0.05)', wall: '#1b1d25', lip: '#2f323f', out: '#0a0b0f' },
 
-    { level:  5, name: 'Spiky Basalt', tex: 'basalt', thresh:  0.84, h: 22, snap: 1.00, spike: 0.045, smooth: 0, topTint: 'rgba(6, 8, 14, 0.14)',     wall: '#181a21', lip: '#2a2d39', out: '#08090c' },
-    { level:  5, name: 'Spiky Basalt', tex: 'basalt', thresh:  0.93, h: 18, snap: 1.00, spike: 0.055, smooth: 0, topTint: 'rgba(255, 255, 255, 0.06)', wall: '#12141a', lip: '#242732', out: '#06070a' },
+    { level:  5, name: 'Spiky Basalt', tex: 'basalt', thresh:  0.84, h: 22, snap: 0.82, spike: 0.020, smooth: 1, topTint: 'rgba(6, 8, 14, 0.14)',      wall: '#181a21', lip: '#2a2d39', out: '#08090c' },
+    { level:  5, name: 'Spiky Basalt', tex: 'basalt', thresh:  0.93, h: 18, snap: 0.88, spike: 0.024, smooth: 1, topTint: 'rgba(255, 255, 255, 0.06)', wall: '#12141a', lip: '#242732', out: '#06070a' },
 
     { level:  6, name: 'Snow',         tex: 'snow',   thresh:  1.02, h: 12, snap: 0.00, spike: 0.00, smooth: 2, topTint: 'rgba(202, 226, 244, 0.16)', wall: '#9ab8d2', lip: '#cce2f4', out: '#4f718b' },
     { level:  6, name: 'Snow',         tex: 'snow',   thresh:  1.14, h: 11, snap: 0.00, spike: 0.00, smooth: 2, topTint: 'rgba(226, 242, 254, 0.18)', wall: '#adc9df', lip: '#dfeffb', out: '#5a7e98' },
