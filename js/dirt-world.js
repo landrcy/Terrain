@@ -356,8 +356,7 @@
     const effHeat = getEffectiveHeat(baseHeat, v);
     const waterLvl = getWaterLevel(baseHeat, moist);
     if (v < waterLvl) {
-      const isIce = baseHeat <= -2.1;
-      return { level: -4, name: isIce ? 'Frozen Lake' : 'Water', heat: effHeat, moist, isWater: true, isIce };
+      return { level: -4, name: 'Water', heat: effHeat, moist, isWater: true };
     }
     let level = -4;
     let name = getGroundBiomeName(baseHeat, moist);
@@ -895,176 +894,6 @@
     if (cur !== field) field.set(cur.subarray(0, W * H));
   }
 
-  function hexHash2D(q, r) {
-    let h = (q * 374761393 + r * 668265263 + state.seed * 1442695041) | 0;
-    h = Math.imul(h ^ (h >>> 13), 1274126177);
-    return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
-  }
-
-  /**
-   * Big, bold 3D floating hexagonal ice plates covering cold lakes & shorelines (heat <= -1.9).
-   * Each hexagon floats at a deterministic random height above the water with true 3D side walls!
-   */
-  function drawFrozenLakeHexes(g, worldX, worldY) {
-    const R = 38;                     // Nice big ~76px hexagons!
-    const SQRT3 = 1.7320508;
-    const dx = R * SQRT3;
-    const dy = R * 1.5;
-    const padX = R * 1.8;
-    const padTop = R * 1.8;
-    const padBot = R * 2.4;           // Extra bottom pad so tall floating hexes never clip at chunk edge
-
-    const rowMin = Math.floor((worldY - padTop) / dy);
-    const rowMax = Math.ceil((worldY + TILE_WORLD + padBot) / dy);
-
-    g.save();
-    g.lineJoin = 'round';
-    // Row order is naturally back-to-front (top-to-bottom) for proper 3D overlap!
-    for (let row = rowMin; row <= rowMax; row++) {
-      const hy = row * dy;
-      const rowOff = (row & 1) ? dx * 0.5 : 0;
-      const colMin = Math.floor((worldX - padX - rowOff) / dx);
-      const colMax = Math.ceil((worldX + TILE_WORLD + padX - rowOff) / dx);
-
-      for (let col = colMin; col <= colMax; col++) {
-        const hx = col * dx + rowOff;
-        const heat = sampleHeat(hx, hy);
-        if (heat > -1.85) continue;
-
-        const moist = sampleMoisture(hx, hy);
-        const elev = sampleDirtHeight(hx, hy, heat);
-        const waterLvl = getWaterLevel(heat, moist);
-        // Cover the entire lake AND hug all around the shoreline (tucked cleanly under land cliffs!)
-        if (elev >= waterLvl + 0.065) continue;
-
-        const coldness = Math.max(0, Math.min(1, (-1.85 - heat) / 1.0));
-        const rnd = hexHash2D(col, row);
-        // Almost full coverage even near -2 heat, 100% solid interlocking coverage below -2.5!
-        if (coldness < 0.85 && rnd > 0.72 + coldness * 0.35) continue;
-
-        const rndH = hexHash2D(col + 31, row - 17);
-        const rndS = hexHash2D(col - 19, row + 43);
-        const scale = 0.94 + rndS * 0.06; // Big full hexagons covering the whole lake!
-        const r = R * scale;
-        // Solid 3D floating height per hexagon (6px to 18px above the water!)
-        const floatH = (6.0 + rndH * 12.0) * (0.78 + 0.22 * coldness);
-        const outW = state.outlineWidth;
-
-        // Compute 6 pointy-top hexagon vertices at base water level
-        const vx = new Float32Array(6);
-        const vy = new Float32Array(6);
-        for (let i = 0; i < 6; i++) {
-          const ang = (Math.PI / 3) * i - Math.PI / 6;
-          vx[i] = hx + Math.cos(ang) * r;
-          vy[i] = hy + Math.sin(ang) * r;
-        }
-
-        // 1. Soft cast drop-shadow onto the water (matching terrain tier cast shadows!)
-        g.beginPath();
-        g.moveTo(vx[0] + 4, vy[0] + 5);
-        for (let i = 1; i < 6; i++) g.lineTo(vx[i] + 4, vy[i] + 5);
-        g.closePath();
-        g.fillStyle = 'rgba(12, 36, 58, 0.30)';
-        g.fill();
-
-        // 2. Solid opaque 3D extruded cliff walls (front 3 faces: 0->1, 1->2, 2->3) + bright top lip!
-        const lipH = Math.min(3.4, floatH * 0.38);
-        const wallFaces = [
-          { a: 0, b: 1, wall: '#6c9ec0', lip: '#9ecae6' }, // bottom-right (shaded)
-          { a: 1, b: 2, wall: '#86b8d8', lip: '#b6dcf2' }, // bottom-left (mid-lit)
-          { a: 2, b: 3, wall: '#9ccbe6', lip: '#cceafa' }, // left (sunlit)
-        ];
-        for (let f = 0; f < 3; f++) {
-          const wf = wallFaces[f];
-          const ax = vx[wf.a], ay = vy[wf.a];
-          const bx = vx[wf.b], by = vy[wf.b];
-          // Solid wall quad
-          g.beginPath();
-          g.moveTo(ax, ay - floatH);
-          g.lineTo(bx, by - floatH);
-          g.lineTo(bx, by + 0.8);
-          g.lineTo(ax, ay + 0.8);
-          g.closePath();
-          g.fillStyle = wf.wall;
-          g.fill();
-
-          // Crisp bright cliff lip (matching ground/snow tiers!)
-          g.beginPath();
-          g.moveTo(ax, ay - floatH);
-          g.lineTo(bx, by - floatH);
-          g.lineTo(bx, by - floatH + lipH);
-          g.lineTo(ax, ay - floatH + lipH);
-          g.closePath();
-          g.fillStyle = wf.lip;
-          g.fill();
-        }
-
-        // Vertical corner creases & bottom base outline (exact same cartoon style as terrain cliffs!)
-        if (outW > 0.05) {
-          g.strokeStyle = '#335a78';
-          g.lineWidth = outW * 0.88;
-          // Bottom front base line (0 -> 1 -> 2 -> 3)
-          g.beginPath();
-          g.moveTo(vx[0], vy[0]);
-          g.lineTo(vx[1], vy[1]);
-          g.lineTo(vx[2], vy[2]);
-          g.lineTo(vx[3], vy[3]);
-          g.stroke();
-          // Vertical corner edges (0, 1, 2, 3)
-          g.lineWidth = outW * 0.72;
-          for (let ci = 0; ci <= 3; ci++) {
-            g.beginPath();
-            g.moveTo(vx[ci], vy[ci] - floatH);
-            g.lineTo(vx[ci], vy[ci]);
-            g.stroke();
-          }
-        }
-
-        // 3. 100% Solid opaque frosted top plateau face (same stylized look as Snow/Ground!)
-        const hLift = rndH * 18;
-        const ir = Math.min(255, (214 + hLift + coldness * 14) | 0);
-        const ig = Math.min(255, (238 + hLift * 0.7 + coldness * 8) | 0);
-        const ib = Math.min(255, (250 + hLift * 0.2) | 0);
-
-        g.save();
-        g.beginPath();
-        g.moveTo(vx[0], vy[0] - floatH);
-        for (let i = 1; i < 6; i++) g.lineTo(vx[i], vy[i] - floatH);
-        g.closePath();
-        g.fillStyle = `rgb(${ir},${ig},${ib})`;
-        g.fill();
-
-        // Clip inside top face for soft directional gradient + inner rim highlight (exact terrain theme!)
-        g.clip();
-        const topGrad = g.createLinearGradient(hx - r, hy - floatH - r, hx + r, hy - floatH + r);
-        topGrad.addColorStop(0, 'rgba(255, 255, 255, 0.34)');
-        topGrad.addColorStop(0.55, 'rgba(220, 240, 252, 0.0)');
-        topGrad.addColorStop(1, 'rgba(116, 168, 206, 0.24)');
-        g.fillStyle = topGrad;
-        g.fillRect(hx - r - 2, hy - floatH - r - 2, r * 2 + 4, r * 2 + 4);
-
-        // Soft inner top-edge rim highlight shifted +1.4px down (matches step 3c on all terrain tiers!)
-        g.translate(0, 1.4);
-        g.strokeStyle = 'rgba(255, 255, 255, 0.75)';
-        g.lineWidth = 2.4;
-        g.stroke();
-        g.restore();
-
-        // 4. Crisp cartoon rim outline around top plateau (exact same thickness as Snow/Ground!)
-        if (outW > 0.05) {
-          g.beginPath();
-          g.moveTo(vx[0], vy[0] - floatH);
-          for (let i = 1; i < 6; i++) g.lineTo(vx[i], vy[i] - floatH);
-          g.closePath();
-          g.strokeStyle = '#335a78';
-          g.lineWidth = outW * 0.92;
-          g.stroke();
-        }
-      }
-    }
-    g.restore();
-  }
-
   /** O(1) lookup of Voronoi cell-center height (so basalt/stone cliffs finish whole polygonal blocks!) */
   function sampleVoronoiCellHeight(lookup, wx, wy) {
     const sz = lookup.size;
@@ -1142,11 +971,6 @@
     g.translate(-worldX, -worldY);
     // Base -4 floor (fills low basins with translucent water so animated ocean waves shine through!)
     drawSeamlessNoiseSurface(g, 'ground', worldX, worldY, 0, -0.10, gridInfoBase);
-
-    // Frozen Lake Hexagonal Ice Plates (forms over cold water where heat <= -1.9, seamless across chunks!)
-    if (gridInfoBase.foundWater && minEffHeat <= -1.8) {
-      drawFrozenLakeHexes(g, worldX, worldY);
-    }
 
     // Lazily sample Stone / Basalt Voronoi cell-center fields ONLY if this chunk reaches mountains!
     const needStone = maxVal > 0.14;
