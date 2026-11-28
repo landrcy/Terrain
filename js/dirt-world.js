@@ -355,6 +355,14 @@
       }
     }
 
+    // Tundra (-3.5 to -5): way more towering alpine mountains with lots of snow!
+    const tTundra = smoothstep(-2.8, -3.7, heat);
+    if (tTundra > 0.001) {
+      const alpineRidge = (1.0 - Math.abs(g.sample(px * 0.00165 - 37.4, py * 0.00165 + 52.1))) * 0.56;
+      const alpinePeaks = Math.max(0, g.sample(px * 0.0012 + 18.2, py * 0.0012 - 24.6) + 0.25) * 0.42;
+      h += (alpineRidge + alpinePeaks) * tTundra;
+    }
+
     // TRUE 3D RIVER CARVING: indent terrain smoothly down into a real recessed riverbed below waterLevel!
     if (h < 0.46) {
       const rv = sampleRiver(wx, wy, h);
@@ -435,6 +443,7 @@
     if (heat >= 2.5) return 'Desert';
     if (heat >= 1.5) return 'Mesa';
     if (heat >= -1.5) return moist < 0.30 ? 'Dry Grass' : moist > 0.72 ? 'Lush Grass' : 'Grass';
+    if (heat <= -3.1) return 'Tundra';
     return 'Dark Forest';
   }
 
@@ -640,19 +649,22 @@
 
   /** Smoothly blended cliff wall/lip/outline colors for heat+moisture ground biomes + directional sun */
   function getHeatWallColors(heat, moist, tierLevel, sunMult = 1.0) {
-    // Distinct palettes [wall, lip, out]: Dark Forest (-2..), Grass (-1..+1), Mesa (+2), Desert (+3..+5)
+    // Distinct palettes [wall, lip, out]: Tundra (-3..-5), Dark Forest (-2), Grass (-1..+1), Mesa (+2), Desert (+3..+5)
+    const tundra     = [[92, 118, 126], [206, 228, 238],[42, 60, 72]];
     const darkForest = [[38, 58, 32],   [60, 88, 48],   [18, 28, 15]];
     const grass      = [[80, 108, 46],  [114, 150, 66], [36, 52, 20]];
     const mesa       = [[154, 72, 44],  [202, 108, 68], [76, 32, 18]];
     const desert     = [[194, 134, 86], [228, 168, 114],[104, 66, 38]];
 
+    const tTundra = smoothstep(-2.8, -3.7, heat);
     const tGrass  = smoothstep(-1.75, -1.25, heat);
     const tMesa   = smoothstep(1.25, 1.75, heat);
     const tDesert = smoothstep(2.25, 2.75, heat);
-    const dryShift = (0.5 - moist) * (1.0 - tMesa); // dry grass shifts warmer olive-tan
+    const dryShift = (0.5 - moist) * (1.0 - tMesa) * (1.0 - tTundra);
 
     const mix = (idx, useSun) => {
-      let c = lerp3(darkForest[idx], grass[idx], tGrass);
+      let c = lerp3(darkForest[idx], tundra[idx], tTundra);
+      c = lerp3(c, grass[idx], tGrass);
       c = lerp3(c, mesa[idx], tMesa);
       c = lerp3(c, desert[idx], tDesert);
       const elev = tierLevel <= -2 ? 1.04 : tierLevel === -1 ? 1.02 : tierLevel === 1 ? 0.92 : 1.0;
@@ -760,16 +772,27 @@
           const tDesert = smoothstep(2.25, 2.75, heat);
           const tMesaOnly = tMesa * (1.0 - tDesert);
           const tGrassOnly = tGrass * (1.0 - tMesa);
-          const tCold   = smoothstep(-2.4, -3.6, heat);
+          const tTundra = smoothstep(-2.8, -3.7, heat);
 
           // Moisture + lush riverbank boost (creates fertile green oasis strips along desert/mesa rivers!)
           const effMoist = Math.min(1, moist + rBank * 0.45);
           const moistDelta = (effMoist - 0.5) * 2.0; // -1..+1
 
-          // Dark Forest (-2) -> cool pine tint (-3..-5)
-          let r = 52 - tCold * 8 - moistDelta * 6;
-          let gv = 90 - tCold * 4 + moistDelta * 10;
-          let b = 46 + tCold * 12 + moistDelta * 4;
+          // Dark Forest (-2) -> Tundra (-3..-5) snowy frosty grass with crisp white snowdrift patches!
+          let r = 52 - moistDelta * 6;
+          let gv = 90 + moistDelta * 10;
+          let b = 46 + moistDelta * 4;
+
+          if (tTundra > 0.001) {
+            // Frosty sage-mint tundra turf + patchy white snowdrifts across the grass
+            const snowPatch = smoothstep(-0.12, 0.36, n1 * 0.85 + n2 * 0.65 + (tTundra - 0.5) * 0.45);
+            const tr = 128 + snowPatch * 116; // frosty sage -> snowy white
+            const tg = 166 + snowPatch * 82;
+            const tb = 152 + snowPatch * 100;
+            r  += (tr - r)  * tTundra;
+            gv += (tg - gv) * tTundra;
+            b  += (tb - b)  * tTundra;
+          }
 
           // -> Grass (-1..+1): moisture shifts between golden-dry meadow and vibrant emerald
           const gr = 112 - moistDelta * 26;
@@ -2366,12 +2389,18 @@
         const tMesa = smoothstep(1.25, 1.75, heat);
         const tDesert = smoothstep(2.25, 2.75, heat);
         const tMesaOnly = tMesa * (1.0 - tDesert);
-        const tCold = smoothstep(-2.4, -3.6, heat);
+        const tTundra = smoothstep(-2.8, -3.7, heat);
         const md = (moist - 0.5) * 2.0;
 
-        let r = 52 - tCold * 8 - md * 6;
-        let gv = 90 - tCold * 4 + md * 10;
-        let b = 46 + tCold * 12 + md * 4;
+        let r = 52 - md * 6;
+        let gv = 90 + md * 10;
+        let b = 46 + md * 4;
+        if (tTundra > 0.001) {
+          const sp = smoothstep(-0.12, 0.36, n1 * 0.85 + n2 * 0.65 + (tTundra - 0.5) * 0.45);
+          r  += (128 + sp * 116 - r)  * tTundra;
+          gv += (166 + sp * 82  - gv) * tTundra;
+          b  += (152 + sp * 100 - b)  * tTundra;
+        }
         r += (112 - md * 26 - r) * tGrass;
         gv += (166 + md * 14 - gv) * tGrass;
         b += (68 - md * 8 - b) * tGrass;
