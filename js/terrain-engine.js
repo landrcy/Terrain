@@ -151,6 +151,7 @@
         activeStyle: 'stone',
         pullRadius: 52,
         depthScale: 1.0,
+        viewAngle: 60, // Isometric pitch angle in degrees (25° low iso -> 60° studio -> 90° flat top-down)
         hillAnomalies: 0.62,
         smoothHills: false,
         outlineWidth: 1.8,
@@ -320,9 +321,19 @@
       return this.layers[styleKey] || this.layers.stone;
     }
 
+    getViewMetrics() {
+      const deg = Math.max(25, Math.min(90, this.params.viewAngle === undefined ? 60 : this.params.viewAngle));
+      const rad = (deg * Math.PI) / 180;
+      const ySquash = Math.min(1.0, Math.sin(rad) / 0.8660254);
+      const wallFactor = Math.cos(rad) / 0.5;
+      return { deg, ySquash, wallFactor };
+    }
+
     getLayerHeight(styleKey = this.params.activeStyle) {
       const style = global.TerrainVoronoi.STYLES[styleKey] || global.TerrainVoronoi.STYLES.stone;
-      return style.height * this.params.depthScale;
+      const { ySquash, wallFactor } = this.getViewMetrics();
+      if (style.height <= 0.2) return style.height;
+      return (style.height * this.params.depthScale * wallFactor) / Math.max(0.2, ySquash);
     }
 
     /** Vertical lift (px) for each rising 3D hill tier (0 = lower hill, 1 = mid ridge, 2 = high peak) */
@@ -2038,13 +2049,15 @@
         this.shadowBlurCanvas.height = sh;
       }
 
+      const { ySquash } = this.getViewMetrics();
+      const zy = camera.zoom * ySquash;
       const rctx = this.shadowRawCtx;
       rctx.setTransform(1, 0, 0, 1, 0, 0);
       rctx.clearRect(0, 0, sw, sh);
       rctx.save();
       rctx.scale(scale, scale);
       rctx.translate(camera.x, camera.y);
-      rctx.scale(camera.zoom, camera.zoom);
+      rctx.scale(camera.zoom, zy);
       rctx.fillStyle = '#000000';
       for (let i = 0; i < pathsWithY.length; i++) {
         const item = pathsWithY[i];
@@ -2077,15 +2090,15 @@
       if (clipPath) {
         ctx.save();
         ctx.translate(camera.x, camera.y);
-        ctx.scale(camera.zoom, camera.zoom);
+        ctx.scale(camera.zoom, zy);
         ctx.translate(0, clipY);
         ctx.clip(clipPath, 'evenodd');
         const tr = ctx.getTransform();
-        ctx.setTransform(tr.a / camera.zoom, 0, 0, tr.d / camera.zoom, 0, 0);
+        ctx.setTransform(tr.a / camera.zoom, 0, 0, tr.d / zy, 0, 0);
       }
 
       ctx.globalAlpha = opacity;
-      ctx.drawImage(this.shadowBlurCanvas, offsetX * camera.zoom, offsetY * camera.zoom, viewW, viewH);
+      ctx.drawImage(this.shadowBlurCanvas, offsetX * camera.zoom, offsetY * zy, viewW, viewH);
 
       if (clipPath) ctx.restore();
       ctx.restore();
@@ -2097,14 +2110,17 @@
       const order = global.TerrainVoronoi.LAYER_ORDER;
       const outlineW = this.params.outlineWidth;
       const shadowAlpha = this.params.shadowOpacity;
+      const { ySquash } = this.getViewMetrics();
+      const zy = camera.zoom * ySquash;
 
       // Visible world viewport bounds (for frustum culling offscreen cliffs!)
       const viewPad = 80 / Math.max(0.1, camera.zoom);
+      const viewPadY = 120 / Math.max(0.1, zy);
       const visBox = {
         minX: -camera.x / camera.zoom - viewPad,
         maxX: (viewW - camera.x) / camera.zoom + viewPad,
-        minY: -camera.y / camera.zoom - viewPad,
-        maxY: (viewH - camera.y) / camera.zoom + viewPad + 50,
+        minY: -camera.y / zy - viewPadY,
+        maxY: (viewH - camera.y) / zy + viewPadY + 80,
       };
 
       // 1. Background
@@ -2116,11 +2132,11 @@
         if (mesaPat) {
           ctx.save();
           ctx.translate(camera.x, camera.y);
-          ctx.scale(camera.zoom, camera.zoom);
+          ctx.scale(camera.zoom, zy);
           const vx = -camera.x / camera.zoom;
-          const vy = -camera.y / camera.zoom;
+          const vy = -camera.y / zy;
           ctx.fillStyle = mesaPat;
-          ctx.fillRect(vx - 10, vy - 10, viewW / camera.zoom + 20, viewH / camera.zoom + 20);
+          ctx.fillRect(vx - 10, vy - 10, viewW / camera.zoom + 20, viewH / zy + 20);
           ctx.restore();
         }
       } else {
@@ -2193,7 +2209,7 @@
           if (dz > 0.1) {
             ctx.save();
             ctx.translate(camera.x, camera.y);
-            ctx.scale(camera.zoom, camera.zoom);
+            ctx.scale(camera.zoom, zy);
             ctx.lineJoin = 'round';
             ctx.lineCap = 'round';
 
@@ -2334,7 +2350,7 @@
 
           ctx.save();
           ctx.translate(camera.x, camera.y);
-          ctx.scale(camera.zoom, camera.zoom);
+          ctx.scale(camera.zoom, zy);
           ctx.translate(0, -currHeight);
 
           ctx.save();
@@ -2436,7 +2452,7 @@
               // Rising 3D cliff wall [y - topH .. y - baseH]
               ctx.save();
               ctx.translate(camera.x, camera.y);
-              ctx.scale(camera.zoom, camera.zoom);
+              ctx.scale(camera.zoom, zy);
               ctx.lineJoin = 'round';
               ctx.lineCap = 'round';
 
@@ -2532,7 +2548,7 @@
 
       // 4. World-Space Overlays
       ctx.translate(camera.x, camera.y);
-      ctx.scale(camera.zoom, camera.zoom);
+      ctx.scale(camera.zoom, zy);
 
       if (uiState.showHoverPreview && this.hoverPreview) {
         const pStyle = global.TerrainVoronoi.STYLES[this.params.activeStyle];

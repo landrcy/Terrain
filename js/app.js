@@ -62,9 +62,10 @@
   };
 
   function screenToWorld(clientX, clientY) {
+    const { ySquash } = engine.getViewMetrics();
     return {
       x: (clientX - state.camera.x) / state.camera.zoom,
-      y: (clientY - state.camera.y) / state.camera.zoom,
+      y: (clientY - state.camera.y) / (state.camera.zoom * ySquash),
     };
   }
 
@@ -224,9 +225,10 @@
       return;
     }
 
+    const { ySquash } = engine.getViewMetrics();
     const diam = Math.max(6, state.brushSize * 2 * state.camera.zoom);
     brushCursor.style.width = `${diam}px`;
-    brushCursor.style.height = `${diam}px`;
+    brushCursor.style.height = `${Math.max(4, diam * ySquash)}px`;
     brushCursor.style.left = `${state.pointerClient.x}px`;
     brushCursor.style.top = `${state.pointerClient.y}px`;
     brushCursor.classList.add('visible');
@@ -755,6 +757,14 @@
     const v = Number(e.target.value);
     engine.params.depthScale = v / 100;
     document.getElementById('val-depth').textContent = `${v}%`;
+    requestRender();
+  });
+
+  document.getElementById('slider-angle').addEventListener('input', (e) => {
+    const v = Number(e.target.value);
+    engine.params.viewAngle = v;
+    document.getElementById('val-angle').textContent = `${v}°`;
+    updateBrushCursor();
     requestRender();
   });
 
