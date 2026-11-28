@@ -22,7 +22,7 @@
   const TILE_WORLD = 384;
   const GRID = 48;
   const CELL = TILE_WORLD / GRID; // 8px
-  const PAD_SIDE = 4;             // 32px left/right/top margin
+  const PAD_SIDE = 8;             // 64px margin (supports seamless r=4 morphological opening!)
   const MAX_CACHED_CHUNKS = 360;
 
   const canvas = document.getElementById('dirt-canvas');
@@ -154,7 +154,16 @@
   // ---------------------------------------------------------------------------
   // Fast Rectangular Marching Squares -> Closed/Open Polygons + Optional Chaikin
   // ---------------------------------------------------------------------------
-  function extractLoops(field, thresh, smoothPasses, baseX, baseY, W, H) {
+  function polygonAreaAbs(pts) {
+    let area2 = 0;
+    const n = pts.length;
+    for (let i = 0, j = n - 1; i < n; j = i++) {
+      area2 += (pts[j].x * pts[i].y) - (pts[i].x * pts[j].y);
+    }
+    return Math.abs(area2) * 0.5;
+  }
+
+  function extractLoops(field, thresh, smoothPasses, minClosedArea, baseX, baseY, W, H) {
     const edgeMap = new Map();
     const edgeId = (ex, ey, dir) => ((ey + 1024) * 4096 + (ex + 1024)) * 2 + dir;
 
@@ -245,8 +254,8 @@
           tail = s.to;
         }
       }
-      // Filter out tiny stray closed specks, but NEVER drop 2-point open border contours (prevents chunk inversion!)
-      if (closed && pts.length < 8) return;
+      // Filter out tiny closed specks/islands (never drop open border contours -> prevents chunk inversion!)
+      if (closed && (pts.length < 8 || (minClosedArea > 0 && polygonAreaAbs(pts) < minClosedArea))) return;
       if (pts.length >= 2) loops.push({ pts, closed });
     };
 
@@ -371,6 +380,99 @@
   let scratchBasaltSpike = new Float32Array(128 * 128);
   let scratchTierH = new Float32Array(128 * 128);
   let scratchPrevMargin = new Float32Array(128 * 128);
+  let scratchMorphA = new Float32Array(128 * 128);
+  let scratchMorphB = new Float32Array(128 * 128);
+
+  /**
+   * Seamless world-space octagonal morphological opening (erode then dilate) on a heightfield.
+   * Erases any biome island/sliver narrower than 2 * radius * CELL identically across chunk borders,
+   * while leaving larger biomes intact and strictly preserving <= input (strict ±1 nesting!).
+   */
+  function morphCross(src, dst, W, H, isDilate) {
+    const lastX = W - 1;
+    const lastY = H - 1;
+    for (let gy = 0; gy < H; gy++) {
+      const row = gy * W;
+      const rowU = gy > 0 ? row - W : 0;
+      const rowD = gy < lastY ? row + W : lastY * W;
+      for (let gx = 0; gx < W; gx++) {
+        const l = gx > 0 ? gx - 1 : 0;
+        const r = gx < lastX ? gx + 1 : lastX;
+        let v = src[row + gx];
+        const vL = src[row + l], vR = src[row + r], vU = src[rowU + gx], vD = src[rowD + gx];
+        if (isDilate) {
+          if (vL > v) v = vL;
+          if (vR > v) v = vR;
+          if (vU > v) v = vU;
+          if (vD > v) v = vD;
+        } else {
+          if (vL < v) v = vL;
+          if (vR < v) v = vR;
+          if (vU < v) v = vU;
+          if (vD < v) v = vD;
+        }
+        dst[row + gx] = v;
+      }
+    }
+  }
+
+  function morphBox(src, tmp, dst, W, H, isDilate) {
+    const lastX = W - 1;
+    const lastY = H - 1;
+    for (let gy = 0; gy < H; gy++) {
+      const row = gy * W;
+      for (let gx = 0; gx < W; gx++) {
+        const l = gx > 0 ? gx - 1 : 0;
+        const r = gx < lastX ? gx + 1 : lastX;
+        let v = src[row + gx];
+        const vL = src[row + l], vR = src[row + r];
+        if (isDilate) {
+          if (vL > v) v = vL;
+          if (vR > v) v = vR;
+        } else {
+          if (vL < v) v = vL;
+          if (vR < v) v = vR;
+        }
+        tmp[row + gx] = v;
+      }
+    }
+    for (let gy = 0; gy < H; gy++) {
+      const row = gy * W;
+      const rowU = gy > 0 ? row - W : 0;
+      const rowD = gy < lastY ? row + W : lastY * W;
+      for (let gx = 0; gx < W; gx++) {
+        let v = tmp[row + gx];
+        const vU = tmp[rowU + gx], vD = tmp[rowD + gx];
+        if (isDilate) {
+          if (vU > v) v = vU;
+          if (vD > v) v = vD;
+        } else {
+          if (vU < v) v = vU;
+          if (vD < v) v = vD;
+        }
+        dst[row + gx] = v;
+      }
+    }
+  }
+
+  function morphOpen(field, W, H, radius) {
+    if (radius <= 0) return;
+    let cur = field;
+    let alt = scratchMorphA;
+    // Erode pass (alternating cross & box -> smooth circular disk)
+    for (let s = 0; s < radius; s++) {
+      if ((s & 1) === 0) morphCross(cur, alt, W, H, false);
+      else morphBox(cur, scratchMorphB, alt, W, H, false);
+      const t = cur; cur = alt; alt = t;
+    }
+    // Dilate pass (exact reverse order)
+    for (let s = radius - 1; s >= 0; s--) {
+      if ((s & 1) === 0) morphCross(cur, alt, W, H, true);
+      else morphBox(cur, scratchMorphB, alt, W, H, true);
+      const t = cur; cur = alt; alt = t;
+    }
+    if (cur !== field) field.set(cur.subarray(0, W * H));
+  }
 
   /** O(1) lookup of Voronoi cell-center height (so basalt/stone cliffs finish whole polygonal blocks!) */
   function sampleVoronoiCellHeight(lookup, wx, wy) {
@@ -396,7 +498,7 @@
     let totalMaxH = 0;
     for (let t = 0; t < TIERS.length; t++) totalMaxH += TIERS[t].h * hMult;
     const padTop = PAD_SIDE;
-    const padBot = Math.max(PAD_SIDE + 2, Math.ceil((totalMaxH + 28) / CELL));
+    const padBot = Math.max(PAD_SIDE + 2, Math.ceil((totalMaxH + 28) / CELL) + PAD_SIDE);
     const gridW = GRID + PAD_SIDE * 2;
     const gridH = GRID + padTop + padBot;
     const gridLen = gridW * gridH;
@@ -407,6 +509,8 @@
       scratchBasaltSpike = new Float32Array(gridLen);
       scratchTierH = new Float32Array(gridLen);
       scratchPrevMargin = new Float32Array(gridLen);
+      scratchMorphA = new Float32Array(gridLen);
+      scratchMorphB = new Float32Array(gridLen);
     }
 
     const worldX = cx * TILE_WORLD;
@@ -496,6 +600,7 @@
       const spike = tier.spike;
       const cellSrc = tier.tex === 'basalt' ? scratchBasaltH : scratchStoneH;
       const thresh = tier.thresh;
+      const isBiomeStart = (t === 0 || TIERS[t - 1].level !== tier.level);
       let anyInside = false;
 
       for (let i = 0; i < gridLen; i++) {
@@ -507,16 +612,35 @@
         const m = rawVal - thresh;
         const clamped = m < prevM ? m : prevM;
         scratchTierH[i] = clamped;
-        scratchPrevMargin[i] = clamped;
         if (clamped > 0) anyInside = true;
       }
 
       if (!anyInside) {
+        scratchPrevMargin.set(scratchTierH.subarray(0, gridLen));
         prevH = topH;
         continue;
       }
 
-      const loops = extractLoops(scratchTierH, 0, tier.smooth, baseX, baseY, gridW, gridH);
+      // Suppress tiny biomes & specks seamlessly across chunk borders:
+      // - New biome transitions require a real footprint (64px min width on smooth biomes, 48px on rock/basalt)
+      // - Sub-layers within the same biome suppress tiny 32px pebbles/dots
+      const openRadius = isBiomeStart ? (snap > 0 ? 3 : 4) : 2;
+      morphOpen(scratchTierH, gridW, gridH, openRadius);
+
+      let anySurvive = false;
+      for (let i = 0; i < gridLen; i++) {
+        const v = scratchTierH[i];
+        scratchPrevMargin[i] = v;
+        if (v > 0) anySurvive = true;
+      }
+
+      if (!anySurvive) {
+        prevH = topH;
+        continue;
+      }
+
+      const minClosedArea = isBiomeStart ? 5600 : 1800;
+      const loops = extractLoops(scratchTierH, 0, tier.smooth, minClosedArea, baseX, baseY, gridW, gridH);
       const centerVal = scratchTierH[midIdx];
       const closedPolys = buildClosedPolygons(loops, centerVal, centerX, centerY, 0, minB, maxB, minBy, maxBy);
       if (closedPolys.length === 0) {
