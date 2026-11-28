@@ -117,6 +117,7 @@ struct Guy {
     retreat_dx: f32,
     retreat_dy: f32,
     slow_t: f32,
+    flame_burst_t: f32,
     target_idx: Option<usize>,
     retarget_t: f32,
     alive: bool,
@@ -343,6 +344,7 @@ fn make_guy(id: u32, wx: f32, wy: f32, force_team: Option<Team>, ut: UnitType) -
         retreat_dx: 0.0,
         retreat_dy: 0.0,
         slow_t: 0.0,
+        flame_burst_t: 0.0,
         target_idx: None,
         retarget_t: rand::gen_range(0.0, 0.16),
         alive: true,
@@ -1229,7 +1231,24 @@ async fn main() {
                                         bullets.push(Bullet { team: my_team, is_sniper: false, rem_dmg: rand::gen_range(11.0, 16.0), hit_ids: Vec::new(), x: sx, y: sy, vx: ang.cos() * 1420.0, vy: ang.sin() * 1420.0, life: ((dist + 90.0) / 1420.0).min(0.55) });
                                     }
                                     UnitType::Flame => {
-                                        guys[i].attack_cd = rand::gen_range(0.065, 0.090) / cd_div;
+                                        let tick = rand::gen_range(0.065, 0.090) / cd_div;
+                                        guys[i].flame_burst_t += tick;
+                                        if guys[i].flame_burst_t >= 3.0 {
+                                            guys[i].flame_burst_t = 0.0;
+                                            guys[i].attack_cd = 1.0 / cd_div;
+                                            puffs.push(Puff {
+                                                x: guys[i].x - guys[i].facing * 12.0,
+                                                y: guys[i].y - 30.0,
+                                                vx: -guys[i].facing * 24.0,
+                                                vy: -28.0,
+                                                r: 5.5,
+                                                col: Color::from_rgba(180, 184, 192, 160),
+                                                t: 0.0,
+                                                dur: 0.45,
+                                            });
+                                        } else {
+                                            guys[i].attack_cd = tick;
+                                        }
                                         let sx = guys[i].x + guys[i].facing * 28.0;
                                         let sy = guys[i].y - 26.0;
                                         let base_ang = (ty - 22.0 - sy).atan2(tx - sx);

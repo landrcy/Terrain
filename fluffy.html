@@ -2132,6 +2132,7 @@
           retreatDx: 0,
           retreatDy: 0,
           slowTimer: 0,
+          flameBurstTimer: 0,
           muzzleFlash: 0,
           hitFlash: 0,
           targetEnemy: null,
@@ -3577,8 +3578,25 @@
                     g.lungeDy = -uy * 0.16;
                     fireMinigunBullet(g, nearest);
                   } else if (isFlame) {
-                    g.attackCooldown = (0.065 + Math.random() * 0.025) / cdDiv;
+                    const tick = (0.065 + Math.random() * 0.025) / cdDiv;
                     fireFlameStream(g, nearest);
+                    g.flameBurstTimer += tick;
+                    if (g.flameBurstTimer >= 3.0) {
+                      g.flameBurstTimer = 0;
+                      g.attackCooldown = 1.0 / cdDiv; // 1s fuel tank reload after 3s of shooting!
+                      puffs.push({
+                        x: g.x - g.facing * 12,
+                        y: g.y - 30,
+                        vx: -g.facing * 24,
+                        vy: -28,
+                        r: 5.5,
+                        col: 'rgba(180, 184, 192, ',
+                        t: 0,
+                        dur: 0.45,
+                      });
+                    } else {
+                      g.attackCooldown = tick;
+                    }
                   } else if (isSniper) {
                     g.attackCooldown = (3.4 + Math.random() * 0.6) / cdDiv;
                     g.lungeT = 0.95;
