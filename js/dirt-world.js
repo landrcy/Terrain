@@ -889,50 +889,54 @@
   }
 
   /**
-   * World-space hexagonal ice plates over cold lakes & seas (heat <= -1.9).
-   * Floating broken hex floes near -2 heat, interlocking frozen hex sheet at -3..-5!
+   * Big, bold 3D floating hexagonal ice plates covering cold lakes & shorelines (heat <= -1.9).
+   * Each hexagon floats at a deterministic random height above the water with true 3D side walls!
    */
   function drawFrozenLakeHexes(g, worldX, worldY) {
-    const R = 21;                     // World-space hex radius (~42px across)
+    const R = 38;                     // Nice big ~76px hexagons!
     const SQRT3 = 1.7320508;
-    const dx = R * SQRT3;             // Horizontal spacing between hex centers
-    const dy = R * 1.5;               // Vertical row spacing
-    const pad = R * 1.5;
+    const dx = R * SQRT3;
+    const dy = R * 1.5;
+    const padX = R * 1.8;
+    const padTop = R * 1.8;
+    const padBot = R * 2.4;           // Extra bottom pad so tall floating hexes never clip at chunk edge
 
-    const rowMin = Math.floor((worldY - pad) / dy);
-    const rowMax = Math.ceil((worldY + TILE_WORLD + pad) / dy);
+    const rowMin = Math.floor((worldY - padTop) / dy);
+    const rowMax = Math.ceil((worldY + TILE_WORLD + padBot) / dy);
 
     g.save();
     g.lineJoin = 'round';
+    // Row order is naturally back-to-front (top-to-bottom) for proper 3D overlap!
     for (let row = rowMin; row <= rowMax; row++) {
       const hy = row * dy;
       const rowOff = (row & 1) ? dx * 0.5 : 0;
-      const colMin = Math.floor((worldX - pad - rowOff) / dx);
-      const colMax = Math.ceil((worldX + TILE_WORLD + pad - rowOff) / dx);
+      const colMin = Math.floor((worldX - padX - rowOff) / dx);
+      const colMax = Math.ceil((worldX + TILE_WORLD + padX - rowOff) / dx);
 
       for (let col = colMin; col <= colMax; col++) {
         const hx = col * dx + rowOff;
         const heat = sampleHeat(hx, hy);
-        if (heat > -1.9) continue;
+        if (heat > -1.85) continue;
 
         const moist = sampleMoisture(hx, hy);
         const elev = sampleDirtHeight(hx, hy, heat);
         const waterLvl = getWaterLevel(heat, moist);
-        if (elev >= waterLvl - 0.008) continue;
+        // Cover the entire lake AND hug all around the shoreline (tucked cleanly under land cliffs!)
+        if (elev >= waterLvl + 0.065) continue;
 
-        // Smooth freeze density: sparse floating hex floes at -2.0, solid interlocking hex sheet at -3.5..-5
-        const coldness = Math.max(0, Math.min(1, (-1.9 - heat) / 1.5));
+        const coldness = Math.max(0, Math.min(1, (-1.85 - heat) / 1.0));
         const rnd = hexHash2D(col, row);
-        // Subtle organic cluster bias so ice floes group naturally instead of static noise
-        const cluster = state.texNoise.sample(hx * 0.014, hy * 0.014) * 0.24;
-        if (rnd > coldness * 1.08 + cluster) continue;
+        // Almost full coverage even near -2 heat, 100% solid interlocking coverage below -2.5!
+        if (coldness < 0.85 && rnd > 0.72 + coldness * 0.35) continue;
 
-        const rnd2 = hexHash2D(col + 31, row - 17);
-        const scale = (0.78 + coldness * 0.17) * (0.93 + rnd2 * 0.09);
+        const rndH = hexHash2D(col + 31, row - 17);
+        const rndS = hexHash2D(col - 19, row + 43);
+        const scale = 0.94 + rndS * 0.06; // Big full hexagons covering the whole lake!
         const r = R * scale;
-        const thick = 2.6 + coldness * 1.8;
+        // Random floating height per hexagon (3.5px to 15px above the water!)
+        const floatH = (3.5 + rndH * 11.5) * (0.75 + 0.25 * coldness);
 
-        // Compute 6 pointy-top hexagon vertices
+        // Compute 6 pointy-top hexagon vertices at base water level
         const vx = new Float32Array(6);
         const vy = new Float32Array(6);
         for (let i = 0; i < 6; i++) {
@@ -941,54 +945,80 @@
           vy[i] = hy + Math.sin(ang) * r;
         }
 
-        // 1. Submerged 3D ice slab thickness rim (shifted down)
+        // 1. Soft water drop-shadow under floating hex
         g.beginPath();
-        g.moveTo(vx[0], vy[0] + thick);
-        for (let i = 1; i < 6; i++) g.lineTo(vx[i], vy[i] + thick);
+        g.moveTo(vx[0] + 2, vy[0] + 3.5);
+        for (let i = 1; i < 6; i++) g.lineTo(vx[i] + 2, vy[i] + 3.5);
         g.closePath();
-        g.fillStyle = 'rgba(64, 146, 186, 0.72)';
+        g.fillStyle = 'rgba(10, 44, 72, 0.34)';
         g.fill();
 
-        // 2. Frosted translucent top ice face (subtle per-hex facet shade, water blobs glow slightly beneath!)
-        const facet = (rnd2 - 0.5) * 18;
-        const ir = Math.min(255, (208 + coldness * 28 + facet) | 0);
-        const ig = Math.min(255, (238 + coldness * 14 + facet * 0.7) | 0);
-        const ib = Math.min(255, (252 + facet * 0.3) | 0);
-        const alpha = (0.72 + coldness * 0.16).toFixed(2);
+        // 2. Extruded 3D vertical ice side walls (front 3 faces: 0->1, 1->2, 2->3)
+        // Face 0->1 (bottom-right, shaded cool glacial blue)
+        // Face 1->2 (bottom-left, sunlit bright icy teal)
+        // Face 2->3 (left, brightest sunlit ice edge)
+        const wallFaces = [
+          { a: 0, b: 1, col: 'rgba(84, 158, 198, 0.92)' },
+          { a: 1, b: 2, col: 'rgba(122, 194, 226, 0.94)' },
+          { a: 2, b: 3, col: 'rgba(156, 218, 242, 0.94)' },
+        ];
+        for (let f = 0; f < 3; f++) {
+          const wf = wallFaces[f];
+          const ax = vx[wf.a], ay = vy[wf.a];
+          const bx = vx[wf.b], by = vy[wf.b];
+          g.beginPath();
+          g.moveTo(ax, ay - floatH);
+          g.lineTo(bx, by - floatH);
+          g.lineTo(bx, by + 1.0);
+          g.lineTo(ax, ay + 1.0);
+          g.closePath();
+          g.fillStyle = wf.col;
+          g.fill();
+          g.strokeStyle = 'rgba(54, 118, 158, 0.55)';
+          g.lineWidth = 1.0;
+          g.stroke();
+        }
+
+        // 3. Top frosted ice face lifted to y - floatH (taller hexes catch brighter frost!)
+        const hLift = rndH * 22;
+        const ir = Math.min(255, (206 + hLift + coldness * 18) | 0);
+        const ig = Math.min(255, (236 + hLift * 0.7 + coldness * 10) | 0);
+        const ib = Math.min(255, (252 + hLift * 0.25) | 0);
+        const alpha = (0.78 + rndH * 0.14).toFixed(2);
 
         g.beginPath();
-        g.moveTo(vx[0], vy[0]);
-        for (let i = 1; i < 6; i++) g.lineTo(vx[i], vy[i]);
+        g.moveTo(vx[0], vy[0] - floatH);
+        for (let i = 1; i < 6; i++) g.lineTo(vx[i], vy[i] - floatH);
         g.closePath();
         g.fillStyle = `rgba(${ir},${ig},${ib},${alpha})`;
         g.fill();
 
-        // 3. Subtle diagonal frost specular glint across top-left of the hexagon
+        // 4. Diagonal frost sheen stripe across top face
         g.beginPath();
-        g.moveTo(hx - r * 0.42, hy - r * 0.18);
-        g.lineTo(hx + r * 0.12, hy - r * 0.54);
-        g.lineTo(hx + r * 0.30, hy - r * 0.36);
-        g.lineTo(hx - r * 0.24, hy + r * 0.02);
+        g.moveTo(hx - r * 0.48, hy - floatH - r * 0.14);
+        g.lineTo(hx + r * 0.16, hy - floatH - r * 0.56);
+        g.lineTo(hx + r * 0.36, hy - floatH - r * 0.36);
+        g.lineTo(hx - r * 0.28, hy - floatH + r * 0.08);
         g.closePath();
-        g.fillStyle = 'rgba(255, 255, 255, 0.32)';
+        g.fillStyle = 'rgba(255, 255, 255, 0.34)';
         g.fill();
 
-        // 4. Top-left sunlit bevel highlight edge (vertices 3 -> 4 -> 5)
+        // 5. Crisp sunlit top-left bevel highlight (3 -> 4 -> 5)
         g.beginPath();
-        g.moveTo(vx[3], vy[3]);
-        g.lineTo(vx[4], vy[4]);
-        g.lineTo(vx[5], vy[5]);
-        g.strokeStyle = 'rgba(255, 255, 255, 0.78)';
-        g.lineWidth = 1.4;
+        g.moveTo(vx[3], vy[3] - floatH);
+        g.lineTo(vx[4], vy[4] - floatH);
+        g.lineTo(vx[5], vy[5] - floatH);
+        g.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+        g.lineWidth = 1.8;
         g.stroke();
 
-        // 5. Crisp icy-blue hexagonal outline
+        // 6. Crisp glacial-blue hex rim outline
         g.beginPath();
-        g.moveTo(vx[0], vy[0]);
-        for (let i = 1; i < 6; i++) g.lineTo(vx[i], vy[i]);
+        g.moveTo(vx[0], vy[0] - floatH);
+        for (let i = 1; i < 6; i++) g.lineTo(vx[i], vy[i] - floatH);
         g.closePath();
-        g.strokeStyle = 'rgba(66, 132, 172, 0.62)';
-        g.lineWidth = 1.1;
+        g.strokeStyle = 'rgba(62, 126, 166, 0.68)';
+        g.lineWidth = 1.3;
         g.stroke();
       }
     }
