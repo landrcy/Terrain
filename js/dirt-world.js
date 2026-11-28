@@ -36,9 +36,10 @@
   //   Heat -3 to -5 : Snow caps on high mountains (+6)
   //   Mountains (+2 Low Mtn -> +3 Mountain -> +4 Basalt -> +5 Spiky Basalt)
   const TIERS = [
-    // -4 is the base floor; -3 and -2 are nearly the same flat height (2.5px steps)
-    { level: -3, name: 'Desert',       tex: 'ground', thresh: -0.72, h: 2.5, snap: 0.00, spike: 0.00, smooth: 2, shade: -0.06, topTint: 'rgba(255, 240, 224, 0.02)', wall: '#b87f5a', lip: '#d49d76', out: '#5e3c25' },
-    { level: -2, name: 'Desert',       tex: 'ground', thresh: -0.58, h: 2.5, snap: 0.00, spike: 0.00, smooth: 2, shade: -0.02, topTint: 'rgba(255, 244, 228, 0.03)', wall: '#b07955', lip: '#ce9770', out: '#583822' },
+    // -4 is the base floor (fills with animated water in low basins below waterLevel!);
+    // -3 and -2 are nearly the same flat height (2.5px steps)
+    { level: -3, name: 'Desert',       tex: 'ground', thresh: -0.66, h: 2.5, snap: 0.00, spike: 0.00, smooth: 2, shade: -0.06, topTint: 'rgba(255, 240, 224, 0.02)', wall: '#b87f5a', lip: '#d49d76', out: '#5e3c25' },
+    { level: -2, name: 'Desert',       tex: 'ground', thresh: -0.54, h: 2.5, snap: 0.00, spike: 0.00, smooth: 2, shade: -0.02, topTint: 'rgba(255, 244, 228, 0.03)', wall: '#b07955', lip: '#ce9770', out: '#583822' },
 
     { level: -1, name: 'Ground',       tex: 'ground', thresh: -0.44, h: 7,   snap: 0.00, spike: 0.00, smooth: 2, shade:  0.03, topTint: 'rgba(255, 248, 232, 0.03)', wall: '#6e7c44', lip: '#8fa15c', out: '#364020' },
     { level: -1, name: 'Ground',       tex: 'ground', thresh: -0.32, h: 6,   snap: 0.00, spike: 0.00, smooth: 2, shade:  0.07, topTint: 'rgba(255, 250, 236, 0.05)', wall: '#66753e', lip: '#889a56', out: '#323c1d' },
@@ -76,6 +77,7 @@
     rockNoise: null,
     texNoise: null,
     heatNoise: null,
+    moistureNoise: null,
     cam: { x: 0, y: 0, zoom: 0.72 },
     viewW: window.innerWidth,
     viewH: window.innerHeight,
@@ -99,6 +101,7 @@
     state.rockNoise = new global.TerrainNoise.Noise2D(seed + 19231);
     state.texNoise = new global.TerrainNoise.Noise2D(seed + 13579);
     state.heatNoise = new global.TerrainNoise.Noise2D(seed + 27409);
+    state.moistureNoise = new global.TerrainNoise.Noise2D(seed + 35713);
     state.chunkCache.clear();
   }
 
@@ -163,6 +166,10 @@
     return (r1 + r2) / 1.45;
   }
 
+  // Directional sun vector (top-left warm sunlight)
+  const SUN_X = -0.72;
+  const SUN_Y = -0.69;
+
   /** Continuous climate heat map in [-5, +5] with broad organic zones */
   function sampleHeat(wx, wy) {
     const h = state.heatNoise;
@@ -175,27 +182,56 @@
     return Math.max(-5, Math.min(5, raw));
   }
 
-  function getGroundBiomeName(heat) {
+  /** Continuous moisture / rainfall map in [0, 1] (0 = bone dry, 1 = lush & rainy) */
+  function sampleMoisture(wx, wy) {
+    const m = state.moistureNoise;
+    const w = state.warpNoise;
+    const wxp = wx + w.sample(wx * 0.0005 - 37.2, wy * 0.0005 + 52.8) * 280;
+    const wyp = wy + w.sample(wx * 0.0005 + 74.1, wy * 0.0005 - 18.6) * 280;
+    const broad = m.sample(wxp * 0.00027, wyp * 0.00027);
+    const detail = m.sample(wxp * 0.0008 + 23.4, wyp * 0.0008 + 19.2) * 0.24;
+    return Math.max(0, Math.min(1, 0.5 + (broad + detail) * 0.68));
+  }
+
+  /** Altitude cooling: higher mountain elevations naturally drop in temperature */
+  function getEffectiveHeat(baseHeat, elevVal) {
+    const altCool = Math.max(0, elevVal - 0.22) * 1.45;
+    return Math.max(-5, Math.min(5, baseHeat - altCool));
+  }
+
+  /** Local water table: wetter climates form lakes & seas, dry deserts stay mostly sandy */
+  function getWaterLevel(heat, moist) {
+    const tDesert = smoothstep(2.2, 3.1, heat);
+    return -0.50 + (moist - 0.5) * 0.16 - tDesert * 0.26;
+  }
+
+  function getGroundBiomeName(heat, moist) {
     if (heat >= 2.5) return 'Desert';
     if (heat >= 1.5) return 'Mesa';
-    if (heat >= -1.5) return 'Grass';
+    if (heat >= -1.5) return moist < 0.30 ? 'Dry Grass' : moist > 0.72 ? 'Lush Grass' : 'Grass';
     return 'Dark Forest';
   }
 
   function getElevationInfo(wx, wy) {
-    const v = sampleDirtHeight(wx, wy);
-    const heat = sampleHeat(wx, wy);
+    const baseHeat = sampleHeat(wx, wy);
+    const moist = sampleMoisture(wx, wy);
+    const v = sampleDirtHeight(wx, wy, baseHeat);
+    const effHeat = getEffectiveHeat(baseHeat, v);
+    const waterLvl = getWaterLevel(baseHeat, moist);
+    if (v < waterLvl) {
+      return { level: -4, name: 'Water', heat: effHeat, moist, isWater: true };
+    }
     let level = -4;
-    let name = getGroundBiomeName(heat);
+    let name = getGroundBiomeName(baseHeat, moist);
     for (let t = 0; t < TIERS.length; t++) {
       const tier = TIERS[t];
-      if (tier.level === 6 && heat > -3.0) continue;
+      if (tier.level === 6 && effHeat > -3.0) continue;
       if (v >= tier.thresh) {
         level = tier.level;
-        name = tier.tex === 'ground' ? getGroundBiomeName(heat) : tier.name;
+        name = tier.tex === 'ground' ? getGroundBiomeName(baseHeat, moist) : tier.name;
       }
     }
-    return { level, name, heat };
+    return { level, name, heat: effHeat, moist, isWater: false };
   }
 
   // ---------------------------------------------------------------------------
@@ -362,8 +398,18 @@
     return `rgb(${r},${g},${b})`;
   }
 
-  /** Smoothly blended cliff wall/lip/outline colors for heat-driven ground biomes */
-  function getHeatWallColors(heat, tierLevel) {
+  /** Parse #rrggbb hex string to [r,g,b] once */
+  function hexToRgb(hex) {
+    const n = parseInt(hex.slice(1), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+
+  function shadeRgb(rgb, mult) {
+    return `rgb(${Math.max(0, Math.min(255, (rgb[0] * mult) | 0))},${Math.max(0, Math.min(255, (rgb[1] * mult) | 0))},${Math.max(0, Math.min(255, (rgb[2] * mult) | 0))})`;
+  }
+
+  /** Smoothly blended cliff wall/lip/outline colors for heat+moisture ground biomes + directional sun */
+  function getHeatWallColors(heat, moist, tierLevel, sunMult = 1.0) {
     // Distinct palettes [wall, lip, out]: Dark Forest (-2..), Grass (-1..+1), Mesa (+2), Desert (+3..+5)
     const darkForest = [[38, 58, 32],   [60, 88, 48],   [18, 28, 15]];
     const grass      = [[80, 108, 46],  [114, 150, 66], [36, 52, 20]];
@@ -373,24 +419,27 @@
     const tGrass  = smoothstep(-1.75, -1.25, heat);
     const tMesa   = smoothstep(1.25, 1.75, heat);
     const tDesert = smoothstep(2.25, 2.75, heat);
+    const dryShift = (0.5 - moist) * (1.0 - tMesa); // dry grass shifts warmer olive-tan
 
-    const mix = (idx) => {
+    const mix = (idx, useSun) => {
       let c = lerp3(darkForest[idx], grass[idx], tGrass);
       c = lerp3(c, mesa[idx], tMesa);
       c = lerp3(c, desert[idx], tDesert);
-      // Slight elevation darkening on higher ground tiers
       const elev = tierLevel <= -2 ? 1.04 : tierLevel === -1 ? 1.02 : tierLevel === 1 ? 0.92 : 1.0;
-      return [c[0] * elev, c[1] * elev, c[2] * elev];
+      const m = elev * (useSun ? sunMult : 1.0);
+      return [(c[0] + dryShift * 18) * m, (c[1] - dryShift * 6) * m, (c[2] - dryShift * 10) * m];
     };
 
     return {
-      wall: rgbHex(mix(0)),
-      lip:  rgbHex(mix(1)),
-      out:  rgbHex(mix(2)),
+      wall: rgbHex(mix(0, true)),
+      lip:  rgbHex(mix(1, true)),
+      out:  rgbHex(mix(2, false)),
+      tMesaOnly: tMesa * (1.0 - tDesert),
+      tDesert,
     };
   }
 
-  function drawSeamlessNoiseSurface(g, biome, worldX, worldY, yOffset = 0, shadeBias = 0) {
+  function drawSeamlessNoiseSurface(g, biome, worldX, worldY, yOffset = 0, shadeBias = 0, gridInfo = null) {
     if (!texCanvasScratch) {
       texCanvasScratch = document.createElement('canvas');
       texCanvasScratch.width = TEX_RES;
@@ -402,44 +451,85 @@
     const data = texImgScratch.data;
     const tn = state.texNoise;
     const step = TILE_WORLD / TEX_RES;
+    const allowWater = gridInfo && gridInfo.allowWater;
+    const gW = gridInfo ? gridInfo.gridW : 0;
+    const gH = gridInfo ? gridInfo.gridH : 0;
+    const gBaseX = gridInfo ? gridInfo.baseX : 0;
+    const gBaseY = gridInfo ? gridInfo.baseY : 0;
+
+    // Helper: fast slope normal sunlight from already-sampled scratchH grid
+    const sampleSunDot = (wx, wy) => {
+      if (!gridInfo) return 0;
+      const gx = Math.max(1, Math.min(gW - 2, Math.round((wx - gBaseX) / CELL)));
+      const gy = Math.max(1, Math.min(gH - 2, Math.round((wy - gBaseY) / CELL)));
+      const idx = gy * gW + gx;
+      const dhdx = (scratchH[idx + 1] - scratchH[idx - 1]) * 4.5;
+      const dhdy = (scratchH[idx + gW] - scratchH[idx - gW]) * 4.5;
+      return Math.max(-1, Math.min(1, -(dhdx * SUN_X + dhdy * SUN_Y)));
+    };
 
     if (biome === 'ground') {
-      // Heat-driven seamless ground surface:
-      //   +3..+5 Desert (warm slightly-reddish sand with fine grain + soft wind ripples)
-      //   +2     Mesa   (warm reddish-ochre terracotta)
-      //   -1..+1 Grass  (lush vibrant green grass — replaces dirt; dirt preset saved below!)
-      //   -2..-5 Dark Forest (deep rich forest-pine green, subtle cool alpine tint in -3..-5)
+      // Heat + Moisture + Directional Sunlight + Base Water basins!
       for (let py = 0; py < TEX_RES; py++) {
         const wy = worldY + yOffset + (py + 0.5) * step;
         const row = py * TEX_RES * 4;
         for (let px = 0; px < TEX_RES; px++) {
           const wx = worldX + (px + 0.5) * step;
           const heat = sampleHeat(wx, wy);
+          const moist = sampleMoisture(wx, wy);
+          const o = row + px * 4;
+
+          // Base -4 water basins: translucent turquoise-to-sapphire water + crisp shoreline foam
+          // (alpha < 255 lets the live animated ocean wave layer shine through underneath!)
+          if (allowWater) {
+            const elev = sampleDirtHeight(wx, wy, heat);
+            const waterLvl = getWaterLevel(heat, moist);
+            if (elev < waterLvl) {
+              const depth = Math.min(1, (waterLvl - elev) / 0.24);
+              const foam = depth < 0.14 ? (1.0 - depth / 0.14) : 0;
+              // Warm tropical turquoise in hot climates, crisp sapphire-teal in cool climates
+              const warm = smoothstep(-2.0, 3.0, heat);
+              const wr = (32 + warm * 24) * (1 - depth * 0.52) + foam * 185;
+              const wg = (128 + warm * 38) * (1 - depth * 0.42) + foam * 115;
+              const wb = (176 + warm * 10) * (1 - depth * 0.28) + foam * 72;
+              const alpha = foam > 0.25 ? 232 : Math.round(138 + depth * 68);
+              data[o]     = Math.max(0, Math.min(255, wr | 0));
+              data[o + 1] = Math.max(0, Math.min(255, wg | 0));
+              data[o + 2] = Math.max(0, Math.min(255, wb | 0));
+              data[o + 3] = alpha;
+              continue;
+            }
+          }
 
           const n1 = tn.sample(wx * 0.0095, wy * 0.0095);
           const n2 = tn.sample(wx * 0.028 + 19.3, wy * 0.028 - 31.7) * 0.45;
           const n3 = tn.sample(wx * 0.095 - 7.1, wy * 0.095 + 14.2);
-          // Crisp wind-blown sand ripples for Desert
           const ripple = Math.sin(wx * 0.055 + wy * 0.020 + n1 * 2.4) * 0.65
                        + Math.sin(wx * 0.11 + wy * 0.04 + n2 * 1.8) * 0.25;
-          // Horizontal terracotta sedimentary strata bands for Mesa
           const strata = Math.sin(wy * 0.052 + n1 * 3.1) * 0.7 + Math.sin(wy * 0.12 - n2 * 2.0) * 0.3;
 
           const tGrass  = smoothstep(-1.75, -1.25, heat);
           const tMesa   = smoothstep(1.25, 1.75, heat);
           const tDesert = smoothstep(2.25, 2.75, heat);
           const tMesaOnly = tMesa * (1.0 - tDesert);
+          const tGrassOnly = tGrass * (1.0 - tMesa);
           const tCold   = smoothstep(-2.4, -3.6, heat);
 
-          // Dark Forest (-2) -> cool pine tint (-3..-5)
-          let r = 52 - tCold * 8;
-          let gv = 90 - tCold * 4;
-          let b = 46 + tCold * 12;
+          // Moisture effects: dry grass -> warm golden-olive savanna, wet grass -> lush emerald
+          const moistDelta = (moist - 0.5) * 2.0; // -1..+1
 
-          // -> Grass (-1..+1): vibrant sunlit meadow green
-          r  += (112 - r)  * tGrass;
-          gv += (166 - gv) * tGrass;
-          b  += (68  - b)  * tGrass;
+          // Dark Forest (-2) -> cool pine tint (-3..-5)
+          let r = 52 - tCold * 8 - moistDelta * 6;
+          let gv = 90 - tCold * 4 + moistDelta * 10;
+          let b = 46 + tCold * 12 + moistDelta * 4;
+
+          // -> Grass (-1..+1): moisture shifts between golden-dry meadow and vibrant emerald
+          const gr = 112 - moistDelta * 26;
+          const gg = 166 + moistDelta * 14;
+          const gb = 68  - moistDelta * 8;
+          r  += (gr - r)  * tGrass;
+          gv += (gg - gv) * tGrass;
+          b  += (gb - b)  * tGrass;
 
           // -> Mesa (+2): bold red-ochre terracotta canyon rock
           r  += (198 - r)  * tMesa;
@@ -451,15 +541,20 @@
           gv += (174 - gv) * tDesert;
           b  += (118 - b)  * tDesert;
 
+          // Subtle moisture lushness boost in wet grass
+          const sun = sampleSunDot(wx, wy - yOffset);
+          const sunR = sun >= 0 ? sun * 20 : sun * 15;
+          const sunG = sun >= 0 ? sun * 17 : sun * 13;
+          const sunB = sun >= 0 ? sun * 10 : sun * 8;
+
           const shade = n1 * 0.72 + n2 + shadeBias;
           const sandRipple = ripple * 13 * tDesert;
           const mesaBand = strata * 16 * tMesaOnly;
-          const grain = n3 * (8 + 7 * tDesert + 4 * tMesaOnly);
+          const grain = n3 * (8 + 7 * tDesert + 4 * tMesaOnly + 2 * tGrassOnly);
 
-          const o = row + px * 4;
-          data[o]     = Math.max(0, Math.min(255, (r  + shade * 20 + sandRipple + mesaBand * 1.15 + grain) | 0));
-          data[o + 1] = Math.max(0, Math.min(255, (gv + shade * 18 + sandRipple * 0.84 + mesaBand * 0.65 + grain * 0.88) | 0));
-          data[o + 2] = Math.max(0, Math.min(255, (b  + shade * 13 + sandRipple * 0.60 + mesaBand * 0.42 + grain * 0.72) | 0));
+          data[o]     = Math.max(0, Math.min(255, (r  + shade * 20 + sandRipple + mesaBand * 1.15 + grain + sunR) | 0));
+          data[o + 1] = Math.max(0, Math.min(255, (gv + shade * 18 + sandRipple * 0.84 + mesaBand * 0.65 + grain * 0.88 + sunG) | 0));
+          data[o + 2] = Math.max(0, Math.min(255, (b  + shade * 13 + sandRipple * 0.60 + mesaBand * 0.42 + grain * 0.72 + sunB) | 0));
           data[o + 3] = 255;
         }
       }
@@ -467,12 +562,12 @@
       g.imageSmoothingEnabled = true;
       g.drawImage(texCanvasScratch, worldX, worldY + yOffset, TILE_WORLD, TILE_WORLD);
     } else if (biome === 'dirt' || biome === 'snow') {
-      // 'dirt' is saved here for reuse; 'snow' is crisp powdery alpine snow
+      // 'dirt' is saved here for reuse; 'snow' is crisp powdery alpine snow with directional sunlight
       let br, bg, bb, vr, vg, vb, grainAmt, freq1, freq2;
       if (biome === 'dirt') {
         br = 140; bg = 101; bb = 65;  vr = 18; vg = 14; vb = 10; grainAmt = 9; freq1 = 0.010; freq2 = 0.032;
       } else {
-        br = 244; bg = 249; bb = 254; vr = 12; vg = 8;  vb = 4;  grainAmt = 4; freq1 = 0.009; freq2 = 0.028;
+        br = 242; bg = 248; bb = 254; vr = 12; vg = 8;  vb = 4;  grainAmt = 4; freq1 = 0.009; freq2 = 0.028;
       }
 
       for (let py = 0; py < TEX_RES; py++) {
@@ -483,12 +578,13 @@
           const n1 = tn.sample(wx * freq1, wy * freq1);
           const n2 = tn.sample(wx * freq2 + 19.3, wy * freq2 - 31.7) * 0.45;
           const n3 = tn.sample(wx * 0.095 - 7.1, wy * 0.095 + 14.2);
+          const sun = sampleSunDot(wx, wy - yOffset);
           const shade = n1 * 0.72 + n2;
           const gVal = n3 * grainAmt;
           const o = row + px * 4;
-          data[o]     = Math.max(0, Math.min(255, (br + shade * vr + gVal) | 0));
-          data[o + 1] = Math.max(0, Math.min(255, (bg + shade * vg + gVal * 0.88) | 0));
-          data[o + 2] = Math.max(0, Math.min(255, (bb + shade * vb + gVal * 0.75) | 0));
+          data[o]     = Math.max(0, Math.min(255, (br + shade * vr + gVal + sun * (biome === 'snow' ? 14 : 18)) | 0));
+          data[o + 1] = Math.max(0, Math.min(255, (bg + shade * vg + gVal * 0.88 + sun * (biome === 'snow' ? 10 : 15)) | 0));
+          data[o + 2] = Math.max(0, Math.min(255, (bb + shade * vb + gVal * 0.75 + sun * (biome === 'snow' ? 4 : 10)) | 0));
           data[o + 3] = 255;
         }
       }
@@ -496,19 +592,22 @@
       g.imageSmoothingEnabled = true;
       g.drawImage(texCanvasScratch, worldX, worldY + yOffset, TILE_WORLD, TILE_WORLD);
     } else {
+      // Mountain & Basalt weathering + directional slope sunlight overlay
       for (let py = 0; py < TEX_RES; py++) {
         const wy = worldY + yOffset + (py + 0.5) * step;
         const row = py * TEX_RES * 4;
         for (let px = 0; px < TEX_RES; px++) {
           const wx = worldX + (px + 0.5) * step;
           const n = tn.sample(wx * 0.009, wy * 0.009) * 0.7 + tn.sample(wx * 0.028 + 5.4, wy * 0.028 - 11.2) * 0.35;
+          const sun = sampleSunDot(wx, wy - yOffset);
+          const lit = n * 0.7 + sun * 0.65;
           const o = row + px * 4;
-          if (n >= 0) {
-            data[o] = 255; data[o + 1] = 255; data[o + 2] = 250;
-            data[o + 3] = Math.min(34, (n * 38) | 0);
+          if (lit >= 0) {
+            data[o] = 255; data[o + 1] = 252; data[o + 2] = 242;
+            data[o + 3] = Math.min(48, (lit * 42) | 0);
           } else {
-            data[o] = 10; data[o + 1] = 12; data[o + 2] = 18;
-            data[o + 3] = Math.min(52, (-n * 54) | 0);
+            data[o] = 10; data[o + 1] = 14; data[o + 2] = 24;
+            data[o + 3] = Math.min(64, (-lit * 56) | 0);
           }
         }
       }
@@ -520,6 +619,7 @@
 
   let scratchH = new Float32Array(128 * 128);
   let scratchHeat = new Float32Array(128 * 128);
+  let scratchMoist = new Float32Array(128 * 128);
   let scratchStoneH = new Float32Array(128 * 128);
   let scratchBasaltH = new Float32Array(128 * 128);
   let scratchBasaltSpike = new Float32Array(128 * 128);
@@ -674,6 +774,7 @@
     if (scratchH.length < gridLen) {
       scratchH = new Float32Array(gridLen);
       scratchHeat = new Float32Array(gridLen);
+      scratchMoist = new Float32Array(gridLen);
       scratchStoneH = new Float32Array(gridLen);
       scratchBasaltH = new Float32Array(gridLen);
       scratchBasaltSpike = new Float32Array(gridLen);
@@ -688,31 +789,37 @@
     const baseX = worldX - PAD_SIDE * CELL;
     const baseY = worldY - padTop * CELL;
 
-    const pats = {
-      stone: g.createPattern(state.tiles.stone, 'repeat'),
-      basalt: g.createPattern(state.tiles.basalt, 'repeat'),
-    };
-    g.save();
-    g.translate(-worldX, -worldY);
-    // Base -4 floor (heat-driven Desert / Mesa / Grass / Dark Forest)
-    drawSeamlessNoiseSurface(g, 'ground', worldX, worldY, 0, -0.10);
-
-    // Sample smooth base heightfield + Heat map ONCE on the compact asymmetric grid
+    // Sample smooth base heightfield + Heat + Moisture ONCE on the compact asymmetric grid
     let maxVal = -9;
-    let minHeat = 9;
+    let minEffHeat = 9;
     for (let gy = 0; gy < gridH; gy++) {
       const wy = baseY + gy * CELL;
       const row = gy * gridW;
       for (let gx = 0; gx < gridW; gx++) {
         const wx = baseX + gx * CELL;
         const hv = sampleHeat(wx, wy);
+        const mv = sampleMoisture(wx, wy);
         const v = sampleDirtHeight(wx, wy, hv);
         scratchH[row + gx] = v;
         scratchHeat[row + gx] = hv;
+        scratchMoist[row + gx] = mv;
         if (v > maxVal) maxVal = v;
-        if (hv < minHeat) minHeat = hv;
+        const effH = getEffectiveHeat(hv, v);
+        if (effH < minEffHeat) minEffHeat = effH;
       }
     }
+
+    const gridInfoBase = { gridW, gridH, baseX, baseY, allowWater: true };
+    const gridInfoLand = { gridW, gridH, baseX, baseY, allowWater: false };
+
+    const pats = {
+      stone: g.createPattern(state.tiles.stone, 'repeat'),
+      basalt: g.createPattern(state.tiles.basalt, 'repeat'),
+    };
+    g.save();
+    g.translate(-worldX, -worldY);
+    // Base -4 floor (fills low basins with translucent water so animated ocean waves shine through!)
+    drawSeamlessNoiseSurface(g, 'ground', worldX, worldY, 0, -0.10, gridInfoBase);
 
     // Lazily sample Stone / Basalt Voronoi cell-center fields ONLY if this chunk reaches mountains!
     const needStone = maxVal > 0.14;
@@ -766,8 +873,8 @@
     for (let t = 0; t < TIERS.length; t++) {
       const tier = TIERS[t];
       if (maxVal + 0.12 < tier.thresh) break;
-      // +6 Snow ONLY spawns in cold heat (-5 to -3)!
-      if (tier.level === 6 && minHeat > -2.9) break;
+      // +6 Snow ONLY spawns where effective altitude-cooled heat is -5 to -3!
+      if (tier.level === 6 && minEffHeat > -2.9) break;
 
       const stepH = tier.h * hMult;
       const topH = prevH + stepH;
@@ -789,9 +896,15 @@
         // Monotonic ±1 clamp: a higher tier can NEVER step outside the tier directly below it!
         const prevM = scratchPrevMargin[i] - 0.004;
         let m = rawVal - thresh;
+        if (tier.level < 0) {
+          // Keep submerged basins open for animated water (shoreline follows local water table!)
+          const waterMargin = scratchH[i] - getWaterLevel(scratchHeat[i], scratchMoist[i]);
+          if (waterMargin < m) m = waterMargin;
+        }
         if (isSnow) {
-          // Smooth heat gate: Snow only forms where heat <= -3 (-5 to -3)
-          const heatMargin = (-3.0 - scratchHeat[i]) * 0.35;
+          // Altitude cooling + heat gate: Snow forms where effective local heat <= -3 (-5 to -3)
+          const effHeat = getEffectiveHeat(scratchHeat[i], scratchH[i]);
+          const heatMargin = (-3.0 - effHeat) * 0.35;
           if (heatMargin < m) m = heatMargin;
         }
         const clamped = m < prevM ? m : prevM;
@@ -854,12 +967,19 @@
       g.fill(topPath, 'evenodd');
       g.restore();
 
-      // 3b. Extruded 3D cliff walls (south-facing edges where dx > 0)
+      // 3b. Extruded 3D cliff walls with directional sunlight & biome-specific cliff details!
       const isGroundTier = tier.tex === 'ground';
-      const chunkWallColors = isGroundTier ? getHeatWallColors(scratchHeat[midIdx], tier.level) : null;
+      const chunkWallColors = isGroundTier
+        ? getHeatWallColors(scratchHeat[midIdx], scratchMoist[midIdx], tier.level, 1.0)
+        : null;
+      const baseWallRgb = !isGroundTier ? hexToRgb(tier.wall) : null;
+      const baseLipRgb = !isGroundTier ? hexToRgb(tier.lip) : null;
+
       if (stepH > 0.3 && loops.length > 0) {
         g.lineJoin = 'round';
         g.lineCap = 'round';
+        const lipH = Math.min(3.4, stepH * 0.45);
+
         for (let i = 0; i < loops.length; i++) {
           const pts = loops[i].pts;
           const n = pts.length;
@@ -867,18 +987,33 @@
           for (let k = 0; k < segCount; k++) {
             const p0 = pts[k];
             const p1 = pts[(k + 1) % n];
-            if (p1.x <= p0.x + 0.05) continue;
+            const dx = p1.x - p0.x;
+            if (dx <= 0.05) continue;
+            const dy = p1.y - p0.y;
+            const segLen = Math.hypot(dx, dy) || 1;
+            // Outward normal of south-facing wall for directional sunlight
+            const nx = -dy / segLen;
+            const ny = dx / segLen;
+            const sunDot = nx * SUN_X + ny * SUN_Y; // -1 (shadow) .. +1 (sunlit)
+            const sunMult = 0.80 + 0.34 * ((sunDot + 1) * 0.5);
 
-            let wallCol = tier.wall;
-            let lipCol = tier.lip;
+            let wallCol, lipCol;
+            let tMesaOnly = 0, tDesert = 0;
             if (isGroundTier) {
               const hgx = Math.max(0, Math.min(gridW - 1, Math.round((p0.x - baseX) / CELL)));
               const hgy = Math.max(0, Math.min(gridH - 1, Math.round((p0.y - baseY) / CELL)));
-              const hc = getHeatWallColors(scratchHeat[hgy * gridW + hgx], tier.level);
+              const hIdx = hgy * gridW + hgx;
+              const hc = getHeatWallColors(scratchHeat[hIdx], scratchMoist[hIdx], tier.level, sunMult);
               wallCol = hc.wall;
               lipCol = hc.lip;
+              tMesaOnly = hc.tMesaOnly;
+              tDesert = hc.tDesert;
+            } else {
+              wallCol = shadeRgb(baseWallRgb, sunMult);
+              lipCol = shadeRgb(baseLipRgb, Math.min(1.16, sunMult * 1.03));
             }
 
+            // Main cliff wall quad
             g.beginPath();
             g.moveTo(p0.x, p0.y - topH);
             g.lineTo(p1.x, p1.y - topH);
@@ -888,7 +1023,92 @@
             g.fillStyle = wallCol;
             g.fill();
 
-            const lipH = Math.min(3.4, stepH * 0.45);
+            // Biome-specific cliff wall details!
+            if (stepH >= 5) {
+              if (isGroundTier) {
+                if (tMesaOnly > 0.35) {
+                  // Mesa: 2 horizontal sedimentary terracotta strata bands
+                  const s1 = topH - stepH * 0.38;
+                  const s2 = topH - stepH * 0.68;
+                  const bh = Math.max(1.4, stepH * 0.16);
+                  g.beginPath();
+                  g.moveTo(p0.x, p0.y - s1); g.lineTo(p1.x, p1.y - s1);
+                  g.lineTo(p1.x, p1.y - s1 + bh); g.lineTo(p0.x, p0.y - s1 + bh);
+                  g.closePath();
+                  g.fillStyle = `rgba(235, 165, 118, ${(0.30 * tMesaOnly).toFixed(2)})`;
+                  g.fill();
+
+                  g.beginPath();
+                  g.moveTo(p0.x, p0.y - s2); g.lineTo(p1.x, p1.y - s2);
+                  g.lineTo(p1.x, p1.y - s2 + bh); g.lineTo(p0.x, p0.y - s2 + bh);
+                  g.closePath();
+                  g.fillStyle = `rgba(74, 26, 14, ${(0.28 * tMesaOnly).toFixed(2)})`;
+                  g.fill();
+                } else if (tDesert < 0.45) {
+                  // Grass & Dark Forest: rich earthy topsoil bank right below the grassy overhang
+                  const soilTop = topH - lipH;
+                  g.beginPath();
+                  g.moveTo(p0.x, p0.y - soilTop); g.lineTo(p1.x, p1.y - soilTop);
+                  g.lineTo(p1.x, p1.y - prevH + 0.5); g.lineTo(p0.x, p0.y - prevH + 0.5);
+                  g.closePath();
+                  g.fillStyle = 'rgba(72, 46, 26, 0.42)';
+                  g.fill();
+                }
+              } else if (tier.tex === 'basalt') {
+                // Basalt & Spiky Basalt: crisp vertical hexagonal column fractures
+                const colStep = 11;
+                const firstCol = Math.ceil(p0.x / colStep) * colStep;
+                for (let cxw = firstCol; cxw < p1.x; cxw += colStep) {
+                  const f = (cxw - p0.x) / dx;
+                  const cyw = p0.y + dy * f;
+                  g.beginPath();
+                  g.moveTo(cxw, cyw - topH + 1.2);
+                  g.lineTo(cxw, cyw - prevH);
+                  g.strokeStyle = 'rgba(4, 6, 12, 0.42)';
+                  g.lineWidth = 1.0;
+                  g.stroke();
+                  g.beginPath();
+                  g.moveTo(cxw + 1.1, cyw - topH + 1.5);
+                  g.lineTo(cxw + 1.1, cyw - prevH);
+                  g.strokeStyle = 'rgba(175, 190, 220, 0.10)';
+                  g.lineWidth = 0.8;
+                  g.stroke();
+                }
+              } else if (tier.tex === 'stone') {
+                // Mountain & Low Mountain: mid-cliff rock ledge shadow + vertical stone cracks
+                const midH = topH - stepH * 0.52;
+                g.beginPath();
+                g.moveTo(p0.x, p0.y - midH); g.lineTo(p1.x, p1.y - midH);
+                g.lineTo(p1.x, p1.y - midH + 1.8); g.lineTo(p0.x, p0.y - midH + 1.8);
+                g.closePath();
+                g.fillStyle = 'rgba(14, 16, 22, 0.18)';
+                g.fill();
+
+                const jointStep = 17;
+                const firstJ = Math.ceil(p0.x / jointStep) * jointStep;
+                for (let cxw = firstJ; cxw < p1.x; cxw += jointStep) {
+                  const f = (cxw - p0.x) / dx;
+                  const cyw = p0.y + dy * f;
+                  g.beginPath();
+                  g.moveTo(cxw, cyw - topH + 2);
+                  g.lineTo(cxw + 1.5, cyw - prevH);
+                  g.strokeStyle = 'rgba(12, 14, 18, 0.24)';
+                  g.lineWidth = 0.9;
+                  g.stroke();
+                }
+              } else if (tier.tex === 'snow') {
+                // Snow: soft glacial-blue shadow band along the base of the snow cliff
+                const baseBand = prevH + stepH * 0.34;
+                g.beginPath();
+                g.moveTo(p0.x, p0.y - baseBand); g.lineTo(p1.x, p1.y - baseBand);
+                g.lineTo(p1.x, p1.y - prevH + 0.5); g.lineTo(p0.x, p0.y - prevH + 0.5);
+                g.closePath();
+                g.fillStyle = 'rgba(84, 128, 172, 0.24)';
+                g.fill();
+              }
+            }
+
+            // Crisp top cliff lip
             g.beginPath();
             g.moveTo(p0.x, p0.y - topH);
             g.lineTo(p1.x, p1.y - topH);
@@ -919,17 +1139,17 @@
         }
       }
 
-      // 3c. Top plateau face at y - topH with 100% seamless continuous world-space texture
+      // 3c. Top plateau face at y - topH with 100% seamless continuous world-space texture + sunlight
       g.save();
       g.translate(0, -topH);
       g.save();
       g.clip(topPath, 'evenodd');
       if (tier.tex === 'ground' || tier.tex === 'dirt' || tier.tex === 'snow') {
-        drawSeamlessNoiseSurface(g, tier.tex, worldX, worldY, topH, tier.shade || 0);
+        drawSeamlessNoiseSurface(g, tier.tex, worldX, worldY, topH, tier.shade || 0, gridInfoLand);
       } else {
         g.fillStyle = pats[tier.tex] || '#7f7d7b';
         g.fillRect(worldX, worldY + topH, TILE_WORLD, TILE_WORLD);
-        drawSeamlessNoiseSurface(g, tier.tex, worldX, worldY, topH, 0);
+        drawSeamlessNoiseSurface(g, tier.tex, worldX, worldY, topH, 0, gridInfoLand);
       }
       g.fillStyle = tier.topTint;
       g.fillRect(worldX, worldY + topH, TILE_WORLD, TILE_WORLD);
@@ -1144,11 +1364,35 @@
       evictOldChunks();
     }
 
-    // Integer-snapped blitting (zero grid lines!)
+    // Animated world-space ocean/water shimmer layer (shines through translucent water basins!)
     ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
-    ctx.fillStyle = '#c8a072';
+    ctx.fillStyle = '#1b5f8a';
     ctx.fillRect(0, 0, state.viewW, state.viewH);
 
+    // Subtle drifting animated waves & sunlit water glints (0.2ms, zero chunk seams!)
+    const tSec = now * 0.001;
+    const waveSpace = Math.max(14, 28 * zy);
+    const waveDriftY = ((state.cam.y + tSec * 14 * zy) % waveSpace + waveSpace) % waveSpace;
+    const waveDriftX = ((state.cam.x + tSec * 22 * zx) % (waveSpace * 4) + waveSpace * 4) % (waveSpace * 4);
+    ctx.strokeStyle = 'rgba(186, 238, 255, 0.30)';
+    ctx.lineWidth = Math.max(1.2, 2.2 * state.cam.zoom);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    for (let sy = waveDriftY - waveSpace; sy < state.viewH + waveSpace; sy += waveSpace) {
+      const rowIdx = Math.round((sy - state.cam.y - tSec * 14 * zy) / waveSpace);
+      const rowPhase = (rowIdx * 1.7 + tSec * 1.3);
+      const stepX = Math.max(46, 92 * zx);
+      const startX = waveDriftX - stepX * 2 + (rowIdx & 1 ? stepX * 0.5 : 0);
+      for (let sx = startX; sx < state.viewW + stepX; sx += stepX) {
+        const wLen = Math.max(12, (24 + Math.sin(rowPhase + sx * 0.015) * 9) * zx);
+        const wy = sy + Math.sin(tSec * 2.1 + sx * 0.02 + rowIdx) * 2.6 * zy;
+        ctx.moveTo(sx, wy);
+        ctx.quadraticCurveTo(sx + wLen * 0.5, wy - 2.4 * zy, sx + wLen, wy);
+      }
+    }
+    ctx.stroke();
+
+    // Integer-snapped chunk blitting (zero grid lines!)
     for (let cy = cy0; cy <= cy1; cy++) {
       const sy0 = Math.floor(state.cam.y + cy * TILE_WORLD * zy);
       const sy1 = Math.floor(state.cam.y + (cy + 1) * TILE_WORLD * zy);
@@ -1179,7 +1423,8 @@
       const info = getElevationInfo(wx, wy);
       const sign = info.level > 0 ? '+' : '';
       const hSign = info.heat >= 0 ? '+' : '';
-      elCoords.textContent = `X ${wx} · Y ${wy} · ${sign}${info.level} ${info.name} · Heat ${hSign}${info.heat.toFixed(1)}`;
+      const mPct = Math.round(info.moist * 100);
+      elCoords.textContent = `X ${wx} · Y ${wy} · ${info.isWater ? 'Water' : `${sign}${info.level} ${info.name}`} · Heat ${hSign}${info.heat.toFixed(1)} · Moist ${mPct}%`;
     }
 
     requestAnimationFrame(loop);
