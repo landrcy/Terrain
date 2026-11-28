@@ -2155,7 +2155,7 @@
 
         // Mild lead prediction (38% — archers don't predict too accurately!)
         let dist = Math.hypot(target.x - sx, target.y - sy);
-        let flightTime = Math.max(0.58, Math.min(1.42, 0.48 + dist / 420));
+        let flightTime = Math.max(0.58, Math.min(1.68, 0.48 + dist / 420));
         const predX = target.x + (target.moveVx || 0) * flightTime * 0.38;
         const predY = target.y + (target.moveVy || 0) * flightTime * 0.38;
 
@@ -2170,7 +2170,7 @@
         dist = Math.hypot(dx, dy);
 
         // Higher dramatic volley arc!
-        flightTime = Math.max(0.58, Math.min(1.42, 0.48 + dist / 420));
+        flightTime = Math.max(0.58, Math.min(1.68, 0.48 + dist / 420));
         const grav = 1150;
         const vx = dx / flightTime;
         const vy = dy / flightTime;
@@ -2220,7 +2220,7 @@
         const spd = 1280;
         const dist = Math.hypot(target.x - sx, target.y - sy);
         // Bullet travels slightly past target before hitting ground if it misses!
-        const maxLife = Math.min(0.65, (dist + 75) / spd);
+        const maxLife = Math.min(0.85, (dist + 75) / spd);
 
         bullets.push({
           team: shooter.team,
@@ -2500,7 +2500,7 @@
           y: sy,
           vx: Math.cos(ang) * spd,
           vy: Math.sin(ang) * spd,
-          life: 1.45, // Auto-explodes at max range (~750px) if it hasn't hit an enemy or Basalt wall!
+          life: 1.88, // Auto-explodes at max range (~975px) if it hasn't hit an enemy or Basalt wall!
           smokeT: 0,
         });
         // Backblast smoke puff behind the RPG launcher!
@@ -2537,10 +2537,10 @@
         screenShake = Math.min(12, screenShake + 4.8);
         SFX.paintBoom();
 
-        const dropCount = customRadius > 105 ? 28 : 20;
+        const dropCount = customRadius > 140 ? 34 : customRadius > 105 ? 28 : 20;
         for (let i = 0; i < dropCount; i++) {
           const ang = Math.random() * Math.PI * 2;
-          const spd = 45 + Math.random() * (customRadius > 105 ? 250 : 210);
+          const spd = 45 + Math.random() * (customRadius > 140 ? 310 : customRadius > 105 ? 250 : 210);
           paintDrops.push({
             x: wx + (Math.random() - 0.5) * 10,
             y: wy + (Math.random() - 0.5) * 6,
@@ -3234,7 +3234,7 @@
               const isGiant = g.unitType === 'giant';
               const isHobbit = g.unitType === 'hobbit';
               const targetGiantBonus = nearest.unitType === 'giant' ? 42 : 0;
-              const ATTACK_RANGE = isSniper ? 720 : isArcher ? 520 : isRpg ? 450 : isArsenal ? 410 : isGun ? 380 : isGiant ? (85 + targetGiantBonus) : (27 + targetGiantBonus);
+              const ATTACK_RANGE = isSniper ? 1440 : isArcher ? 624 : isRpg ? 585 : isGun ? 532 : isArsenal ? 410 : isGiant ? (85 + targetGiantBonus) : (27 + targetGiantBonus);
               const canShoot = (isArcher && bestDist <= ATTACK_RANGE) ||
                 ((isGun || isRpg || isSniper || isArsenal) && bestDist <= ATTACK_RANGE && hasLineOfSight(g.x, g.y, nearest.x, nearest.y, GUY_WALL_RADIUS));
 
@@ -3363,11 +3363,11 @@
                     const isZombieBase = g.unitType === 'zombie';
                     const isBomber = g.unitType === 'bomber';
                     if (isBomber) {
-                      // Bomber reaches the enemy -> DETONATE!
+                      // Bomber reaches the enemy -> HUGE DETONATE!
                       g.hp = 0;
                       g.exploded = true;
                       deadSet.add(g);
-                      explodeRocket(g.x, g.y, g.team, deadSet, 122, 92, 0);
+                      explodeRocket(g.x, g.y, g.team, deadSet, 172, 184, 0);
                     } else {
                     g.attackCooldown = isZombieBase ? (0.22 + Math.random() * 0.08)
                       : (isSavage ? (0.25 + Math.random() * 0.10)
@@ -3699,7 +3699,7 @@
             for (const deadGuy of Array.from(deadSet)) {
               if (deadGuy.unitType === 'bomber' && !deadGuy.exploded) {
                 deadGuy.exploded = true;
-                explodeRocket(deadGuy.x, deadGuy.y, deadGuy.team, deadSet, 122, 92, 0);
+                explodeRocket(deadGuy.x, deadGuy.y, deadGuy.team, deadSet, 172, 184, 0);
                 foundNew = true;
               } else if (deadGuy.unitType === 'arsenal' && !deadGuy.exploded) {
                 deadGuy.exploded = true;

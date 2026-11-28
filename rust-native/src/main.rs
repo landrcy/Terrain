@@ -1048,11 +1048,11 @@ async fn main() {
                         }
                     } else {
                         let range = match ut {
-                            UnitType::Sniper => 720.0,
-                            UnitType::Archer => 520.0,
-                            UnitType::Rpg => 450.0,
+                            UnitType::Sniper => 1440.0,
+                            UnitType::Archer => 624.0,
+                            UnitType::Rpg => 585.0,
+                            UnitType::Gun => 532.0,
                             UnitType::Arsenal => 410.0,
-                            UnitType::Gun => 380.0,
                             _ => 27.0 + giant_bonus,
                         };
                         if dist <= range {
@@ -1067,7 +1067,7 @@ async fn main() {
                                         guys[i].attack_cd = rand::gen_range(0.85, 1.10) / cd_div;
                                         let sx = guys[i].x + guys[i].facing * 12.0;
                                         let sy = guys[i].y;
-                                        let ft = (0.48 + dist / 420.0).clamp(0.58, 1.42);
+                                        let ft = (0.48 + dist / 420.0).clamp(0.58, 1.68);
                                         let px = tx + t_mvx * ft * 0.38;
                                         let py = ty + t_mvy * ft * 0.38;
                                         let ang = rand::gen_range(0.0, std::f32::consts::TAU);
@@ -1084,7 +1084,7 @@ async fn main() {
                                         let sx = guys[i].x + guys[i].facing * 22.0;
                                         let sy = guys[i].y - 26.0;
                                         let ang = (ty - 22.0 - sy).atan2(tx - sx) + rand::gen_range(-0.05, 0.05);
-                                        bullets.push(Bullet { team: my_team, is_sniper: false, rem_dmg: rand::gen_range(36.0, 46.0), hit_ids: Vec::new(), x: sx, y: sy, vx: ang.cos() * 1280.0, vy: ang.sin() * 1280.0, life: ((dist + 75.0) / 1280.0).min(0.65) });
+                                        bullets.push(Bullet { team: my_team, is_sniper: false, rem_dmg: rand::gen_range(36.0, 46.0), hit_ids: Vec::new(), x: sx, y: sy, vx: ang.cos() * 1280.0, vy: ang.sin() * 1280.0, life: ((dist + 75.0) / 1280.0).min(0.85) });
                                     }
                                     UnitType::Arsenal => {
                                         guys[i].attack_cd = rand::gen_range(0.075, 0.105) / cd_div;
@@ -1107,7 +1107,7 @@ async fn main() {
                                         let sx = guys[i].x + guys[i].facing * 24.0;
                                         let sy = guys[i].y - 34.0;
                                         let ang = (ty - 22.0 - sy).atan2(tx - sx) + rand::gen_range(-0.04, 0.04);
-                                        rockets.push(Rocket { team: my_team, x: sx, y: sy, vx: ang.cos() * 520.0, vy: ang.sin() * 520.0, life: 1.45 });
+                                        rockets.push(Rocket { team: my_team, x: sx, y: sy, vx: ang.cos() * 520.0, vy: ang.sin() * 520.0, life: 1.88 });
                                     }
                                     UnitType::Bomber => {
                                         guys[i].hp = 0.0;
@@ -1382,7 +1382,7 @@ async fn main() {
             }
         }
         while let Some((bx, by, bteam, is_arsenal)) = pending_booms.pop() {
-            let aoe_r = if is_arsenal { 148.0 } else { 125.0 };
+            let aoe_r = if is_arsenal { 148.0 } else { 172.0 };
             if is_arsenal {
                 shockwaves.push(Shockwave { x: bx, y: by, max_r: 158.0, t: 0.0, dur: 0.44, col: Color::from_rgba(249, 115, 22, 255) });
                 screen_shake = (screen_shake + 8.5).min(14.0);
@@ -1410,13 +1410,13 @@ async fn main() {
                 }
             } else {
                 let col = team_color(bteam);
-                shockwaves.push(Shockwave { x: bx, y: by, max_r: 118.0, t: 0.0, dur: 0.32, col });
-                paint_splats.push(PaintSplat { x: bx, y: by, r: 22.0, col });
-                screen_shake = (screen_shake + 5.5).min(12.0);
-                for _ in 0..24 {
+                shockwaves.push(Shockwave { x: bx, y: by, max_r: 165.0, t: 0.0, dur: 0.36, col });
+                paint_splats.push(PaintSplat { x: bx, y: by, r: 28.0, col });
+                screen_shake = (screen_shake + 7.5).min(14.0);
+                for _ in 0..32 {
                     let ang = rand::gen_range(0.0, std::f32::consts::TAU);
-                    let spd = rand::gen_range(50.0, 240.0);
-                    paint_drops.push(PaintDrop { x: bx, y: by, z: 12.0, vx: ang.cos() * spd, vy: ang.sin() * spd * 0.72, vz: rand::gen_range(150.0, 350.0), r: rand::gen_range(3.2, 7.2), col });
+                    let spd = rand::gen_range(55.0, 305.0);
+                    paint_drops.push(PaintDrop { x: bx, y: by, z: 12.0, vx: ang.cos() * spd, vy: ang.sin() * spd * 0.72, vz: rand::gen_range(160.0, 380.0), r: rand::gen_range(3.5, 7.8), col });
                 }
             }
             for r in &mut rockets {
@@ -1429,7 +1429,8 @@ async fn main() {
                 if dd <= aoe_r {
                     let fall = (1.0 - dd / aoe_r).max(0.38);
                     let inv = 1.0 / dd.max(0.001);
-                    g.hp -= rand::gen_range(80.0, 108.0) * fall;
+                    let dmg = if is_arsenal { rand::gen_range(80.0, 108.0) } else { rand::gen_range(170.0, 220.0) };
+                    g.hp -= dmg * fall;
                     g.hit_flash = 1.0;
                     g.vx += ddx * inv * 520.0 * fall;
                     g.vy += ddy * inv * 390.0 * fall;
