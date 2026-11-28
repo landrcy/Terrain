@@ -224,6 +224,18 @@ impl SpatialGrid {
     }
 }
 
+fn infect_into_zombie(v: &mut Guy) {
+    if v.team == Team::Zombie { return; }
+    v.team = Team::Zombie;
+    v.max_hp = (v.max_hp * 0.5).round().max(15.0);
+    v.hp = v.max_hp;
+    v.speed *= 1.70;
+    v.hop_freq *= 1.35;
+    v.leap_active = false;
+    v.attack_cd = 0.22;
+    v.hit_flash = 1.0;
+}
+
 fn make_guy(id: u32, wx: f32, wy: f32, force_team: Option<Team>, ut: UnitType) -> Guy {
     let team = if ut == UnitType::Zombie {
         Team::Zombie
@@ -747,7 +759,10 @@ async fn main() {
                                                 guys[j].hit_flash = 1.0;
                                                 guys[j].vx += ddx * inv * 540.0 * fall * kb_m;
                                                 guys[j].vy += ddy * inv * 400.0 * fall * kb_m;
-                                                if guys[j].hp <= 0.0 { guys[j].alive = false; }
+                                                if guys[j].hp <= 0.0 {
+                                                    if gteam == Team::Zombie { infect_into_zombie(&mut guys[j]); }
+                                                    else { guys[j].alive = false; }
+                                                }
                                             }
                                         }
                                     }
@@ -768,9 +783,10 @@ async fn main() {
                             if guys[i].attack_cd <= 0.0 {
                                 let inv = 1.0 / dist.max(0.001);
                                 let ux = dx * inv; let uy = dy * inv;
+                                let cd_div = if my_team == Team::Zombie { 1.20 } else { 1.0 };
                                 match ut {
                                     UnitType::Archer => {
-                                        guys[i].attack_cd = rand::gen_range(0.85, 1.10);
+                                        guys[i].attack_cd = rand::gen_range(0.85, 1.10) / cd_div;
                                         let sx = guys[i].x + guys[i].facing * 12.0;
                                         let sy = guys[i].y;
                                         let ft = (0.48 + dist / 420.0).clamp(0.58, 1.42);
@@ -785,7 +801,7 @@ async fn main() {
                                         arrows.push(Arrow { team: my_team, col: team_color(my_team), x: sx, y: sy, z: 36.0, vx: (lx - sx) / ft, vy: (ly - sy) / ft, vz, grav });
                                     }
                                     UnitType::Gun => {
-                                        guys[i].attack_cd = rand::gen_range(0.95, 1.20);
+                                        guys[i].attack_cd = rand::gen_range(0.95, 1.20) / cd_div;
                                         guys[i].muzzle_flash = 1.0;
                                         let sx = guys[i].x + guys[i].facing * 22.0;
                                         let sy = guys[i].y - 26.0;
@@ -793,15 +809,15 @@ async fn main() {
                                         bullets.push(Bullet { team: my_team, is_sniper: false, rem_dmg: rand::gen_range(36.0, 46.0), hit_ids: Vec::new(), x: sx, y: sy, vx: ang.cos() * 1280.0, vy: ang.sin() * 1280.0, life: ((dist + 75.0) / 1280.0).min(0.65) });
                                     }
                                     UnitType::Sniper => {
-                                        guys[i].attack_cd = rand::gen_range(3.4, 4.0);
+                                        guys[i].attack_cd = rand::gen_range(3.4, 4.0) / cd_div;
                                         guys[i].muzzle_flash = 1.2;
                                         let sx = guys[i].x + guys[i].facing * 36.0;
                                         let sy = guys[i].y - 31.0;
                                         let ang = (ty - 22.0 - sy).atan2(tx - sx) + rand::gen_range(-0.008, 0.008);
-                                        bullets.push(Bullet { team: my_team, is_sniper: true, rem_dmg: 800.0, hit_ids: Vec::new(), x: sx, y: sy, vx: ang.cos() * 2150.0, vy: ang.sin() * 2150.0, life: 2.5 });
+                                        bullets.push(Bullet { team: my_team, is_sniper: true, rem_dmg: 400.0, hit_ids: Vec::new(), x: sx, y: sy, vx: ang.cos() * 2150.0, vy: ang.sin() * 2150.0, life: 2.5 });
                                     }
                                     UnitType::Rpg => {
-                                        guys[i].attack_cd = rand::gen_range(3.45, 4.10);
+                                        guys[i].attack_cd = rand::gen_range(3.45, 4.10) / cd_div;
                                         let sx = guys[i].x + guys[i].facing * 24.0;
                                         let sy = guys[i].y - 34.0;
                                         let ang = (ty - 22.0 - sy).atan2(tx - sx) + rand::gen_range(-0.04, 0.04);
@@ -813,9 +829,9 @@ async fn main() {
                                         guys[i].lunge_dy = uy;
                                         let (cd, dmg, kb) = match ut {
                                             UnitType::Zombie => (rand::gen_range(0.22, 0.30), rand::gen_range(9.0, 13.5), 165.0),
-                                            UnitType::Shield => (rand::gen_range(0.48, 0.64), rand::gen_range(16.0, 24.0), 360.0),
-                                            UnitType::Hobbit => (rand::gen_range(0.34, 0.48), rand::gen_range(7.0, 12.0), 140.0),
-                                            _ => (rand::gen_range(0.36, 0.50), rand::gen_range(20.0, 30.0), 260.0),
+                                            UnitType::Shield => (rand::gen_range(0.48, 0.64) / cd_div, rand::gen_range(16.0, 24.0), 360.0),
+                                            UnitType::Hobbit => (rand::gen_range(0.34, 0.48) / cd_div, rand::gen_range(7.0, 12.0), 140.0),
+                                            _ => (rand::gen_range(0.36, 0.50) / cd_div, rand::gen_range(20.0, 30.0), 260.0),
                                         };
                                         guys[i].attack_cd = cd;
                                         guys[ti].hp -= dmg;
@@ -824,16 +840,8 @@ async fn main() {
                                         guys[ti].vx += ux * kb * kb_m;
                                         guys[ti].vy += uy * kb * 0.78 * kb_m;
                                         if guys[ti].hp <= 0.0 {
-                                            if ut == UnitType::Zombie {
-                                                // Infect into green Zombie!
-                                                guys[ti].team = Team::Zombie;
-                                                guys[ti].ut = UnitType::Zombie;
-                                                guys[ti].scale = 0.285;
-                                                guys[ti].speed = 305.0;
-                                                guys[ti].hp = 50.0;
-                                                guys[ti].max_hp = 50.0;
-                                                guys[ti].hop_freq = 8.6;
-                                                guys[ti].hit_flash = 1.0;
+                                            if my_team == Team::Zombie {
+                                                infect_into_zombie(&mut guys[ti]);
                                             } else {
                                                 guys[ti].alive = false;
                                             }
@@ -889,7 +897,10 @@ async fn main() {
                                     let dm = if guys[j].ut == UnitType::Shield { 0.32 } else { 1.0 };
                                     guys[j].hp -= rand::gen_range(24.0, 32.0) * dm;
                                     guys[j].hit_flash = 1.0;
-                                    if guys[j].hp <= 0.0 { guys[j].alive = false; }
+                                    if guys[j].hp <= 0.0 {
+                                        if ateam == Team::Zombie { infect_into_zombie(&mut guys[j]); }
+                                        else { guys[j].alive = false; }
+                                    }
                                     hit = true;
                                     break 'ah;
                                 }
@@ -944,7 +955,10 @@ async fn main() {
                                         let kbm = if is_g { 0.16 } else { 1.0 };
                                         guys[j].vx += ux * 420.0 * kbm;
                                         guys[j].vy += uy * 300.0 * kbm;
-                                        if guys[j].hp <= 0.0 { guys[j].alive = false; }
+                                        if guys[j].hp <= 0.0 {
+                                            if bteam == Team::Zombie { infect_into_zombie(&mut guys[j]); }
+                                            else { guys[j].alive = false; }
+                                        }
                                         if bullets[i].rem_dmg <= 0.5 { rem = true; break 'bh; }
                                     } else {
                                         let dm = if guys[j].ut == UnitType::Shield { 0.45 } else { 1.0 };
@@ -952,7 +966,10 @@ async fn main() {
                                         guys[j].hit_flash = 1.0;
                                         guys[j].vx += ux * 280.0;
                                         guys[j].vy += uy * 210.0;
-                                        if guys[j].hp <= 0.0 { guys[j].alive = false; }
+                                        if guys[j].hp <= 0.0 {
+                                            if bteam == Team::Zombie { infect_into_zombie(&mut guys[j]); }
+                                            else { guys[j].alive = false; }
+                                        }
                                         rem = true;
                                         break 'bh;
                                     }
@@ -1024,7 +1041,10 @@ async fn main() {
                                     guys[j].hit_flash = 1.0;
                                     guys[j].vx += ddx * inv * 480.0 * fall;
                                     guys[j].vy += ddy * inv * 360.0 * fall;
-                                    if guys[j].hp <= 0.0 { guys[j].alive = false; }
+                                    if guys[j].hp <= 0.0 {
+                                        if rteam == Team::Zombie { infect_into_zombie(&mut guys[j]); }
+                                        else { guys[j].alive = false; }
+                                    }
                                 }
                             }
                         }

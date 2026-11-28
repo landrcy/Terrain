@@ -1722,22 +1722,21 @@
         return g;
       }
 
-      // When a Zombie kills someone, they instantly turn into a Green Zombie right where they stand!
+      // When ANY Zombie-team unit kills someone, they become a Green Zombie variant of THEIR OWN unit type!
+      // Zombie variant stats: 50% HP, 70% faster movement, 20% faster attacks!
       function infectIntoZombie(victim) {
+        if (victim.team === 'zombie') return;
         victim.team = 'zombie';
-        victim.unitType = 'zombie';
-        victim.scale = 0.285;
-        victim.speed = 292 + Math.random() * 32;
-        victim.hp = 50;
-        victim.maxHp = 50;
-        victim.hopFreq = 8.6;
-        victim.hopHeight = 14;
+        victim.maxHp = Math.max(15, Math.round(victim.maxHp * 0.5));
+        victim.hp = victim.maxHp;
+        victim.speed = victim.speed * 1.70;
+        victim.hopFreq = victim.hopFreq * 1.35;
         victim.leapActive = false;
         victim.attackCooldown = 0.22;
         victim.hitFlash = 1.0;
         victim.landSquash = 1.0;
         victim.stuckInMe = [];
-        spawnPuffs(victim.x, victim.y - 12, 8, 'zombie');
+        spawnPuffs(victim.x, victim.y - 12, victim.unitType === 'giant' ? 14 : 8, 'zombie');
         updateScores();
       }
 
@@ -1953,7 +1952,7 @@
         SFX.gun();
       }
 
-      // Fire a blazing-fast 800-damage (8x normal HP!) OVERFLOW-PIERCING sniper shot!
+      // Fire a blazing-fast 400-damage (4x normal HP!) OVERFLOW-PIERCING sniper shot!
       function fireSniperBullet(shooter, target) {
         const sx = shooter.x + shooter.facing * 36;
         const sy = shooter.y - 31;
@@ -1962,13 +1961,13 @@
         bullets.push({
           team: shooter.team,
           isSniper: true,
-          remDmg: 800, // 8x normal person HP (100 HP) — keeps piercing with leftover overflow damage!
+          remDmg: 400, // Half of 800 -> 400 damage, keeps piercing with leftover overflow damage!
           hitIds: new Set(),
           x: sx,
           y: sy,
           vx: Math.cos(ang) * spd,
           vy: Math.sin(ang) * spd,
-          life: 2.5, // Keeps screaming across the whole battlefield (~5,300px) until 800 dmg is spent or hits Basalt!
+          life: 2.5,
         });
         shooter.muzzleFlash = 1.2;
         puffs.push({
@@ -2017,9 +2016,13 @@
             target.vx += ux * 540 * falloff * kbMult;
             target.vy += uy * 400 * falloff * kbMult;
             if (target.hp <= 0) {
-              deadSet.add(target);
-              spawnPuffs(target.x, target.y - 14, target.unitType === 'giant' ? 14 : 7, target.team);
-              spawnShatterPuddle(target.x, target.y, target.team, ux * 240, uy * 180);
+              if (giant.team === 'zombie') {
+                infectIntoZombie(target);
+              } else {
+                deadSet.add(target);
+                spawnPuffs(target.x, target.y - 14, target.unitType === 'giant' ? 14 : 7, target.team);
+                spawnShatterPuddle(target.x, target.y, target.team, ux * 240, uy * 180);
+              }
             }
           }
         }
@@ -2127,9 +2130,13 @@
             target.vx += ux * 480 * falloff * kbMult;
             target.vy += uy * 360 * falloff * kbMult;
             if (target.hp <= 0) {
-              deadSet.add(target);
-              spawnPuffs(target.x, target.y - 14, target.unitType === 'giant' ? 14 : 7, target.team);
-              spawnShatterPuddle(target.x, target.y, target.team, ux * 220, uy * 160);
+              if (team === 'zombie') {
+                infectIntoZombie(target);
+              } else {
+                deadSet.add(target);
+                spawnPuffs(target.x, target.y - 14, target.unitType === 'giant' ? 14 : 7, target.team);
+                spawnShatterPuddle(target.x, target.y, target.team, ux * 220, uy * 160);
+              }
             }
           }
         }
@@ -2790,9 +2797,13 @@
                     g.attackCooldown = 0.35;
                     SFX.hit(false);
                     if (nearest.hp <= 0) {
-                      deadSet.add(nearest);
-                      spawnPuffs(nearest.x, nearest.y - 14, nearest.unitType === 'giant' ? 14 : 7, nearest.team);
-                      spawnShatterPuddle(nearest.x, nearest.y, nearest.team, ux * 110, uy * 85);
+                      if (g.team === 'zombie') {
+                        infectIntoZombie(nearest);
+                      } else {
+                        deadSet.add(nearest);
+                        spawnPuffs(nearest.x, nearest.y - 14, nearest.unitType === 'giant' ? 14 : 7, nearest.team);
+                        spawnShatterPuddle(nearest.x, nearest.y, nearest.team, ux * 110, uy * 85);
+                      }
                     }
                   }
                 }
@@ -2838,27 +2849,27 @@
                 if (g.attackCooldown <= 0) {
                   const inv = bestDist > 0.001 ? 1 / bestDist : 1;
                   const ux = dx * inv, uy = dy * inv;
+                  const cdDiv = g.team === 'zombie' ? 1.20 : 1.0; // Zombie variants attack 20% faster!
                   if (isArcher) {
-                    g.attackCooldown = 0.85 + Math.random() * 0.25;
+                    g.attackCooldown = (0.85 + Math.random() * 0.25) / cdDiv;
                     g.lungeT = 0.65;
                     g.lungeDx = -ux * 0.35;
                     g.lungeDy = -uy * 0.35;
                     fireArrow(g, nearest);
                   } else if (isGun) {
-                    g.attackCooldown = 0.95 + Math.random() * 0.25;
+                    g.attackCooldown = (0.95 + Math.random() * 0.25) / cdDiv;
                     g.lungeT = 0.7;
                     g.lungeDx = -ux * 0.5;
                     g.lungeDy = -uy * 0.4;
                     fireBullet(g, nearest);
                   } else if (isSniper) {
-                    g.attackCooldown = 3.4 + Math.random() * 0.6;
+                    g.attackCooldown = (3.4 + Math.random() * 0.6) / cdDiv;
                     g.lungeT = 0.95;
-                    g.lungeDx = -ux * 0.9; // heavy sniper recoil!
+                    g.lungeDx = -ux * 0.9;
                     g.lungeDy = -uy * 0.65;
                     fireSniperBullet(g, nearest);
                   } else if (isRpg) {
-                    // 50% longer RPG cooldown!
-                    g.attackCooldown = 3.45 + Math.random() * 0.65;
+                    g.attackCooldown = (3.45 + Math.random() * 0.65) / cdDiv;
                     g.lungeT = 0.9;
                     g.lungeDx = -ux * 0.85;
                     g.lungeDy = -uy * 0.65;
@@ -2868,27 +2879,25 @@
                     g.lungeDx = ux;
                     g.lungeDy = uy;
                     const isShield = g.unitType === 'shield';
-                    const isZombie = g.unitType === 'zombie';
-                    // Zombie: attacks 50% faster (~0.24s) and deals 70% less damage (6-9 dmg)!
-                    g.attackCooldown = isZombie ? (0.22 + Math.random() * 0.08)
-                      : isShield ? (0.48 + Math.random() * 0.16)
+                    const isZombieBase = g.unitType === 'zombie';
+                    g.attackCooldown = isZombieBase ? (0.22 + Math.random() * 0.08)
+                      : (isShield ? (0.48 + Math.random() * 0.16)
                       : isHobbit ? (0.34 + Math.random() * 0.14)
-                      : (0.36 + Math.random() * 0.14);
+                      : (0.36 + Math.random() * 0.14)) / cdDiv;
 
-                    const dmg = isZombie ? (9 + Math.random() * 4.5)
+                    const dmg = isZombieBase ? (9 + Math.random() * 4.5)
                       : isShield ? (16 + Math.random() * 8)
                       : isHobbit ? (7 + Math.random() * 5)
                       : (20 + Math.random() * 10);
                     nearest.hp -= dmg;
                     nearest.hitFlash = 1.0;
-                    const kb = (isShield ? 360 : isZombie ? 165 : isHobbit ? 140 : 260) * (nearest.unitType === 'giant' ? 0.14 : 1.0);
+                    const kb = (isShield ? 360 : isZombieBase ? 165 : isHobbit ? 140 : 260) * (nearest.unitType === 'giant' ? 0.14 : 1.0);
                     nearest.vx += ux * kb;
                     nearest.vy += uy * (kb * 0.78);
                     SFX.hit(isShield);
 
                     if (nearest.hp <= 0) {
-                      if (isZombie) {
-                        // Zombie kill -> victim turns into a Green Zombie!
+                      if (g.team === 'zombie') {
                         infectIntoZombie(nearest);
                       } else {
                         deadSet.add(nearest);
@@ -2998,6 +3007,8 @@
                     col: a.col,
                   });
                   if (target.stuckInMe.length > (isG ? 28 : 10)) target.stuckInMe.shift();
+                } else if (a.team === 'zombie') {
+                  infectIntoZombie(target);
                 } else {
                   deadSet.add(target);
                   spawnPuffs(target.x, target.y - 14, isG ? 14 : 7, target.team);
@@ -3061,9 +3072,13 @@
                   target.vy += uy * 200 * kbMult;
                   spawnDustKick(target.x, target.y, 6);
                   if (target.hp <= 0) {
-                    deadSet.add(target);
-                    spawnPuffs(target.x, target.y - 14, isG ? 14 : 8, target.team);
-                    spawnShatterPuddle(target.x, target.y, target.team, ux * 280, uy * 200);
+                    if (b.team === 'zombie') {
+                      infectIntoZombie(target);
+                    } else {
+                      deadSet.add(target);
+                      spawnPuffs(target.x, target.y - 14, isG ? 14 : 8, target.team);
+                      spawnShatterPuddle(target.x, target.y, target.team, ux * 280, uy * 200);
+                    }
                   }
                   if (b.remDmg <= 0.5) {
                     removed = true;
@@ -3078,9 +3093,13 @@
                   target.vy += uy * 140 * kbMult;
                   spawnDustKick(target.x, target.y, 5);
                   if (target.hp <= 0) {
-                    deadSet.add(target);
-                    spawnPuffs(target.x, target.y - 14, isG ? 14 : 7, target.team);
-                    spawnShatterPuddle(target.x, target.y, target.team, ux * 200, uy * 140);
+                    if (b.team === 'zombie') {
+                      infectIntoZombie(target);
+                    } else {
+                      deadSet.add(target);
+                      spawnPuffs(target.x, target.y - 14, isG ? 14 : 7, target.team);
+                      spawnShatterPuddle(target.x, target.y, target.team, ux * 200, uy * 140);
+                    }
                   }
                   removed = true;
                   return true;
