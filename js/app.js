@@ -735,6 +735,12 @@
     requestRender();
   });
 
+  document.getElementById('chk-smooth-hills').addEventListener('change', (e) => {
+    engine.params.smoothHills = e.target.checked;
+    engine.markAllDirty(false);
+    requestRender();
+  });
+
   document.getElementById('slider-outline').addEventListener('input', (e) => {
     const v = Number(e.target.value);
     engine.params.outlineWidth = v;

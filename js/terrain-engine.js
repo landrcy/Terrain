@@ -121,7 +121,12 @@
           cliffChains: [],
           topPath: null,
           bbox: null,
-          hillShadingChunks: new Map(), // Cached 64x64 smooth 3D hill-shading canvases per chunk
+          hillTiers: [
+            { chunks: new Map(), chunkSegs: new Map(), loops: [], cliffChains: [], topPath: null, bbox: null },
+            { chunks: new Map(), chunkSegs: new Map(), loops: [], cliffChains: [], topPath: null, bbox: null },
+            { chunks: new Map(), chunkSegs: new Map(), loops: [], cliffChains: [], topPath: null, bbox: null },
+          ],
+          hillShadingChunks: new Map(), // Optional smooth 3D directional shading mode
         };
       }
 
@@ -147,6 +152,7 @@
         pullRadius: 52,
         depthScale: 1.0,
         hillAnomalies: 0.62,
+        smoothHills: false,
         outlineWidth: 1.8,
         shadowOpacity: 0.24,
         useTextures: true,
@@ -317,6 +323,16 @@
     getLayerHeight(styleKey = this.params.activeStyle) {
       const style = global.TerrainVoronoi.STYLES[styleKey] || global.TerrainVoronoi.STYLES.stone;
       return style.height * this.params.depthScale;
+    }
+
+    /** Vertical lift (px) for each rising 3D hill tier (0 = lower hill, 1 = mid ridge, 2 = high peak) */
+    getHillTierStep(styleKey, tierIdx) {
+      const hillAmt = this.params.hillAnomalies || 0;
+      if (hillAmt <= 0.02 || styleKey === 'ice' || this.params.smoothHills) return 0;
+      const baseH = this.getLayerHeight(styleKey);
+      if (baseH <= 0.5) return 0;
+      const stepBase = Math.max(5.5, Math.min(18, baseH * 0.48)) * (0.65 + hillAmt * 0.7);
+      return tierIdx === 0 ? stepBase : tierIdx === 1 ? stepBase * 0.88 : stepBase * 0.78;
     }
 
     /**
@@ -1574,6 +1590,15 @@
           layer.cliffChains = [];
           layer.topPath = null;
           layer.bbox = null;
+          for (let t = 0; t < layer.hillTiers.length; t++) {
+            const ht = layer.hillTiers[t];
+            ht.chunks.clear();
+            ht.chunkSegs.clear();
+            ht.loops = [];
+            ht.cliffChains = [];
+            ht.topPath = null;
+            ht.bbox = null;
+          }
           layer.contoursDirty = false;
           continue;
         }
@@ -1593,12 +1618,20 @@
 
         // Determine which chunks need effChunk recomputed
         const hillAmt = this.params.hillAnomalies || 0;
-        const useHills = key !== 'ice' && hillAmt > 0.02;
+        const useSmoothHills = key !== 'ice' && hillAmt > 0.02 && this.params.smoothHills;
+        const useRaisedHills = key !== 'ice' && hillAmt > 0.02 && !this.params.smoothHills;
+        const thresh1 = 0.50 - hillAmt * 0.72;
+        const thresh2 = thresh1 + 0.28;
+        const thresh3 = thresh2 + 0.26;
         let effToRebuild;
         if (layer.allEffDirty) {
           layer.effChunks.clear();
           layer.chunkSegs.clear();
           layer.hillShadingChunks.clear();
+          for (let t = 0; t < layer.hillTiers.length; t++) {
+            layer.hillTiers[t].chunks.clear();
+            layer.hillTiers[t].chunkSegs.clear();
+          }
           effToRebuild = new Set(layer.workChunks.keys());
           layer.allEffDirty = false;
         } else {
@@ -1615,6 +1648,7 @@
           if (!wArr) {
             layer.effChunks.delete(ck);
             layer.hillShadingChunks.delete(ck);
+            for (let t = 0; t < layer.hillTiers.length; t++) layer.hillTiers[t].chunks.delete(ck);
           } else {
             let eArr = layer.effChunks.get(ck);
             if (!eArr) {
@@ -1622,6 +1656,16 @@
               layer.effChunks.set(ck, eArr);
             }
             const nArr = profile && rockAmp > 0.01 ? this._getNoiseChunk(profile, cx, cy) : null;
+            const hArr = useRaisedHills ? this._getNoiseChunk('hills', cx, cy) : null;
+            let h1Arr = null, h2Arr = null, h3Arr = null;
+            if (useRaisedHills) {
+              h1Arr = layer.hillTiers[0].chunks.get(ck);
+              if (!h1Arr) { h1Arr = new Float32Array(CHUNK_LEN); layer.hillTiers[0].chunks.set(ck, h1Arr); }
+              h2Arr = layer.hillTiers[1].chunks.get(ck);
+              if (!h2Arr) { h2Arr = new Float32Array(CHUNK_LEN); layer.hillTiers[1].chunks.set(ck, h2Arr); }
+              h3Arr = layer.hillTiers[2].chunks.get(ck);
+              if (!h3Arr) { h3Arr = new Float32Array(CHUNK_LEN); layer.hillTiers[2].chunks.set(ck, h3Arr); }
+            }
             const nbArrs = [];
             for (let n = 0; n < neighbors.length; n++) {
               const arr = neighbors[n].chunks.get(ck);
@@ -1646,8 +1690,16 @@
               } else {
                 eArr[i] = d;
               }
+
+              if (hArr) {
+                const hn = hArr[i];
+                // 3 smoothly rising 3D hill tiers inset inside the plateau
+                h1Arr[i] = smax(d + 7.5, (thresh1 - hn) * 44, 15);
+                h2Arr[i] = smax(d + 15.5, (thresh2 - hn) * 44, 13);
+                h3Arr[i] = smax(d + 23.5, (thresh3 - hn) * 44, 11);
+              }
             }
-            if (useHills) hillsToRebuild.add(ck);
+            if (useSmoothHills) hillsToRebuild.add(ck);
           }
 
           // Re-extract Marching Squares ONLY for this chunk and its left/top/diag-top-left neighbors
@@ -1662,9 +1714,18 @@
           const seg = this._extractSingleChunkSegs(layer.effChunks, scx, scy);
           if (seg) layer.chunkSegs.set(sck, seg);
           else layer.chunkSegs.delete(sck);
+
+          if (useRaisedHills) {
+            for (let t = 0; t < layer.hillTiers.length; t++) {
+              const ht = layer.hillTiers[t];
+              const hseg = this._extractSingleChunkSegs(ht.chunks, scx, scy);
+              if (hseg) ht.chunkSegs.set(sck, hseg);
+              else ht.chunkSegs.delete(sck);
+            }
+          }
         }
 
-        if (useHills) {
+        if (useSmoothHills) {
           for (const hck of hillsToRebuild) {
             const [hcx, hcy] = parseChunkKey(hck);
             this._rebuildHillShadingChunk(layer, hcx, hcy, hillAmt);
@@ -1702,6 +1763,47 @@
         } else {
           layer.topPath = null;
           layer.bbox = null;
+        }
+
+        // Stitch 3-tier raised 3D hills
+        for (let t = 0; t < layer.hillTiers.length; t++) {
+          const ht = layer.hillTiers[t];
+          if (!useRaisedHills || ht.chunkSegs.size === 0) {
+            ht.loops = [];
+            ht.cliffChains = [];
+            ht.topPath = null;
+            ht.bbox = null;
+            continue;
+          }
+          const rawHillLoops = this._stitchChunkSegs(ht.chunkSegs, Math.min(5, Math.max(3, layer.smoothIterations + 2)));
+          ht.loops = rawHillLoops.filter((pts) => pts.length >= 10);
+          ht.cliffChains = this._extractCliffChains(ht.loops, key);
+          if (ht.loops.length > 0) {
+            const hp = new Path2D();
+            let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+            for (let i = 0; i < ht.loops.length; i++) {
+              const pts = ht.loops[i];
+              hp.moveTo(pts[0].x, pts[0].y);
+              if (pts[0].x < minX) minX = pts[0].x;
+              if (pts[0].x > maxX) maxX = pts[0].x;
+              if (pts[0].y < minY) minY = pts[0].y;
+              if (pts[0].y > maxY) maxY = pts[0].y;
+              for (let j = 1; j < pts.length; j++) {
+                const px = pts[j].x, py = pts[j].y;
+                hp.lineTo(px, py);
+                if (px < minX) minX = px;
+                if (px > maxX) maxX = px;
+                if (py < minY) minY = py;
+                if (py > maxY) maxY = py;
+              }
+              hp.closePath();
+            }
+            ht.topPath = hp;
+            ht.bbox = { minX, minY, maxX, maxY };
+          } else {
+            ht.topPath = null;
+            ht.bbox = null;
+          }
         }
         layer.contoursDirty = false;
       }
@@ -2261,6 +2363,125 @@
             ctx.stroke(currLayer.topPath);
           }
           ctx.restore();
+
+          // 3d. Draw Real 3D Rising Hill Tiers (actually lifting higher vertically!)
+          if (currKey !== 'ice' && (this.params.hillAnomalies || 0) > 0.02 && !this.params.smoothHills) {
+            let baseH = currHeight;
+            let parentPath = currLayer.topPath;
+            for (let t = 0; t < currLayer.hillTiers.length; t++) {
+              const ht = currLayer.hillTiers[t];
+              const stepDz = this.getHillTierStep(currKey, t);
+              if (!ht.topPath || stepDz <= 0.3 || !boxesOverlap(ht.bbox, visBox, 50)) continue;
+
+              const topH = baseH + stepDz;
+
+              // Contact shadow onto the plateau below
+              if (shadowAlpha > 0.005) {
+                this._renderShadowPass(
+                  ctx,
+                  viewW,
+                  viewH,
+                  camera,
+                  [{ path: ht.topPath, yShift: -baseH }],
+                  3.2,
+                  4.4,
+                  3.8,
+                  Math.min(0.38, shadowAlpha * 1.18),
+                  parentPath,
+                  -baseH
+                );
+              }
+
+              // Rising 3D cliff wall [y - topH .. y - baseH]
+              ctx.save();
+              ctx.translate(camera.x, camera.y);
+              ctx.scale(camera.zoom, camera.zoom);
+              ctx.lineJoin = 'round';
+              ctx.lineCap = 'round';
+
+              const topYShift = -topH;
+              const botYShift = -baseH + 0.55;
+              const chains = ht.cliffChains;
+              for (let c = 0; c < chains.length; c++) {
+                const ch = chains[c];
+                if (ch.maxX < visBox.minX || ch.minX > visBox.maxX || ch.maxY < visBox.minY || ch.minY > visBox.maxY) {
+                  continue;
+                }
+                const pts = ch.pts;
+                const len = pts.length;
+                ctx.beginPath();
+                ctx.moveTo(pts[0].x, pts[0].y + topYShift);
+                for (let j = 1; j < len; j++) ctx.lineTo(pts[j].x, pts[j].y + topYShift);
+                for (let j = len - 1; j >= 0; j--) ctx.lineTo(pts[j].x, pts[j].y + botYShift);
+                ctx.closePath();
+                ctx.fillStyle = t === 0 ? style.wallColor : style.wallBottomColor;
+                ctx.fill();
+
+                if (style.wallLipColor && stepDz >= 3) {
+                  const lipH = Math.min(3.4, stepDz * 0.52);
+                  ctx.beginPath();
+                  ctx.moveTo(pts[0].x, pts[0].y + topYShift);
+                  for (let j = 1; j < len; j++) ctx.lineTo(pts[j].x, pts[j].y + topYShift);
+                  for (let j = len - 1; j >= 0; j--) ctx.lineTo(pts[j].x, pts[j].y + topYShift + lipH);
+                  ctx.closePath();
+                  ctx.fillStyle = style.wallLipColor;
+                  ctx.fill();
+                }
+
+                if (outlineW > 0.05) {
+                  ctx.strokeStyle = style.outlineColor;
+                  ctx.lineWidth = outlineW * 0.88;
+                  if (ch.drawRightEdge || ch.drawLeftEdge) {
+                    ctx.beginPath();
+                    if (ch.drawRightEdge) {
+                      ctx.moveTo(pts[0].x, pts[0].y + topYShift);
+                      ctx.lineTo(pts[0].x, pts[0].y - baseH);
+                    }
+                    if (ch.drawLeftEdge) {
+                      ctx.moveTo(pts[len - 1].x, pts[len - 1].y + topYShift);
+                      ctx.lineTo(pts[len - 1].x, pts[len - 1].y - baseH);
+                    }
+                    ctx.stroke();
+                  }
+                  ctx.beginPath();
+                  ctx.moveTo(pts[0].x, pts[0].y - baseH);
+                  for (let j = 1; j < len; j++) ctx.lineTo(pts[j].x, pts[j].y - baseH);
+                  ctx.stroke();
+                }
+              }
+
+              // Raised top face (gets progressively brighter/sunlit as it rises higher!)
+              ctx.translate(0, -topH);
+              ctx.save();
+              ctx.fillStyle = pattern || style.baseColor;
+              ctx.fill(ht.topPath, 'evenodd');
+              ctx.fillStyle =
+                t === 0
+                  ? 'rgba(255, 250, 238, 0.06)'
+                  : t === 1
+                  ? 'rgba(255, 250, 238, 0.12)'
+                  : 'rgba(255, 252, 240, 0.18)';
+              ctx.fill(ht.topPath, 'evenodd');
+              if (style.highlightColor) {
+                ctx.clip(ht.topPath, 'evenodd');
+                ctx.translate(0, 1.2);
+                ctx.strokeStyle = style.highlightColor;
+                ctx.lineWidth = 1.8;
+                ctx.stroke(ht.topPath);
+              }
+              ctx.restore();
+
+              if (outlineW > 0.05) {
+                ctx.strokeStyle = style.outlineColor;
+                ctx.lineWidth = outlineW * 0.9;
+                ctx.stroke(ht.topPath);
+              }
+              ctx.restore();
+
+              baseH = topH;
+              parentPath = ht.topPath;
+            }
+          }
         }
 
         prevHeight = currHeight;
