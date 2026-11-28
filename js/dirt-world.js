@@ -291,42 +291,43 @@
   }
 
   /**
-   * Deep layered canyons & branching side-ravines ONLY inside large Mesa regions!
+   * Long, wide, deep layered Grand Canyons & branching ravines ONLY inside large Mesa regions!
    * Returns 0..1 (0 = rim plateau, 1 = deep canyon gorge floor)
    */
   function sampleMesaCanyon(wx, wy, heat) {
     // Strictly inside Mesa heat band (+2)
-    const tMesaCore = smoothstep(1.38, 1.82, heat) * (1.0 - smoothstep(2.18, 2.62, heat));
+    const tMesaCore = smoothstep(1.36, 1.76, heat) * (1.0 - smoothstep(2.24, 2.64, heat));
     if (tMesaCore <= 0.01) return 0;
 
-    // Require a genuinely LARGE Mesa zone (check broad neighborhood is also Mesa!)
-    const hN = sampleHeat(wx, wy - 240);
-    const hS = sampleHeat(wx, wy + 240);
-    const hE = sampleHeat(wx + 240, wy);
-    const hW = sampleHeat(wx - 240, wy);
+    // Require a genuinely LARGE Mesa zone (check surrounding neighborhood is also Mesa)
+    const hN = sampleHeat(wx, wy - 190);
+    const hS = sampleHeat(wx, wy + 190);
+    const hE = sampleHeat(wx + 190, wy);
+    const hW = sampleHeat(wx - 190, wy);
     const minH = Math.min(hN, hS, hE, hW);
     const maxH = Math.max(hN, hS, hE, hW);
-    const largeMask = smoothstep(1.22, 1.60, minH) * (1.0 - smoothstep(2.40, 2.78, maxH));
+    const largeMask = smoothstep(1.18, 1.54, minH) * (1.0 - smoothstep(2.46, 2.82, maxH));
     const mask = tMesaCore * largeMask;
     if (mask <= 0.02) return 0;
 
     const c = state.canyonNoise;
     const w = state.warpNoise;
-    const cx = wx + w.sample(wx * 0.0010 - 22.4, wy * 0.0010 + 58.1) * 210;
-    const cy = wy + w.sample(wx * 0.0010 + 71.3, wy * 0.0010 - 34.7) * 210;
+    // Broad sweeping meander so canyons run LONG and unbroken across huge Mesas!
+    const cx = wx + w.sample(wx * 0.00062 - 22.4, wy * 0.00062 + 58.1) * 280;
+    const cy = wy + w.sample(wx * 0.00062 + 71.3, wy * 0.00062 - 34.7) * 280;
 
-    // Variable canyon width: some sections are dramatic narrow gorges, others open into VERY WIDE chasms!
-    const widthVar = smoothstep(-0.28, 0.48, c.sample(wx * 0.00036 + 14.2, wy * 0.00036 - 27.8));
-    const mainWidth = 0.16 + widthVar * 0.24; // 0.16 (tight gorge) -> 0.40 (huge wide Grand Canyon!)
+    // Variable canyon width: alternates between bold gorges and HUGE wide Grand Canyon chasms!
+    const widthVar = smoothstep(-0.30, 0.45, c.sample(wx * 0.00028 + 14.2, wy * 0.00028 - 27.8));
+    const mainWidth = 0.22 + widthVar * 0.28; // Wide sweeping chasms!
 
-    // Main winding deep canyon chasm
-    const dMain = Math.abs(c.sample(cx * 0.00076, cy * 0.00076));
+    // Long, continuous main canyon chasm (lower freq = ~2x longer sweeping corridors!)
+    const dMain = Math.abs(c.sample(cx * 0.00042, cy * 0.00042));
     const mainGorge = smoothstep(mainWidth, 0.0, dMain);
 
     // Branching jagged side ravines & deep inlets cutting into the canyon walls
-    const dBranch = Math.abs(c.sample(cx * 0.00165 + 48.2, cy * 0.00165 - 29.5));
-    const branchMask = smoothstep(mainWidth + 0.16, 0.02, dMain);
-    const sideInlet = smoothstep(0.14 + widthVar * 0.06, 0.0, dBranch) * branchMask * 0.90;
+    const dBranch = Math.abs(c.sample(cx * 0.00115 + 48.2, cy * 0.00115 - 29.5));
+    const branchMask = smoothstep(mainWidth + 0.20, 0.02, dMain);
+    const sideInlet = smoothstep(0.16 + widthVar * 0.08, 0.0, dBranch) * branchMask * 0.88;
 
     return Math.max(mainGorge, sideInlet) * mask;
   }
@@ -437,15 +438,21 @@
   const SUN_X = -0.72;
   const SUN_Y = -0.69;
 
-  /** Continuous climate heat map in [-5, +5] with broad organic zones + painted heat */
+  /** Continuous climate heat map in [-5, +5] with broad organic zones + wide Mesa provinces */
   function sampleHeat(wx, wy) {
     const h = state.heatNoise;
     const w = state.warpNoise;
     const wxp = wx + w.sample(wx * 0.00045 + 61.3, wy * 0.00045 - 27.4) * 340;
     const wyp = wy + w.sample(wx * 0.00045 - 19.8, wy * 0.00045 + 83.2) * 340;
-    const broad = h.sample(wxp * 0.00024, wyp * 0.00024);
-    const detail = h.sample(wxp * 0.00068 + 11.7, wyp * 0.00068 - 44.1) * 0.22;
+    const broad = h.sample(wxp * 0.00020, wyp * 0.00020);
+    const detail = h.sample(wxp * 0.00062 + 11.7, wyp * 0.00062 - 44.1) * 0.20;
     let raw = (broad + detail) * 6.8;
+    // Widen the Mesa (+2) climate band into huge sprawling red-rock provinces!
+    const distFromMesa = raw - 2.0;
+    if (Math.abs(distFromMesa) < 1.35) {
+      const pull = 1.0 - Math.abs(distFromMesa) / 1.35;
+      raw -= distFromMesa * pull * pull * 0.62;
+    }
     if (state.editChunks.size > 0) raw += sampleEditDelta(wx, wy, 'heat');
     return Math.max(-5, Math.min(5, raw));
   }
