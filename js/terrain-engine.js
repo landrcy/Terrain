@@ -126,6 +126,12 @@
             { chunks: new Map(), chunkSegs: new Map(), loops: [], cliffChains: [], topPath: null, bbox: null },
             { chunks: new Map(), chunkSegs: new Map(), loops: [], cliffChains: [], topPath: null, bbox: null },
           ],
+          // Grow/Shrink signed clump field (clamped [-2.0, +3.0] -> negative clumps ONLY go 2 layers down!)
+          clumpChunks: new Map(),
+          sinkTiers: [
+            { chunks: new Map(), chunkSegs: new Map(), loops: [], topPath: null, bbox: null },
+            { chunks: new Map(), chunkSegs: new Map(), loops: [], topPath: null, bbox: null },
+          ],
           hillShadingChunks: new Map(), // Optional smooth 3D directional shading mode
         };
       }
@@ -1143,6 +1149,70 @@
       this.strokeChunks.clear();
     }
 
+    /**
+     * Grow (+1) or Shrink (-1) 3D clumps inside sculpted terrain!
+     * Positive clumps grow up to 3 layers UP; negative clumps are strictly capped at 2 layers DOWN (-2.0).
+     */
+    applyClumpBrush(wx, wy, radius, dir = 1, strength = 0.36) {
+      const r = Math.max(12, radius);
+      const r2 = r * r;
+      const delta = dir * strength;
+
+      for (const key of global.TerrainVoronoi.LAYER_ORDER) {
+        if (key === 'ice') continue;
+        const layer = this.layers[key];
+        if (layer.workChunks.size === 0 && layer.bakedChunks.size === 0) continue;
+
+        const sy = wy + this.getLayerHeight(key);
+        const minGx = Math.floor((wx - r) / CELL);
+        const maxGx = Math.ceil((wx + r) / CELL);
+        const minGy = Math.floor((sy - r) / CELL);
+        const maxGy = Math.ceil((sy + r) / CELL);
+        const cx0 = floorDiv(minGx, CHUNK_CELLS);
+        const cx1 = floorDiv(maxGx, CHUNK_CELLS);
+        const cy0 = floorDiv(minGy, CHUNK_CELLS);
+        const cy1 = floorDiv(maxGy, CHUNK_CELLS);
+
+        let touched = false;
+        for (let cy = cy0; cy <= cy1; cy++) {
+          for (let cx = cx0; cx <= cx1; cx++) {
+            const ck = chunkKey(cx, cy);
+            if (!layer.workChunks.has(ck) && !layer.bakedChunks.has(ck)) continue;
+            let cArr = layer.clumpChunks.get(ck);
+            if (!cArr) {
+              cArr = new Float32Array(CHUNK_LEN);
+              layer.clumpChunks.set(ck, cArr);
+            }
+            const gxStart = Math.max(minGx, cx * CHUNK_CELLS);
+            const gxEnd = Math.min(maxGx, (cx + 1) * CHUNK_CELLS - 1);
+            const gyStart = Math.max(minGy, cy * CHUNK_CELLS);
+            const gyEnd = Math.min(maxGy, (cy + 1) * CHUNK_CELLS - 1);
+            for (let gy = gyStart; gy <= gyEnd; gy++) {
+              const dy = gy * CELL - sy;
+              const dy2 = dy * dy;
+              if (dy2 >= r2) continue;
+              const ly = gy - cy * CHUNK_CELLS;
+              const row = ly * CHUNK_CELLS;
+              for (let gx = gxStart; gx <= gxEnd; gx++) {
+                const dx = gx * CELL - wx;
+                const d2 = dx * dx + dy2;
+                if (d2 >= r2) continue;
+                const fall = 1 - d2 / r2;
+                const w = fall * fall;
+                const lx = gx - cx * CHUNK_CELLS;
+                // Strictly clamp negative clumps to -2.0 (ONLY 2 layers down max!)
+                cArr[row + lx] = Math.max(-2.0, Math.min(3.0, cArr[row + lx] + delta * w));
+                touched = true;
+              }
+            }
+          }
+        }
+        if (touched) {
+          this.markChunkRangeDirty(key, cx0 - 1, cx1 + 1, cy0 - 1, cy1 + 1);
+        }
+      }
+    }
+
     applySmoothBrush(wx, wy, radius, strength = 0.42) {
       const pullK = this.params.pullRadius;
       for (let i = this.objects.length - 1; i >= 0; i--) {
@@ -1767,6 +1837,7 @@
           layer.effChunks.clear();
           layer.chunkSegs.clear();
           layer.hillShadingChunks.clear();
+          layer.clumpChunks.clear();
           layer.dirtyEffChunks.clear();
           layer.allEffDirty = false;
           layer.loops = [];
@@ -1781,6 +1852,14 @@
             ht.cliffChains = [];
             ht.topPath = null;
             ht.bbox = null;
+          }
+          for (let t = 0; t < layer.sinkTiers.length; t++) {
+            const st = layer.sinkTiers[t];
+            st.chunks.clear();
+            st.chunkSegs.clear();
+            st.loops = [];
+            st.topPath = null;
+            st.bbox = null;
           }
           layer.contoursDirty = false;
           continue;
@@ -1802,9 +1881,10 @@
         // Determine which chunks need effChunk recomputed
         const hillAmt = this.params.hillAnomalies || 0;
         const absHill = Math.abs(hillAmt);
-        const noHills = key === 'ice' || key === 'cookie';
+        const hasClumps = layer.clumpChunks && layer.clumpChunks.size > 0;
+        const noHills = key === 'ice' || (key === 'cookie' && !hasClumps);
         const useSmoothHills = !noHills && absHill > 0.02 && this.params.smoothHills;
-        const useRaisedHills = !noHills && absHill > 0.02 && !this.params.smoothHills;
+        const useRaisedHills = (!noHills && absHill > 0.02 && !this.params.smoothHills) || hasClumps;
         // Keep thresholds positive so hills stay localized anomalies instead of lifting the whole plateau!
         const spread = Math.min(1.0, absHill);
         const thresh1 = 0.56 - spread * 0.42;
@@ -1818,6 +1898,10 @@
           for (let t = 0; t < layer.hillTiers.length; t++) {
             layer.hillTiers[t].chunks.clear();
             layer.hillTiers[t].chunkSegs.clear();
+          }
+          for (let t = 0; t < layer.sinkTiers.length; t++) {
+            layer.sinkTiers[t].chunks.clear();
+            layer.sinkTiers[t].chunkSegs.clear();
           }
           effToRebuild = new Set(layer.workChunks.keys());
           layer.allEffDirty = false;
@@ -1836,6 +1920,7 @@
             layer.effChunks.delete(ck);
             layer.hillShadingChunks.delete(ck);
             for (let t = 0; t < layer.hillTiers.length; t++) layer.hillTiers[t].chunks.delete(ck);
+            for (let t = 0; t < layer.sinkTiers.length; t++) layer.sinkTiers[t].chunks.delete(ck);
           } else {
             let eArr = layer.effChunks.get(ck);
             if (!eArr) {
@@ -1843,8 +1928,10 @@
               layer.effChunks.set(ck, eArr);
             }
             const nArr = profile && Math.abs(rockAmp) > 0.01 ? this._getNoiseChunk(profile, cx, cy) : null;
-            const hArr = useRaisedHills ? this._getNoiseChunk('hills', cx, cy) : null;
+            const hArr = (!noHills && absHill > 0.02 && !this.params.smoothHills) ? this._getNoiseChunk('hills', cx, cy) : null;
+            const cArr = hasClumps ? layer.clumpChunks.get(ck) : null;
             let h1Arr = null, h2Arr = null, h3Arr = null;
+            let s1Arr = null, s2Arr = null;
             if (useRaisedHills) {
               h1Arr = layer.hillTiers[0].chunks.get(ck);
               if (!h1Arr) { h1Arr = new Float32Array(CHUNK_LEN); layer.hillTiers[0].chunks.set(ck, h1Arr); }
@@ -1852,6 +1939,12 @@
               if (!h2Arr) { h2Arr = new Float32Array(CHUNK_LEN); layer.hillTiers[1].chunks.set(ck, h2Arr); }
               h3Arr = layer.hillTiers[2].chunks.get(ck);
               if (!h3Arr) { h3Arr = new Float32Array(CHUNK_LEN); layer.hillTiers[2].chunks.set(ck, h3Arr); }
+            }
+            if (hasClumps) {
+              s1Arr = layer.sinkTiers[0].chunks.get(ck);
+              if (!s1Arr) { s1Arr = new Float32Array(CHUNK_LEN); layer.sinkTiers[0].chunks.set(ck, s1Arr); }
+              s2Arr = layer.sinkTiers[1].chunks.get(ck);
+              if (!s2Arr) { s2Arr = new Float32Array(CHUNK_LEN); layer.sinkTiers[1].chunks.set(ck, s2Arr); }
             }
             const nbArrs = [];
             for (let n = 0; n < neighbors.length; n++) {
@@ -1878,12 +1971,18 @@
                 eArr[i] = d;
               }
 
-              if (hArr) {
-                const hn = hArr[i];
-                // 3 smoothly rising 3D hill tiers inset inside the plateau
+              const cv = cArr ? cArr[i] : 0;
+              if (useRaisedHills) {
+                const hn = (hArr ? hArr[i] : 0) + cv * 0.42;
+                // 3 smoothly rising 3D positive clump / hill tiers inset inside the plateau
                 h1Arr[i] = smax(d + 7.5, (thresh1 - hn) * 44, 15);
                 h2Arr[i] = smax(d + 15.5, (thresh2 - hn) * 44, 13);
                 h3Arr[i] = smax(d + 23.5, (thresh3 - hn) * 44, 11);
+              }
+              if (hasClumps) {
+                // 2-layer MAX negative clumps (indented recessed basins at cv <= -0.45 and cv <= -1.25!)
+                s1Arr[i] = smax(d + 7.5, (cv + 0.45) * 44, 14);
+                s2Arr[i] = smax(d + 15.5, (cv + 1.25) * 44, 12);
               }
             }
             if (useSmoothHills) hillsToRebuild.add(ck);
@@ -1908,6 +2007,14 @@
               const hseg = this._extractSingleChunkSegs(ht.chunks, scx, scy);
               if (hseg) ht.chunkSegs.set(sck, hseg);
               else ht.chunkSegs.delete(sck);
+            }
+          }
+          if (hasClumps) {
+            for (let t = 0; t < layer.sinkTiers.length; t++) {
+              const st = layer.sinkTiers[t];
+              const sseg = this._extractSingleChunkSegs(st.chunks, scx, scy);
+              if (sseg) st.chunkSegs.set(sck, sseg);
+              else st.chunkSegs.delete(sck);
             }
           }
         }
@@ -1990,6 +2097,45 @@
           } else {
             ht.topPath = null;
             ht.bbox = null;
+          }
+        }
+
+        // Stitch 2-layer MAX negative clumps (indented recessed basins!)
+        for (let t = 0; t < layer.sinkTiers.length; t++) {
+          const st = layer.sinkTiers[t];
+          if (!hasClumps || st.chunkSegs.size === 0) {
+            st.loops = [];
+            st.topPath = null;
+            st.bbox = null;
+            continue;
+          }
+          const rawSinkLoops = this._stitchChunkSegs(st.chunkSegs, Math.min(5, Math.max(3, layer.smoothIterations + 2)));
+          st.loops = rawSinkLoops.filter((pts) => pts.length >= 10);
+          if (st.loops.length > 0) {
+            const sp = new Path2D();
+            let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+            for (let i = 0; i < st.loops.length; i++) {
+              const pts = st.loops[i];
+              sp.moveTo(pts[0].x, pts[0].y);
+              if (pts[0].x < minX) minX = pts[0].x;
+              if (pts[0].x > maxX) maxX = pts[0].x;
+              if (pts[0].y < minY) minY = pts[0].y;
+              if (pts[0].y > maxY) maxY = pts[0].y;
+              for (let j = 1; j < pts.length; j++) {
+                const px = pts[j].x, py = pts[j].y;
+                sp.lineTo(px, py);
+                if (px < minX) minX = px;
+                if (px > maxX) maxX = px;
+                if (py < minY) minY = py;
+                if (py > maxY) maxY = py;
+              }
+              sp.closePath();
+            }
+            st.topPath = sp;
+            st.bbox = { minX, minY, maxX, maxY };
+          } else {
+            st.topPath = null;
+            st.bbox = null;
           }
         }
         layer.contoursDirty = false;
@@ -2706,10 +2852,43 @@
             ctx.lineCap = 'round';
             ctx.stroke(currLayer.topPath);
           }
+
+          // 3c-ii. Draw Indented Negative Clumps (strictly MAX 2 layers down inside the plateau!)
+          if (currLayer.sinkTiers) {
+            for (let s = 0; s < currLayer.sinkTiers.length; s++) {
+              const st = currLayer.sinkTiers[s];
+              if (!st.topPath || !boxesOverlap(st.bbox, visBox, 50)) continue;
+              const sinkDepth = (s === 0 ? 5.5 : 10.5) * Math.max(0.4, this.params.depthScale);
+
+              ctx.save();
+              ctx.clip(st.topPath, 'evenodd');
+              // Recessed inner shadow cliff wall (north rim dropping down into the pit!)
+              ctx.fillStyle = s === 0 ? style.wallColor : style.wallBottomColor;
+              ctx.fill(st.topPath, 'evenodd');
+
+              // Sunken floor shifted DOWN inside the clipped crater so the top inner cliff wall shows!
+              ctx.save();
+              ctx.translate(0, sinkDepth);
+              ctx.fillStyle = pattern || style.baseColor;
+              ctx.fill(st.topPath, 'evenodd');
+              ctx.fillStyle = s === 0 ? 'rgba(14, 10, 6, 0.16)' : 'rgba(10, 8, 6, 0.28)';
+              ctx.fill(st.topPath, 'evenodd');
+              ctx.restore();
+              ctx.restore();
+
+              if (outlineW > 0.05) {
+                ctx.strokeStyle = style.outlineColor;
+                ctx.lineWidth = outlineW * 0.86;
+                ctx.lineJoin = 'round';
+                ctx.stroke(st.topPath);
+              }
+            }
+          }
           ctx.restore();
 
-          // 3d. Draw Real 3D Rising Hill Tiers (actually lifting higher vertically — or sinking if negative!)
-          if (currKey !== 'ice' && currKey !== 'cookie' && Math.abs(this.params.hillAnomalies || 0) > 0.02 && !this.params.smoothHills) {
+          // 3d. Draw Real 3D Rising Hill Tiers / Grown Positive Clumps!
+          const hasGrownClumps = currLayer.clumpChunks && currLayer.clumpChunks.size > 0;
+          if (currKey !== 'ice' && ((currKey !== 'cookie' && Math.abs(this.params.hillAnomalies || 0) > 0.02 && !this.params.smoothHills) || hasGrownClumps)) {
             let baseH = currHeight;
             let parentPath = currLayer.topPath;
             for (let t = 0; t < currLayer.hillTiers.length; t++) {

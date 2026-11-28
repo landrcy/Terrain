@@ -83,6 +83,18 @@
             </svg>
             <span>Smooth</span>
           </button>
+          <button class="tool-btn" data-tool="grow" title="Grow Raised 3D Clumps (G)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 19V5"/><path d="m5 12 7-7 7 7"/>
+            </svg>
+            <span>Grow</span>
+          </button>
+          <button class="tool-btn" data-tool="shrink" title="Shrink Negative Clumps — Max 2 Layers Down (K)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>
+            </svg>
+            <span>Shrink</span>
+          </button>
           <div class="toolbar-divider"></div>
           <button class="tool-btn icon-only" data-tool="pan" title="Pan Canvas (H or Space+Drag)">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -286,13 +298,25 @@
           <span class="dock-chip" style="--top:#cda97e;--wall:#986b47;--h:2px;"></span>
           <span>Mesa</span>
         </button>
-        <button class="dock-btn" data-style="moss" title="Grass (3) · 2nd lowest (11px) · Soft + tufts & flowers">
+        <button class="dock-btn" data-style="desert" title="Desert · Warm reddish sand with wind ripples (8px)">
+          <span class="dock-chip" style="--top:#e6ae76;--wall:#c28656;--h:2.5px;"></span>
+          <span>Desert</span>
+        </button>
+        <button class="dock-btn" data-style="moss" title="Grass (3) · Soft lush grass (11px)">
           <span class="dock-chip" style="--top:#78a363;--wall:#5c4f40;--h:3px;"></span>
           <span>Grass</span>
+        </button>
+        <button class="dock-btn" data-style="darkforest" title="Dark Forest · Deep pine forest floor (12px)">
+          <span class="dock-chip" style="--top:#385e32;--wall:#263a20;--h:3.2px;"></span>
+          <span>Dark Forest</span>
         </button>
         <button class="dock-btn" data-style="cookie" title="Cookie (4) · Baked chocolate-chunk cookie (13px)">
           <span class="dock-chip" style="--top:radial-gradient(circle at 38% 36%, #4a2a16 0 22%, transparent 25%), radial-gradient(circle at 68% 62%, #4a2a16 0 19%, transparent 22%), #d9a76a;--wall:#b87639;--h:3.5px;"></span>
           <span>Cookie</span>
+        </button>
+        <button class="dock-btn" data-style="tundra" title="Tundra · Frosty snowy tundra grass (14px)">
+          <span class="dock-chip" style="--top:#a6c8c0;--wall:#5c767e;--h:3.8px;"></span>
+          <span>Tundra</span>
         </button>
         <button class="dock-btn" data-style="matte" title="Matte (5) · Mid (15px) · Kinda random">
           <span class="dock-chip" style="--top:#888684;--wall:#565452;--h:4px;"></span>
@@ -306,9 +330,13 @@
           <span class="dock-chip" style="--top:#9ecbe0;--wall:#5287a6;--h:6.5px;"></span>
           <span>Glacier</span>
         </button>
-        <button class="dock-btn" data-style="basalt" title="Basalt (8) · Tallest (38px) · Way more random">
+        <button class="dock-btn" data-style="basalt" title="Basalt (8) · Tall (38px) · Way more random">
           <span class="dock-chip" style="--top:#43464f;--wall:#25272e;--h:8px;"></span>
           <span>Basalt</span>
+        </button>
+        <button class="dock-btn" data-style="snow" title="Snow · Highest silky alpine snow (44px)">
+          <span class="dock-chip" style="--top:#f2f8fd;--wall:#9ab8d2;--h:9px;"></span>
+          <span>Snow</span>
         </button>
       </div>
     </div>

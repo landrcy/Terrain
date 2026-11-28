@@ -11,8 +11,8 @@
 (function (global) {
   'use strict';
 
-  // Strict ascending height order (flat ground Ice -> lowest Mesa -> tallest Basalt)
-  const LAYER_ORDER = ['ice', 'mesa', 'dirt', 'moss', 'cookie', 'matte', 'stone', 'glacier', 'basalt'];
+  // Strict ascending height order (flat ground Ice -> lowest Mesa -> tallest Snow)
+  const LAYER_ORDER = ['ice', 'mesa', 'desert', 'dirt', 'moss', 'darkforest', 'cookie', 'tundra', 'matte', 'stone', 'glacier', 'basalt', 'snow'];
 
   const STYLES = {
     ice: {
@@ -56,6 +56,27 @@
       noiseProfile: 'none',
       edgeDescription: 'Lowest · Not random',
     },
+    desert: {
+      key: 'desert',
+      name: 'Desert',
+      height: 8,
+      bg: '#ffffff',
+      gridColor: 'rgba(20, 24, 32, 0.065)',
+      baseColor: '#e6ae76',
+      palette: ['#dfa36c', '#e6ae76', '#edb882'],
+      groutColor: 'transparent',
+      groutWidth: 0,
+      wallColor: '#c28656',
+      wallBottomColor: '#9e683e',
+      wallLipColor: '#e4a872',
+      outlineColor: '#684226',
+      highlightColor: 'rgba(255, 246, 226, 0.28)',
+      textureType: 'desert',
+      defaultRockiness: 0.0,
+      defaultSmooth: 5,
+      noiseProfile: 'none',
+      edgeDescription: 'Warm reddish sand · Wind ripples',
+    },
     dirt: {
       key: 'dirt',
       name: 'Dirt',
@@ -98,6 +119,27 @@
       noiseProfile: 'none',
       edgeDescription: '2nd low · Soft + details',
     },
+    darkforest: {
+      key: 'darkforest',
+      name: 'Dark Forest',
+      height: 12,
+      bg: '#ffffff',
+      gridColor: 'rgba(20, 24, 32, 0.065)',
+      baseColor: '#385e32',
+      palette: ['#2e5029', '#385e32', '#426b3b', '#294624'],
+      groutColor: 'transparent',
+      groutWidth: 0,
+      wallColor: '#263a20',
+      wallBottomColor: '#1b2b16',
+      wallLipColor: '#3c5830',
+      outlineColor: '#121c0f',
+      highlightColor: 'rgba(182, 224, 162, 0.18)',
+      textureType: 'darkforest',
+      defaultRockiness: 0.0,
+      defaultSmooth: 5,
+      noiseProfile: 'none',
+      edgeDescription: 'Deep rich pine forest floor',
+    },
     cookie: {
       key: 'cookie',
       name: 'Cookie',
@@ -118,6 +160,27 @@
       defaultSmooth: 2,
       noiseProfile: 'stone',
       edgeDescription: 'Baked cookie · Chunks + crust',
+    },
+    tundra: {
+      key: 'tundra',
+      name: 'Tundra',
+      height: 14,
+      bg: '#ffffff',
+      gridColor: 'rgba(20, 24, 32, 0.065)',
+      baseColor: '#a6c8c0',
+      palette: ['#8eb4aa', '#a6c8c0', '#d8ecf2', '#eaf5fb'],
+      groutColor: 'transparent',
+      groutWidth: 0,
+      wallColor: '#5c767e',
+      wallBottomColor: '#445a62',
+      wallLipColor: '#cee4ee',
+      outlineColor: '#2a3c48',
+      highlightColor: 'rgba(244, 252, 255, 0.45)',
+      textureType: 'tundra',
+      defaultRockiness: 0.08,
+      defaultSmooth: 4,
+      noiseProfile: 'stone',
+      edgeDescription: 'Frosty snowy tundra grass',
     },
     matte: {
       key: 'matte',
@@ -197,7 +260,28 @@
       defaultRockiness: 0.92,
       defaultSmooth: 0,
       noiseProfile: 'basalt',
-      edgeDescription: 'Tallest · Way more random',
+      edgeDescription: 'Tall · Jagged volcanic basalt',
+    },
+    snow: {
+      key: 'snow',
+      name: 'Snow',
+      height: 44,
+      bg: '#ffffff',
+      gridColor: 'rgba(20, 24, 32, 0.065)',
+      baseColor: '#f2f8fd',
+      palette: ['#e8f3fb', '#f2f8fd', '#ffffff'],
+      groutColor: 'transparent',
+      groutWidth: 0,
+      wallColor: '#9ab8d2',
+      wallBottomColor: '#7a9db8',
+      wallLipColor: '#dfeffb',
+      outlineColor: '#4f718b',
+      highlightColor: 'rgba(255, 255, 255, 0.78)',
+      textureType: 'snow',
+      defaultRockiness: 0.0,
+      defaultSmooth: 5,
+      noiseProfile: 'none',
+      edgeDescription: 'Highest · Silky alpine snow',
     },
   };
 
@@ -936,10 +1020,78 @@
       else if (style.textureType === 'mesa') drawMesaTile(ctx, size);
       else if (style.textureType === 'glacier') drawGlacierTile(ctx, style, size);
       else if (style.textureType === 'basalt') drawBasaltTile(ctx, style, size);
+      else if (style.textureType === 'desert') drawDesertTile(ctx, size);
+      else if (style.textureType === 'darkforest') drawDarkForestTile(ctx, size);
+      else if (style.textureType === 'tundra') drawTundraTile(ctx, size);
+      else if (style.textureType === 'snow') drawSnowTile(ctx, size);
     }
 
     tileCache.set(cacheKey, canvas);
     return canvas;
+  }
+
+  function drawDesertTile(ctx, size) {
+    const n = new global.TerrainNoise.Noise2D(4102);
+    const img = ctx.createImageData(size, size);
+    const d = img.data;
+    const p2 = Math.PI * 2;
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const u = (x / size) * p2;
+        const v = (y / size) * p2;
+        const w = Math.sin(u * 4 + v * 1.5 + Math.sin(u * 2 + v * 2) * 0.9) * 11
+                + Math.sin(u * 9 + v * 3) * 4;
+        const gr = n.sample((x % 64) * 0.25, (y % 64) * 0.25) * 8;
+        const o = (y * size + x) * 4;
+        d[o]     = Math.max(0, Math.min(255, (232 + w + gr) | 0));
+        d[o + 1] = Math.max(0, Math.min(255, (172 + w * 0.84 + gr * 0.85) | 0));
+        d[o + 2] = Math.max(0, Math.min(255, (118 + w * 0.62 + gr * 0.7) | 0));
+        d[o + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+
+  function drawDarkForestTile(ctx, size) {
+    const rand = global.TerrainNoise.mulberry32(7219);
+    ctx.fillStyle = '#34582e';
+    ctx.fillRect(0, 0, size, size);
+    for (let i = 0; i < 160; i++) {
+      const x = rand() * size, y = rand() * size, r = 14 + rand() * 34;
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(24, 48, 22, 0.26)' : 'rgba(72, 118, 58, 0.18)';
+      for (const ox of [-size, 0, size]) for (const oy of [-size, 0, size]) {
+        if (x + ox + r < 0 || x + ox - r > size || y + oy + r < 0 || y + oy - r > size) continue;
+        ctx.beginPath(); ctx.arc(x + ox, y + oy, r, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+  }
+
+  function drawTundraTile(ctx, size) {
+    const rand = global.TerrainNoise.mulberry32(8321);
+    ctx.fillStyle = '#88b2a6';
+    ctx.fillRect(0, 0, size, size);
+    for (let i = 0; i < 120; i++) {
+      const x = rand() * size, y = rand() * size, r = 18 + rand() * 44;
+      ctx.fillStyle = rand() > 0.42 ? 'rgba(238, 248, 254, 0.52)' : 'rgba(98, 144, 134, 0.28)';
+      for (const ox of [-size, 0, size]) for (const oy of [-size, 0, size]) {
+        if (x + ox + r < 0 || x + ox - r > size || y + oy + r < 0 || y + oy - r > size) continue;
+        ctx.beginPath(); ctx.arc(x + ox, y + oy, r, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+  }
+
+  function drawSnowTile(ctx, size) {
+    const rand = global.TerrainNoise.mulberry32(9413);
+    ctx.fillStyle = '#f2f8fd';
+    ctx.fillRect(0, 0, size, size);
+    for (let i = 0; i < 95; i++) {
+      const x = rand() * size, y = rand() * size, r = 20 + rand() * 52;
+      ctx.fillStyle = rand() > 0.45 ? 'rgba(255, 255, 255, 0.55)' : 'rgba(196, 224, 246, 0.22)';
+      for (const ox of [-size, 0, size]) for (const oy of [-size, 0, size]) {
+        if (x + ox + r < 0 || x + ox - r > size || y + oy + r < 0 || y + oy - r > size) continue;
+        ctx.beginPath(); ctx.arc(x + ox, y + oy, r, 0, Math.PI * 2); ctx.fill();
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------

@@ -347,6 +347,15 @@
       return;
     }
 
+    if (effectiveTool === 'grow' || effectiveTool === 'shrink') {
+      engine.pushHistory();
+      engine.applyClumpBrush(world.x, world.y, state.brushSize * 1.45, effectiveTool === 'grow' ? 1 : -1, 0.42);
+      if (effectiveTool === 'grow') sfx.place(engine.params.activeStyle, 0.6);
+      else sfx.carve(true);
+      requestRender();
+      return;
+    }
+
     if (effectiveTool === 'pillar') {
       // Shift ground footprint Y by +H so the blob's top face lands right under your cursor!
       const h = engine.getLayerHeight(engine.params.activeStyle);
@@ -481,6 +490,11 @@
       if (state.lastWorld && Math.hypot(world.x - state.lastWorld.x, world.y - state.lastWorld.y) < 4) return;
       engine.applySmoothBrush(world.x, world.y, state.brushSize * 1.35, 0.36);
       sfx.smooth();
+      state.lastWorld = world;
+      requestRender();
+    } else if (effectiveTool === 'grow' || effectiveTool === 'shrink') {
+      if (state.lastWorld && Math.hypot(world.x - state.lastWorld.x, world.y - state.lastWorld.y) < 5) return;
+      engine.applyClumpBrush(world.x, world.y, state.brushSize * 1.45, effectiveTool === 'grow' ? 1 : -1, 0.30);
       state.lastWorld = world;
       requestRender();
     }
