@@ -234,7 +234,13 @@
       </svg>
       <span>Zombie</span>
     </button>
-    <button class="tool-btn" data-tool="basalt" title="Left-drag: Paint Basalt • Right-drag: Erase Basalt • [ / ] Size (9)">
+    <button class="tool-btn" data-tool="sniper" title="Left-click/drag: Spawn Piercing Sniper (800 dmg!) • Right-click: Delete (9)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="7"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/>
+      </svg>
+      <span>Sniper</span>
+    </button>
+    <button class="tool-btn" data-tool="basalt" title="Left-drag: Paint Basalt • Right-drag: Erase Basalt • [ / ] Size (0)">
       <span class="basalt-chip"></span>
       <span>Basalt</span>
     </button>
@@ -366,6 +372,7 @@
         return {
           unlock: ensure,
           gun: () => playSample('gun', 0.12, 75, 0.94, 1.10),
+          sniper: () => playSample('gun', 0.22, 90, 0.70, 0.80),
           bow: () => playSample('bow', 0.16, 65, 0.90, 1.12),
           stomp: () => playSample('stomp', 0.18, 160, 0.88, 1.06),
           rpgLaunch: () => playSample('rpgLaunch', 0.16, 100, 0.92, 1.10),
@@ -747,6 +754,61 @@
           sctx.fill();
           sctx.beginPath();
           sctx.roundRect(-6, -13, 34, 13, 3);
+          sctx.fill();
+          sctx.restore();
+
+          sctx.strokeStyle = bodyColor;
+          sctx.fillStyle = bodyColor;
+        } else if (unitType === 'sniper') {
+          // Both hands hold a sleek long black sniper rifle with mounted scope!
+          sctx.beginPath();
+          sctx.moveTo(-13, -100);
+          sctx.quadraticCurveTo(2, -98, 12, -94);
+          sctx.stroke();
+          sctx.beginPath();
+          sctx.arc(13, -94, 6.4, 0, Math.PI * 2);
+          sctx.fill();
+
+          sctx.beginPath();
+          sctx.moveTo(13, -100);
+          sctx.quadraticCurveTo(32, -98, 46, -96);
+          sctx.stroke();
+          sctx.beginPath();
+          sctx.arc(47, -96, 6.4, 0, Math.PI * 2);
+          sctx.fill();
+
+          sctx.save();
+          sctx.translate(16, -101);
+          const rifleDark = isFlash ? '#ffffff' : '#0f1115';
+          const rifleMid  = isFlash ? '#ffffff' : '#262b34';
+
+          // Stock (rear)
+          sctx.fillStyle = rifleMid;
+          sctx.beginPath();
+          sctx.moveTo(-34, -4);
+          sctx.lineTo(-8, -6);
+          sctx.lineTo(-8, 6);
+          sctx.lineTo(-36, 11);
+          sctx.closePath();
+          sctx.fill();
+
+          // Receiver body + grip
+          sctx.fillStyle = rifleDark;
+          sctx.fillRect(-10, -7, 44, 12);
+          sctx.fillRect(-6, 5, 8, 12);
+
+          // Long sleek sniper barrel + muzzle brake
+          sctx.fillRect(32, -5.5, 62, 6.5);
+          sctx.fillStyle = rifleMid;
+          sctx.fillRect(90, -7, 10, 9.5);
+
+          // Mounted sniper scope on top
+          sctx.fillStyle = rifleDark;
+          sctx.fillRect(6, -12, 4, 5);
+          sctx.fillRect(22, -12, 4, 5);
+          sctx.fillStyle = rifleMid;
+          sctx.beginPath();
+          sctx.roundRect(-2, -19, 36, 8.5, 3);
           sctx.fill();
           sctx.restore();
 
@@ -1364,6 +1426,7 @@
         const isGiant = unitType === 'giant';
         const isRpg = unitType === 'rpg';
         const isHobbit = unitType === 'hobbit';
+        const isSniper = unitType === 'sniper';
         const g = {
           id: nextId++,
           team,
@@ -1374,16 +1437,16 @@
           vy: 0,
           moveVx: 0,
           moveVy: 0,
-          scale: isGiant ? 1.54 : isShield ? 0.335 : isHobbit ? 0.277 : isZombie ? 0.285 : 0.308, // Zombie slightly smaller than Fighter!
-          speed: isZombie ? (292 + Math.random() * 32) : isGiant ? (132 + Math.random() * 10) : isShield ? (145 + Math.random() * 14) : isRpg ? (152 + Math.random() * 14) : isHobbit ? (222 + Math.random() * 24) : (isArcher || isGun) ? (168 + Math.random() * 18) : (195 + Math.random() * 22),
+          scale: isGiant ? 1.54 : isShield ? 0.335 : isHobbit ? 0.277 : isZombie ? 0.285 : 0.308,
+          speed: isZombie ? (292 + Math.random() * 32) : isGiant ? (132 + Math.random() * 10) : isShield ? (145 + Math.random() * 14) : (isRpg || isSniper) ? (150 + Math.random() * 15) : isHobbit ? (222 + Math.random() * 24) : (isArcher || isGun) ? (168 + Math.random() * 18) : (195 + Math.random() * 22),
           facing: team === 'blue' ? 1 : -1,
           facingBlend: team === 'blue' ? 1 : -1,
 
-          // Combat stats (Zombie: 50% less HP = 50 HP!)
-          hp: isGiant ? 1400 : isShield ? 260 : isRpg ? 90 : isZombie ? 50 : isHobbit ? 42 : (isArcher || isGun) ? 80 : 100,
-          maxHp: isGiant ? 1400 : isShield ? 260 : isRpg ? 90 : isZombie ? 50 : isHobbit ? 42 : (isArcher || isGun) ? 80 : 100,
+          // Combat stats
+          hp: isGiant ? 1400 : isShield ? 260 : isRpg ? 90 : isSniper ? 75 : isZombie ? 50 : isHobbit ? 42 : (isArcher || isGun) ? 80 : 100,
+          maxHp: isGiant ? 1400 : isShield ? 260 : isRpg ? 90 : isSniper ? 75 : isZombie ? 50 : isHobbit ? 42 : (isArcher || isGun) ? 80 : 100,
           crackVariant: Math.floor(Math.random() * 4),
-          attackCooldown: isRpg ? (0.4 + Math.random() * 0.4) : (Math.random() * 0.25),
+          attackCooldown: (isRpg || isSniper) ? (0.6 + Math.random() * 0.5) : (Math.random() * 0.25),
           lungeT: 0,
           lungeDx: 0,
           lungeDy: 0,
@@ -1446,7 +1509,8 @@
           : activeTool === 'giant' ? 'giant'
           : activeTool === 'rpg' ? 'rpg'
           : activeTool === 'hobbit' ? 'hobbit'
-          : activeTool === 'zombie' ? 'zombie' : 'melee';
+          : activeTool === 'zombie' ? 'zombie'
+          : activeTool === 'sniper' ? 'sniper' : 'melee';
         const spacing = isGiant ? 78 : (isHobbit || isZombie) ? 21 : 25;
         const wallPad = isGiant ? 32 : GUY_WALL_RADIUS;
 
@@ -1622,6 +1686,9 @@
 
         bullets.push({
           team: shooter.team,
+          isSniper: false,
+          remDmg: 36 + Math.random() * 10,
+          hitIds: null,
           x: sx,
           y: sy,
           vx: Math.cos(baseAng) * spd,
@@ -1641,6 +1708,37 @@
           dur: 0.28,
         });
         SFX.gun();
+      }
+
+      // Fire a blazing-fast 800-damage (8x normal HP!) OVERFLOW-PIERCING sniper shot!
+      function fireSniperBullet(shooter, target) {
+        const sx = shooter.x + shooter.facing * 36;
+        const sy = shooter.y - 31;
+        const ang = Math.atan2((target.y - 22) - sy, target.x - sx) + (Math.random() - 0.5) * 0.015;
+        const spd = 2150;
+        bullets.push({
+          team: shooter.team,
+          isSniper: true,
+          remDmg: 800, // 8x normal person HP (100 HP) — keeps piercing with leftover overflow damage!
+          hitIds: new Set(),
+          x: sx,
+          y: sy,
+          vx: Math.cos(ang) * spd,
+          vy: Math.sin(ang) * spd,
+          life: 0.55,
+        });
+        shooter.muzzleFlash = 1.2;
+        puffs.push({
+          x: sx + shooter.facing * 6,
+          y: sy,
+          vx: shooter.facing * 35,
+          vy: -16,
+          r: 4.2,
+          col: 'rgba(225, 225, 232, ',
+          t: 0,
+          dur: 0.34,
+        });
+        SFX.sniper();
       }
 
       // Giant Stomp Shockwave AOE!
@@ -1905,6 +2003,8 @@
         } else if (e.key === '8') {
           setTool('zombie');
         } else if (e.key === '9') {
+          setTool('sniper');
+        } else if (e.key === '0') {
           setTool('basalt');
         } else if (e.key === 'm' || e.key === 'M') {
           SFX.toggleMute();
@@ -2154,12 +2254,13 @@
         const sprite = getUnitSprite(guy.team, guy.unitType, isFlash, guy.attackCooldown < 1.0);
         ctx.drawImage(sprite, -SPRITE_OX, -SPRITE_OY, SPRITE_W, SPRITE_H);
 
-        // Gun muzzle flash starburst (only while firing!)
-        if (guy.unitType === 'gun' && guy.muzzleFlash > 0) {
+        // Gun & Sniper muzzle flash starburst (only while firing!)
+        if ((guy.unitType === 'gun' || guy.unitType === 'sniper') && guy.muzzleFlash > 0) {
           const mf = guy.muzzleFlash;
-          const scM = 0.65 + mf * 0.55;
+          const isSnip = guy.unitType === 'sniper';
+          const scM = (0.65 + mf * 0.55) * (isSnip ? 1.35 : 1.0);
           ctx.save();
-          ctx.translate(76, -102.5);
+          ctx.translate(isSnip ? 116 : 76, isSnip ? -103 : -102.5);
           ctx.scale(scM, scM);
           ctx.fillStyle = `rgba(250, 204, 21, ${Math.min(1, mf * 1.3).toFixed(2)})`;
           ctx.beginPath();
@@ -2379,12 +2480,13 @@
               const isArcher = g.unitType === 'archer';
               const isGun = g.unitType === 'gun';
               const isRpg = g.unitType === 'rpg';
+              const isSniper = g.unitType === 'sniper';
               const isGiant = g.unitType === 'giant';
               const isHobbit = g.unitType === 'hobbit';
               const targetGiantBonus = nearest.unitType === 'giant' ? 42 : 0;
-              const ATTACK_RANGE = isArcher ? 520 : isRpg ? 450 : isGun ? 380 : isGiant ? (85 + targetGiantBonus) : (27 + targetGiantBonus);
+              const ATTACK_RANGE = isSniper ? 720 : isArcher ? 520 : isRpg ? 450 : isGun ? 380 : isGiant ? (85 + targetGiantBonus) : (27 + targetGiantBonus);
               const canShoot = (isArcher && bestDist <= ATTACK_RANGE) ||
-                ((isGun || isRpg) && bestDist <= ATTACK_RANGE && hasLineOfSight(g.x, g.y, nearest.x, nearest.y, GUY_WALL_RADIUS));
+                ((isGun || isRpg || isSniper) && bestDist <= ATTACK_RANGE && hasLineOfSight(g.x, g.y, nearest.x, nearest.y, GUY_WALL_RADIUS));
 
               if (isHobbit && g.leapActive) {
                 // Mid-leap flying straight at the enemy!
@@ -2450,7 +2552,7 @@
                   g.landSquash = 0.9;
                   triggerGiantStomp(g, deadSet);
                 }
-              } else if ((!isArcher && !isGun && !isRpg && bestDist <= ATTACK_RANGE) || canShoot) {
+              } else if ((!isArcher && !isGun && !isRpg && !isSniper && bestDist <= ATTACK_RANGE) || canShoot) {
                 // Close enough -> ATTACK!
                 g.moving = false;
                 g.hopPhase = 0;
@@ -2469,10 +2571,17 @@
                     g.lungeDx = -ux * 0.5;
                     g.lungeDy = -uy * 0.4;
                     fireBullet(g, nearest);
+                  } else if (isSniper) {
+                    g.attackCooldown = 3.4 + Math.random() * 0.6;
+                    g.lungeT = 0.95;
+                    g.lungeDx = -ux * 0.9; // heavy sniper recoil!
+                    g.lungeDy = -uy * 0.65;
+                    fireSniperBullet(g, nearest);
                   } else if (isRpg) {
-                    g.attackCooldown = 2.3 + Math.random() * 0.45;
+                    // 50% longer RPG cooldown!
+                    g.attackCooldown = 3.45 + Math.random() * 0.65;
                     g.lungeT = 0.9;
-                    g.lungeDx = -ux * 0.85; // big RPG kickback!
+                    g.lungeDx = -ux * 0.85;
                     g.lungeDy = -uy * 0.65;
                     fireRocket(g, nearest);
                   } else {
@@ -2635,10 +2744,10 @@
           }
         }
 
-        // Update super-fast yellow gun bullets (sub-stepped so they never tunnel through guys or walls!)
+        // Update super-fast gun & overflow-piercing sniper bullets!
         for (let i = bullets.length - 1; i >= 0; i--) {
           const b = bullets[i];
-          const subSteps = 3;
+          const subSteps = b.isSniper ? 5 : 3;
           const subDt = dt / subSteps;
           let removed = false;
           for (let s = 0; s < subSteps && !removed; s++) {
@@ -2647,37 +2756,60 @@
             b.life -= subDt;
 
             if (isBlocked(b.x, b.y + 18, 4)) {
-              spawnDustKick(b.x, b.y + 18, 6);
+              spawnDustKick(b.x, b.y + 18, b.isSniper ? 9 : 6);
               removed = true;
               break;
             }
             forEachGuyInRadius(b.x, b.y + 22, 68, (target) => {
               if (target.team === b.team || target.hp <= 0 || deadSet.has(target)) return;
+              if (b.hitIds && b.hitIds.has(target.id)) return;
               const isG = target.unitType === 'giant';
               const hitR = isG ? 58 : 16;
               const hitCy = target.y - (isG ? 95 : 22);
               if (Math.hypot(target.x - b.x, hitCy - b.y) < hitR) {
                 const spd = Math.hypot(b.vx, b.vy) || 1;
                 const ux = b.vx / spd, uy = b.vy / spd;
-                const dmgMult = target.unitType === 'shield' ? 0.45 : 1.0;
-                target.hp -= (36 + Math.random() * 10) * dmgMult;
-                target.hitFlash = 1.0;
-                const kbMult = isG ? 0.1 : target.unitType === 'shield' ? 0.5 : 1.0;
-                target.vx += ux * 190 * kbMult;
-                target.vy += uy * 140 * kbMult;
-                spawnDustKick(target.x, target.y, 5);
-                if (target.hp <= 0) {
-                  deadSet.add(target);
-                  spawnPuffs(target.x, target.y - 14, isG ? 14 : 7, target.team);
-                  spawnShatterPuddle(target.x, target.y, target.team, ux * 200, uy * 140);
+                if (b.isSniper) {
+                  // Overflow-piercing sniper shot: spends only the HP needed to kill, keeps piercing with leftover damage!
+                  b.hitIds.add(target.id);
+                  const needed = target.hp;
+                  const dealt = Math.min(needed, b.remDmg);
+                  target.hp -= dealt;
+                  b.remDmg -= dealt;
+                  target.hitFlash = 1.0;
+                  const kbMult = isG ? 0.16 : 1.0;
+                  target.vx += ux * 280 * kbMult;
+                  target.vy += uy * 200 * kbMult;
+                  spawnDustKick(target.x, target.y, 6);
+                  if (target.hp <= 0) {
+                    deadSet.add(target);
+                    spawnPuffs(target.x, target.y - 14, isG ? 14 : 8, target.team);
+                    spawnShatterPuddle(target.x, target.y, target.team, ux * 280, uy * 200);
+                  }
+                  if (b.remDmg <= 0.5) {
+                    removed = true;
+                    return true;
+                  }
+                } else {
+                  const dmgMult = target.unitType === 'shield' ? 0.45 : 1.0;
+                  target.hp -= b.remDmg * dmgMult;
+                  target.hitFlash = 1.0;
+                  const kbMult = isG ? 0.1 : target.unitType === 'shield' ? 0.5 : 1.0;
+                  target.vx += ux * 190 * kbMult;
+                  target.vy += uy * 140 * kbMult;
+                  spawnDustKick(target.x, target.y, 5);
+                  if (target.hp <= 0) {
+                    deadSet.add(target);
+                    spawnPuffs(target.x, target.y - 14, isG ? 14 : 7, target.team);
+                    spawnShatterPuddle(target.x, target.y, target.team, ux * 200, uy * 140);
+                  }
+                  removed = true;
+                  return true;
                 }
-                removed = true;
-                return true;
               }
             });
             if (!removed && b.life <= 0) {
-              // Missed and hit the ground -> kick up tan dust!
-              spawnDustKick(b.x, b.y + 20, 7);
+              spawnDustKick(b.x, b.y + 20, b.isSniper ? 8 : 7);
               removed = true;
             }
           }
@@ -2904,25 +3036,26 @@
           ctx.stroke();
         }
 
-        // Super-fast bright yellow gun bullets!
+        // Super-fast bright yellow gun & piercing sniper bullets!
         ctx.lineCap = 'round';
         for (let i = 0; i < bullets.length; i++) {
           const b = bullets[i];
           const ang = Math.atan2(b.vy, b.vx);
           const cx = Math.cos(ang), cy = Math.sin(ang);
+          const tail = b.isSniper ? 42 : 16;
           // Bright yellow tracer streak
           ctx.strokeStyle = '#facc15';
-          ctx.lineWidth = 3.4;
+          ctx.lineWidth = b.isSniper ? 4.4 : 3.4;
           ctx.beginPath();
-          ctx.moveTo(b.x - cx * 16, b.y - cy * 16);
-          ctx.lineTo(b.x + cx * 4, b.y + cy * 4);
+          ctx.moveTo(b.x - cx * tail, b.y - cy * tail);
+          ctx.lineTo(b.x + cx * 5, b.y + cy * 5);
           ctx.stroke();
           // Hot pale-yellow tip
           ctx.strokeStyle = '#fef9c3';
-          ctx.lineWidth = 2.0;
+          ctx.lineWidth = b.isSniper ? 2.6 : 2.0;
           ctx.beginPath();
-          ctx.moveTo(b.x - cx * 3, b.y - cy * 3);
-          ctx.lineTo(b.x + cx * 5, b.y + cy * 5);
+          ctx.moveTo(b.x - cx * (b.isSniper ? 12 : 3), b.y - cy * (b.isSniper ? 12 : 3));
+          ctx.lineTo(b.x + cx * 6, b.y + cy * 6);
           ctx.stroke();
         }
 
