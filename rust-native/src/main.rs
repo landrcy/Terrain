@@ -22,6 +22,7 @@ enum UnitType {
     Savage = 10,
     Arsenal = 11,
     Bulk = 12,
+    Flame = 13,
 }
 
 impl UnitType {
@@ -40,9 +41,10 @@ impl UnitType {
             UnitType::Savage => "V:Savg",
             UnitType::Arsenal => "A:Arsn",
             UnitType::Bulk => "K:Bulk",
+            UnitType::Flame => "F:Flme",
         }
     }
-    fn all() -> [UnitType; 13] {
+    fn all() -> [UnitType; 14] {
         [
             UnitType::Melee,
             UnitType::Archer,
@@ -57,6 +59,7 @@ impl UnitType {
             UnitType::Savage,
             UnitType::Arsenal,
             UnitType::Bulk,
+            UnitType::Flame,
         ]
     }
 }
@@ -218,6 +221,9 @@ struct SwirlSmoke {
     dur: f32,
     trail: Vec<Vec2>,
     sample_acc: f32,
+    team: Option<Team>,
+    dmg: f32,
+    hit_ids: Vec<u32>,
 }
 
 struct SlashArc {
@@ -296,6 +302,7 @@ fn make_guy(id: u32, wx: f32, wy: f32, force_team: Option<Team>, ut: UnitType) -
         UnitType::Savage => (0.308, 258.0, 82.0, 7.2, 15.0),
         UnitType::Arsenal => (0.36, 86.0, 420.0, 3.0, 8.0),
         UnitType::Bulk => (0.42, 158.0, 340.0, 4.2, 11.0),
+        UnitType::Flame => (0.308, 166.0, 135.0, 6.0, 15.0),
         UnitType::Melee => (0.308, 204.0, 100.0, 6.0, 15.0),
     };
     Guy {
@@ -590,6 +597,23 @@ fn draw_guy(g: &Guy) {
             draw_ellipse(dx - 34.0 * s, dy - 102.0 * s, 18.0 * s, 14.0 * s, 0.0, col);
             draw_ellipse(dx + 34.0 * s, dy - 102.0 * s, 18.0 * s, 14.0 * s, 0.0, col);
         }
+        UnitType::Flame => {
+            let tdark = if is_flash { WHITE } else { Color::from_rgba(30, 34, 42, 255) };
+            let tred = if is_flash { WHITE } else { Color::from_rgba(220, 38, 38, 255) };
+            let steel = if is_flash { WHITE } else { Color::from_rgba(100, 116, 139, 255) };
+            // Pressurized fuel tank backpack
+            draw_rectangle(dx - 46.0 * s * f - 10.0 * s, dy - 112.0 * s, 20.0 * s, 44.0 * s, tred);
+            draw_line(dx - 36.0 * s * f, dy - 68.0 * s, dx + 18.0 * s * f, dy - 78.0 * s, 4.5 * s, tdark);
+            // Front arm + chunky flamethrower + pilot flame
+            draw_line(dx + 13.0 * s * f, dy - 100.0 * s, dx + 46.0 * s * f, dy - 86.0 * s, 7.2 * s, col);
+            let fx = dx + 22.0 * s * f;
+            let fy = dy - 88.0 * s;
+            draw_line(fx - 6.0 * s * f, fy, fx + 32.0 * s * f, fy, 14.0 * s, tdark);
+            draw_line(fx + 10.0 * s * f, fy + 10.0 * s, fx + 32.0 * s * f, fy + 10.0 * s, 9.0 * s, tred);
+            draw_line(fx + 28.0 * s * f, fy - 1.0 * s, fx + 72.0 * s * f, fy - 1.0 * s, 8.5 * s, steel);
+            draw_circle(fx + 77.0 * s * f, fy - 1.0 * s, 6.2 * s, if is_flash { WHITE } else { Color::from_rgba(249, 115, 22, 255) });
+            draw_circle(fx + 77.0 * s * f, fy - 1.0 * s, 3.4 * s, if is_flash { WHITE } else { Color::from_rgba(250, 204, 21, 255) });
+        }
         _ => {
             draw_quad_curve(
                 vec2(dx + 13.0 * s * f, dy + arm_y * s),
@@ -755,6 +779,7 @@ async fn main() {
         if is_key_pressed(KeyCode::V) { active_unit = UnitType::Savage; }
         if is_key_pressed(KeyCode::A) { active_unit = UnitType::Arsenal; }
         if is_key_pressed(KeyCode::K) { active_unit = UnitType::Bulk; }
+        if is_key_pressed(KeyCode::F) { active_unit = UnitType::Flame; }
         if is_key_pressed(KeyCode::LeftBracket) { brush_size = (brush_size - 16.0).max(16.0); }
         if is_key_pressed(KeyCode::RightBracket) { brush_size = (brush_size + 16.0).min(240.0); }
 
@@ -1157,6 +1182,7 @@ async fn main() {
                             UnitType::Rpg => 585.0,
                             UnitType::Gun => 532.0,
                             UnitType::Arsenal => 410.0,
+                            UnitType::Flame => 215.0 + giant_bonus,
                             UnitType::Bulk => 36.0 + giant_bonus,
                             _ => 27.0 + giant_bonus,
                         };
@@ -1198,6 +1224,34 @@ async fn main() {
                                         let sy = guys[i].y - 25.0 + rand::gen_range(-3.0, 3.0);
                                         let ang = (ty - 22.0 - sy).atan2(tx - sx) + rand::gen_range(-0.12, 0.12);
                                         bullets.push(Bullet { team: my_team, is_sniper: false, rem_dmg: rand::gen_range(11.0, 16.0), hit_ids: Vec::new(), x: sx, y: sy, vx: ang.cos() * 1420.0, vy: ang.sin() * 1420.0, life: ((dist + 90.0) / 1420.0).min(0.55) });
+                                    }
+                                    UnitType::Flame => {
+                                        guys[i].attack_cd = rand::gen_range(0.065, 0.090) / cd_div;
+                                        let sx = guys[i].x + guys[i].facing * 28.0;
+                                        let sy = guys[i].y - 26.0;
+                                        let base_ang = (ty - 22.0 - sy).atan2(tx - sx);
+                                        for _ in 0..2 {
+                                            let ang = base_ang + rand::gen_range(-0.21, 0.21);
+                                            let td = if rand::gen_range(0, 2) == 0 { 1.0 } else { -1.0 };
+                                            swirl_smokes.push(SwirlSmoke {
+                                                x: sx,
+                                                y: sy,
+                                                ang,
+                                                spd: rand::gen_range(330.0, 470.0),
+                                                turn_rate: td * rand::gen_range(1.2, 3.6),
+                                                wobble_phase: rand::gen_range(0.0, std::f32::consts::TAU),
+                                                wobble_freq: rand::gen_range(9.0, 16.0),
+                                                wobble_amp: rand::gen_range(1.6, 4.0),
+                                                r: rand::gen_range(5.2, 9.6),
+                                                t: 0.0,
+                                                dur: rand::gen_range(0.54, 0.82),
+                                                trail: vec![vec2(sx, sy)],
+                                                sample_acc: 0.0,
+                                                team: Some(my_team),
+                                                dmg: rand::gen_range(14.0, 20.0),
+                                                hit_ids: Vec::new(),
+                                            });
+                                        }
                                     }
                                     UnitType::Sniper => {
                                         guys[i].attack_cd = rand::gen_range(3.4, 4.0) / cd_div;
@@ -1479,6 +1533,63 @@ async fn main() {
             }
         }
 
+        // Update Arsenal & Flamethrower swirling fire/smoke particles + apply Flamethrower burn damage!
+        let mut i = swirl_smokes.len();
+        while i > 0 {
+            i -= 1;
+            swirl_smokes[i].t += dt / swirl_smokes[i].dur;
+            if swirl_smokes[i].t >= 1.0 { swirl_smokes.swap_remove(i); continue; }
+            let t = swirl_smokes[i].t;
+            let curl = swirl_smokes[i].turn_rate * (1.0 - t * 0.45)
+                + (swirl_smokes[i].wobble_phase + t * swirl_smokes[i].wobble_freq).sin() * swirl_smokes[i].wobble_amp;
+            swirl_smokes[i].ang += curl * dt;
+            swirl_smokes[i].spd *= 0.24_f32.powf(dt);
+            let a = swirl_smokes[i].ang;
+            let spd = swirl_smokes[i].spd;
+            swirl_smokes[i].x += a.cos() * spd * dt;
+            swirl_smokes[i].y += a.sin() * spd * dt;
+            swirl_smokes[i].sample_acc += dt;
+            if swirl_smokes[i].sample_acc >= 0.022 {
+                swirl_smokes[i].sample_acc = 0.0;
+                let p = vec2(swirl_smokes[i].x, swirl_smokes[i].y);
+                swirl_smokes[i].trail.push(p);
+                if swirl_smokes[i].trail.len() > 10 { swirl_smokes[i].trail.remove(0); }
+            }
+            if let Some(steam) = swirl_smokes[i].team {
+                if swirl_smokes[i].dmg > 0.0 && t < 0.65 {
+                    let sx = swirl_smokes[i].x; let sy = swirl_smokes[i].y; let sr = swirl_smokes[i].r;
+                    let cx0 = (sx / CELL_SIZE).floor() as i32;
+                    let cy0 = ((sy + 22.0) / CELL_SIZE).floor() as i32;
+                    for dy_c in -2..=2 {
+                        for dx_c in -2..=2 {
+                            let mut cur = grid.head[SpatialGrid::hash(cx0 + dx_c, cy0 + dy_c)];
+                            while cur != -1 {
+                                let j = cur as usize;
+                                cur = grid.next[j];
+                                if guys[j].alive && guys[j].team != steam && !swirl_smokes[i].hit_ids.contains(&guys[j].id) {
+                                    let is_g = guys[j].ut == UnitType::Giant;
+                                    let hit_r = (if is_g { 56.0 } else { 19.0 }) + sr * 0.8;
+                                    let hcy = guys[j].y - if is_g { 95.0 } else { 22.0 };
+                                    if (guys[j].x - sx).hypot(hcy - sy) < hit_r {
+                                        swirl_smokes[i].hit_ids.push(guys[j].id);
+                                        guys[j].hp -= swirl_smokes[i].dmg;
+                                        guys[j].hit_flash = 1.0;
+                                        let kbm = if is_g { 0.05 } else { 0.45 };
+                                        guys[j].vx += a.cos() * 70.0 * kbm;
+                                        guys[j].vy += a.sin() * 55.0 * kbm;
+                                        if guys[j].hp <= 0.0 {
+                                            if steam == Team::Zombie { infect_into_zombie(&mut guys[j]); }
+                                            else { guys[j].alive = false; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Any dead Bomber or Arsenal explodes (Bomber = paint blast, Arsenal = bigger zero-G swirling smoke explosion!)
         let mut pending_booms: Vec<(f32, f32, Team, bool)> = Vec::new();
         for g in &mut guys {
@@ -1512,6 +1623,9 @@ async fn main() {
                         dur: rand::gen_range(0.85, 1.40),
                         trail: vec![vec2(sx, sy)],
                         sample_acc: 0.0,
+                        team: None,
+                        dmg: 0.0,
+                        hit_ids: Vec::new(),
                     });
                 }
             } else {
@@ -1695,28 +1809,9 @@ async fn main() {
             draw_line(d.x, d.y - d.z, d.x - ang.cos() * tail, d.y - d.z - ang.sin() * tail, d.r * 1.2, d.col);
         }
 
-        // Arsenal zero-gravity swirling smoke explosion (red -> orange -> yellow -> grey -> fadeout, curved ribbon tails!)
-        let mut i = swirl_smokes.len();
-        while i > 0 {
-            i -= 1;
-            swirl_smokes[i].t += dt / swirl_smokes[i].dur;
-            if swirl_smokes[i].t >= 1.0 { swirl_smokes.swap_remove(i); continue; }
-            let t = swirl_smokes[i].t;
-            let curl = swirl_smokes[i].turn_rate * (1.0 - t * 0.45)
-                + (swirl_smokes[i].wobble_phase + t * swirl_smokes[i].wobble_freq).sin() * swirl_smokes[i].wobble_amp;
-            swirl_smokes[i].ang += curl * dt;
-            swirl_smokes[i].spd *= 0.24_f32.powf(dt);
-            let a = swirl_smokes[i].ang;
-            let spd = swirl_smokes[i].spd;
-            swirl_smokes[i].x += a.cos() * spd * dt;
-            swirl_smokes[i].y += a.sin() * spd * dt;
-            swirl_smokes[i].sample_acc += dt;
-            if swirl_smokes[i].sample_acc >= 0.022 {
-                swirl_smokes[i].sample_acc = 0.0;
-                let p = vec2(swirl_smokes[i].x, swirl_smokes[i].y);
-                swirl_smokes[i].trail.push(p);
-                if swirl_smokes[i].trail.len() > 10 { swirl_smokes[i].trail.remove(0); }
-            }
+        // Render Arsenal & Flamethrower zero-gravity swirling fire/smoke (red -> orange -> yellow -> grey -> fadeout, curved ribbon tails!)
+        for s in &swirl_smokes {
+            let t = s.t;
             let (cr, cg, cb, ca) = if t < 0.22 {
                 let u = t / 0.22;
                 (239.0 + 10.0 * u, 45.0 + 70.0 * u, 35.0 - 13.0 * u, 0.92)
@@ -1731,12 +1826,12 @@ async fn main() {
                 (122.0, 126.0, 134.0, (1.0 - u).max(0.0) * 0.92)
             };
             let col = Color::from_rgba(cr as u8, cg as u8, cb as u8, (ca * 255.0) as u8);
-            let rad = swirl_smokes[i].r * (0.85 + t * 0.75);
-            let npts = swirl_smokes[i].trail.len();
-            let cur_pos = vec2(swirl_smokes[i].x, swirl_smokes[i].y);
+            let rad = s.r * (0.85 + t * 0.75);
+            let npts = s.trail.len();
+            let cur_pos = vec2(s.x, s.y);
             for k in 0..npts {
-                let p0 = swirl_smokes[i].trail[k];
-                let p1 = if k + 1 < npts { swirl_smokes[i].trail[k + 1] } else { cur_pos };
+                let p0 = s.trail[k];
+                let p1 = if k + 1 < npts { s.trail[k + 1] } else { cur_pos };
                 let frac = (k + 1) as f32 / (npts as f32);
                 draw_line(p0.x, p0.y, p1.x, p1.y, rad * 1.85 * frac.powf(0.85), col);
             }
@@ -1773,15 +1868,15 @@ async fn main() {
         let mut bx = 8.0;
         for u in UnitType::all() {
             let active = active_unit == u;
-            let bw = 52.0;
+            let bw = 49.0;
             if active {
                 draw_rectangle(bx, 7.0, bw, 32.0, Color::from_rgba(20, 22, 26, 255));
             }
             if is_mouse_button_pressed(MouseButton::Left) && mpos.x >= bx && mpos.x <= bx + bw && mpos.y >= 7.0 && mpos.y <= 39.0 {
                 active_unit = u;
             }
-            draw_text(u.label(), bx + 2.0, 27.0, 13.0, if active { WHITE } else { Color::from_rgba(40, 46, 56, 255) });
-            bx += bw + 2.0;
+            draw_text(u.label(), bx + 2.0, 27.0, 12.5, if active { WHITE } else { Color::from_rgba(40, 46, 56, 255) });
+            bx += bw + 1.8;
         }
 
         let status = format!(
