@@ -249,13 +249,13 @@
       const toolBtns = Array.from(document.querySelectorAll('[data-tool]'));
 
       // -----------------------------------------------------------------------
-      // Battle Audio Engine: Real gun.wav + bow.ogg + soft synthesized melee hit!
+      // Battle Audio Engine: Real downloaded SFX (gun, bow, stomp, rpg_launch, rpg_boom) + soft melee hit!
       // -----------------------------------------------------------------------
       const SFX = (() => {
         let ctxA = null;
         let muted = false;
-        const buffers = { gun: null, bow: null };
-        const lastPlayed = { gun: 0, bow: 0, hit: 0 };
+        const buffers = { gun: null, bow: null, stomp: null, rpgLaunch: null, rpgBoom: null };
+        const lastPlayed = { gun: 0, bow: 0, hit: 0, stomp: 0, rpgLaunch: 0, rpgBoom: 0 };
 
         function ensure() {
           if (!ctxA) {
@@ -264,6 +264,9 @@
             ctxA = new AC();
             loadBuffer('gun', 'sfx/gun.wav');
             loadBuffer('bow', 'sfx/bow.ogg');
+            loadBuffer('stomp', 'sfx/stomp.ogg');
+            loadBuffer('rpgLaunch', 'sfx/rpg_launch.ogg');
+            loadBuffer('rpgBoom', 'sfx/rpg_boom.wav');
           }
           if (ctxA.state === 'suspended') ctxA.resume();
           return ctxA;
@@ -321,79 +324,14 @@
           osc.stop(t + 0.095);
         }
 
-        // Deep bass stomp boom for the 5x Giant shockwave!
-        function playStomp() {
-          if (muted) return;
-          const now = performance.now();
-          if (now - lastPlayed.hit < 90) return;
-          lastPlayed.hit = now;
-          const c = ensure();
-          if (!c) return;
-          const t = c.currentTime;
-          const osc = c.createOscillator();
-          const gain = c.createGain();
-          osc.type = 'sine';
-          osc.frequency.setValueAtTime(98, t);
-          osc.frequency.exponentialRampToValueAtTime(28, t + 0.24);
-          gain.gain.setValueAtTime(0.42, t);
-          gain.gain.exponentialRampToValueAtTime(0.001, t + 0.26);
-          osc.connect(gain);
-          gain.connect(c.destination);
-          osc.start(t);
-          osc.stop(t + 0.27);
-        }
-
-        // Punchy watery paint-explosion boom for RPG!
-        function playPaintBoom() {
-          if (muted) return;
-          const now = performance.now();
-          if (now - lastPlayed.hit < 80) return;
-          lastPlayed.hit = now;
-          const c = ensure();
-          if (!c) return;
-          const t = c.currentTime;
-
-          // Deep thump
-          const osc = c.createOscillator();
-          const gain = c.createGain();
-          osc.type = 'triangle';
-          osc.frequency.setValueAtTime(140, t);
-          osc.frequency.exponentialRampToValueAtTime(34, t + 0.22);
-          gain.gain.setValueAtTime(0.36, t);
-          gain.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
-          osc.connect(gain);
-          gain.connect(c.destination);
-          osc.start(t);
-          osc.stop(t + 0.26);
-
-          // Splashy filtered noise burst
-          const bufLen = Math.floor(c.sampleRate * 0.24);
-          const buf = c.createBuffer(1, bufLen, c.sampleRate);
-          const data = buf.getChannelData(0);
-          for (let i = 0; i < bufLen; i++) data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufLen * 0.35));
-          const noise = c.createBufferSource();
-          noise.buffer = buf;
-          const filt = c.createBiquadFilter();
-          filt.type = 'bandpass';
-          filt.frequency.setValueAtTime(1100, t);
-          filt.frequency.exponentialRampToValueAtTime(320, t + 0.22);
-          filt.Q.value = 1.4;
-          const ng = c.createGain();
-          ng.gain.setValueAtTime(0.32, t);
-          ng.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
-          noise.connect(filt);
-          filt.connect(ng);
-          ng.connect(c.destination);
-          noise.start(t);
-        }
-
         return {
           unlock: ensure,
           gun: () => playSample('gun', 0.28, 65, 0.94, 1.10),
           bow: () => playSample('bow', 0.34, 55, 0.90, 1.12),
+          stomp: () => playSample('stomp', 0.42, 140, 0.88, 1.06),
+          rpgLaunch: () => playSample('rpgLaunch', 0.36, 90, 0.92, 1.10),
+          paintBoom: () => playSample('rpgBoom', 0.40, 85, 0.90, 1.12),
           hit: playSoftHit,
-          stomp: playStomp,
-          paintBoom: playPaintBoom,
           toggleMute: () => {
             muted = !muted;
             btnMute.textContent = muted ? '🔇' : '🔊';
@@ -1186,7 +1124,7 @@
           t: 0,
           dur: 0.36,
         });
-        SFX.gun();
+        SFX.rpgLaunch();
       }
 
       // Team-colored Paint Explosion: bursts liquid paint droplets that arc and paint the ground!
