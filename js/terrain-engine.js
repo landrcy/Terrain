@@ -121,10 +121,7 @@
           cliffChains: [],
           topPath: null,
           bbox: null,
-          hillTiers: [
-            { chunks: new Map(), chunkSegs: new Map(), loops: [], cliffChains: [], topPath: null, bbox: null },
-            { chunks: new Map(), chunkSegs: new Map(), loops: [], cliffChains: [], topPath: null, bbox: null },
-          ],
+          hillShadingChunks: new Map(), // Cached 64x64 smooth 3D hill-shading canvases per chunk
         };
       }
 
@@ -322,33 +319,117 @@
       return style.height * this.params.depthScale;
     }
 
-    /** Extra elevation step height for a layer's hill anomaly tier (0 = first rise, 1 = upper peak) */
-    getHillTierStep(styleKey, tierIdx) {
-      const hillAmt = this.params.hillAnomalies || 0;
-      if (hillAmt <= 0.02 || styleKey === 'ice') return 0;
-      const baseH = this.getLayerHeight(styleKey);
-      if (baseH <= 0.5) return 0;
-      const step1 = Math.max(4.5, Math.min(15, baseH * 0.42)) * (0.65 + hillAmt * 0.65);
-      return tierIdx === 0 ? step1 : step1 * 0.85;
-    }
+    /**
+     * Build a cached 64x64 offscreen canvas of silky-smooth 3D directional hill shading for one chunk.
+     * Uses a 1-cell border pad from neighbor chunks so hills flow seamlessly across chunk boundaries.
+     */
+    _rebuildHillShadingChunk(layer, cx, cy, hillAmt) {
+      const ck = chunkKey(cx, cy);
+      const wArr = layer.workChunks.get(ck);
+      if (!wArr || hillAmt <= 0.02 || layer.styleKey === 'ice') {
+        layer.hillShadingChunks.delete(ck);
+        return;
+      }
 
-    /** Total walkable height including any raised hill anomaly at (wx, wy) */
-    sampleLayerTotalHeight(styleKey, wx, wy) {
-      const layer = this.layers[styleKey];
-      if (!layer || layer.effChunks.size === 0) return 0;
-      if (this.sampleLayerSDF(styleKey, wx, wy) > 1.5) return 0;
-      let total = this.getLayerHeight(styleKey);
-      if (styleKey !== 'ice' && (this.params.hillAnomalies || 0) > 0.02) {
-        const fx = wx / CELL, fy = wy / CELL;
-        const gx = Math.floor(fx), gy = Math.floor(fy);
-        for (let t = 0; t < layer.hillTiers.length; t++) {
-          const ht = layer.hillTiers[t];
-          if (ht.chunks.size > 0 && this._sampleChunkMap(ht.chunks, gx, gy) <= 1.0) {
-            total += this.getHillTierStep(styleKey, t);
+      // Compute smooth hill heightfield on a 66x66 padded grid (1-cell border eliminates chunk seams)
+      const PAD_W = CHUNK_CELLS + 2;
+      if (!this._hillScratch) this._hillScratch = new Float32Array(PAD_W * PAD_W);
+      const hField = this._hillScratch;
+
+      const thresh = 0.36 - hillAmt * 0.58;
+      const baseGx = cx * CHUNK_CELLS;
+      const baseGy = cy * CHUNK_CELLS;
+      const hGen = this.noiseGen.hills;
+
+      let anyHill = false;
+      for (let py = 0; py < PAD_W; py++) {
+        const gy = baseGy + py - 1;
+        const wy = gy * CELL;
+        const pRow = py * PAD_W;
+        for (let px = 0; px < PAD_W; px++) {
+          const gx = baseGx + px - 1;
+          const d = this._sampleChunkMap(layer.workChunks, gx, gy);
+          if (d >= -1.0) {
+            hField[pRow + px] = 0;
+            continue;
+          }
+          // Gentle edge ramp: 0 at outer cliff edge -> 1 smoothly over 56px so no ridge hugs the rim
+          let edge = (-d) / 56;
+          if (edge > 1) edge = 1;
+          edge = edge * edge * (3 - 2 * edge);
+
+          // Broad, silky-smooth rolling hill swells (low-frequency world-space noise)
+          const wx = gx * CELL;
+          const n1 = hGen.sample(wx * 0.0058, wy * 0.0058);
+          const n2 = hGen.sample(wx * 0.0115 + 41.3, wy * 0.0115 - 23.7) * 0.22;
+          const hn = Math.max(-1, Math.min(1, (n1 + n2) * 1.75));
+
+          let anom = (hn - thresh) / 0.82;
+          if (anom <= 0) {
+            hField[pRow + px] = 0;
+            continue;
+          }
+          if (anom > 1) anom = 1;
+          anom = anom * anom * (3 - 2 * anom);
+
+          const h = edge * anom;
+          hField[pRow + px] = h;
+          if (h > 0.01) anyHill = true;
+        }
+      }
+
+      if (!anyHill) {
+        layer.hillShadingChunks.delete(ck);
+        return;
+      }
+
+      let canvas = layer.hillShadingChunks.get(ck);
+      if (!canvas) {
+        canvas = document.createElement('canvas');
+        canvas.width = CHUNK_CELLS;
+        canvas.height = CHUNK_CELLS;
+        layer.hillShadingChunks.set(ck, canvas);
+      }
+      const hctx = canvas.getContext('2d');
+      const img = hctx.createImageData(CHUNK_CELLS, CHUNK_CELLS);
+      const data = img.data;
+
+      // Top-left directional sunlight: uphill gradient (+dhx, +dhy) faces top-left -> sunlit!
+      // Downhill gradient (-dhx, -dhy) faces bottom-right -> soft shaded leeward slope!
+      const strength = 3.1 * (0.45 + hillAmt * 0.75);
+      const peakLift = 0.14 * hillAmt;
+
+      for (let ly = 0; ly < CHUNK_CELLS; ly++) {
+        const pRow = (ly + 1) * PAD_W;
+        const rowOut = ly * CHUNK_CELLS * 4;
+        for (let lx = 0; lx < CHUNK_CELLS; lx++) {
+          const idx = pRow + lx + 1;
+          const h = hField[idx];
+          if (h <= 0.002) continue;
+
+          // Smooth central-difference slope
+          const dhx = hField[idx + 1] - hField[idx - 1];
+          const dhy = hField[idx + PAD_W] - hField[idx - PAD_W];
+          const lit = (dhx * 0.68 + dhy * 0.73) * strength + h * peakLift;
+
+          const o = rowOut + lx * 4;
+          if (lit >= 0) {
+            const a = Math.min(0.28, lit * 0.48);
+            data[o] = 255;
+            data[o + 1] = 252;
+            data[o + 2] = 238;
+            data[o + 3] = (a * 255) | 0;
+          } else {
+            const a = Math.min(0.25, -lit * 0.52);
+            data[o] = 20;
+            data[o + 1] = 15;
+            data[o + 2] = 10;
+            data[o + 3] = (a * 255) | 0;
           }
         }
       }
-      return total;
+
+      hctx.putImageData(img, 0, 0);
     }
 
     _getObjectChunkRange(obj, pad) {
@@ -1486,21 +1567,13 @@
         if (layer.workChunks.size === 0) {
           layer.effChunks.clear();
           layer.chunkSegs.clear();
+          layer.hillShadingChunks.clear();
           layer.dirtyEffChunks.clear();
           layer.allEffDirty = false;
           layer.loops = [];
           layer.cliffChains = [];
           layer.topPath = null;
           layer.bbox = null;
-          for (let t = 0; t < layer.hillTiers.length; t++) {
-            const ht = layer.hillTiers[t];
-            ht.chunks.clear();
-            ht.chunkSegs.clear();
-            ht.loops = [];
-            ht.cliffChains = [];
-            ht.topPath = null;
-            ht.bbox = null;
-          }
           layer.contoursDirty = false;
           continue;
         }
@@ -1521,16 +1594,11 @@
         // Determine which chunks need effChunk recomputed
         const hillAmt = this.params.hillAnomalies || 0;
         const useHills = key !== 'ice' && hillAmt > 0.02;
-        const thresh1 = 0.56 - hillAmt * 0.78;
-        const thresh2 = thresh1 + 0.34;
         let effToRebuild;
         if (layer.allEffDirty) {
           layer.effChunks.clear();
           layer.chunkSegs.clear();
-          for (let t = 0; t < layer.hillTiers.length; t++) {
-            layer.hillTiers[t].chunks.clear();
-            layer.hillTiers[t].chunkSegs.clear();
-          }
+          layer.hillShadingChunks.clear();
           effToRebuild = new Set(layer.workChunks.keys());
           layer.allEffDirty = false;
         } else {
@@ -1540,13 +1608,13 @@
 
         // Update effChunks ONLY for changed chunks
         const segsToRebuild = new Set();
+        const hillsToRebuild = new Set();
         for (const ck of effToRebuild) {
           const [cx, cy] = parseChunkKey(ck);
           const wArr = layer.workChunks.get(ck);
           if (!wArr) {
             layer.effChunks.delete(ck);
-            layer.hillTiers[0].chunks.delete(ck);
-            layer.hillTiers[1].chunks.delete(ck);
+            layer.hillShadingChunks.delete(ck);
           } else {
             let eArr = layer.effChunks.get(ck);
             if (!eArr) {
@@ -1554,14 +1622,6 @@
               layer.effChunks.set(ck, eArr);
             }
             const nArr = profile && rockAmp > 0.01 ? this._getNoiseChunk(profile, cx, cy) : null;
-            const hArr = useHills ? this._getNoiseChunk('hills', cx, cy) : null;
-            let h1Arr = null, h2Arr = null;
-            if (useHills) {
-              h1Arr = layer.hillTiers[0].chunks.get(ck);
-              if (!h1Arr) { h1Arr = new Float32Array(CHUNK_LEN); layer.hillTiers[0].chunks.set(ck, h1Arr); }
-              h2Arr = layer.hillTiers[1].chunks.get(ck);
-              if (!h2Arr) { h2Arr = new Float32Array(CHUNK_LEN); layer.hillTiers[1].chunks.set(ck, h2Arr); }
-            }
             const nbArrs = [];
             for (let n = 0; n < neighbors.length; n++) {
               const arr = neighbors[n].chunks.get(ck);
@@ -1580,29 +1640,17 @@
                   d -= h * h * kC * 0.25;
                 }
               }
-              let effD;
               if (nArr) {
                 const atten = d > 0 ? Math.max(0, 1 - d / attenRange) : 1;
-                effD = d + nArr[i] * rockAmp * atten;
+                eArr[i] = d + nArr[i] * rockAmp * atten;
               } else {
-                effD = d;
-              }
-              eArr[i] = effD;
-
-              if (hArr) {
-                const hn = hArr[i];
-                // Smooth base distance (use smooth pre-noise SDF `d` so hills flow smoothly even on rocky stone)
-                const baseD = d;
-                // Tier 1 rising hill: broad smooth terrace strictly inset inside base terrain
-                h1Arr[i] = smax(baseD + 8.5, (thresh1 - hn) * 44, 16);
-                // Tier 2 upper hill peak: smooth rounded crown inset inside Tier 1
-                h2Arr[i] = smax(baseD + 17.5, (thresh2 - hn) * 44, 14);
+                eArr[i] = d;
               }
             }
+            if (useHills) hillsToRebuild.add(ck);
           }
 
           // Re-extract Marching Squares ONLY for this chunk and its left/top/diag-top-left neighbors
-          // (whose right/bottom border cells read from (cx, cy)!)
           segsToRebuild.add(ck);
           segsToRebuild.add(chunkKey(cx - 1, cy));
           segsToRebuild.add(chunkKey(cx, cy - 1));
@@ -1614,15 +1662,15 @@
           const seg = this._extractSingleChunkSegs(layer.effChunks, scx, scy);
           if (seg) layer.chunkSegs.set(sck, seg);
           else layer.chunkSegs.delete(sck);
+        }
 
-          if (useHills) {
-            for (let t = 0; t < 2; t++) {
-              const ht = layer.hillTiers[t];
-              const hseg = this._extractSingleChunkSegs(ht.chunks, scx, scy);
-              if (hseg) ht.chunkSegs.set(sck, hseg);
-              else ht.chunkSegs.delete(sck);
-            }
+        if (useHills) {
+          for (const hck of hillsToRebuild) {
+            const [hcx, hcy] = parseChunkKey(hck);
+            this._rebuildHillShadingChunk(layer, hcx, hcy, hillAmt);
           }
+        } else {
+          layer.hillShadingChunks.clear();
         }
 
         // Stitch ONLY cached boundary segments into closed loops
@@ -1654,48 +1702,6 @@
         } else {
           layer.topPath = null;
           layer.bbox = null;
-        }
-
-        // Stitch stepped hill anomaly tiers
-        for (let t = 0; t < 2; t++) {
-          const ht = layer.hillTiers[t];
-          if (!useHills || ht.chunkSegs.size === 0) {
-            ht.loops = [];
-            ht.cliffChains = [];
-            ht.topPath = null;
-            ht.bbox = null;
-            continue;
-          }
-          const rawHillLoops = this._stitchChunkSegs(ht.chunkSegs, Math.min(6, Math.max(4, layer.smoothIterations + 3)));
-          // Filter out tiny stray loops so every anomaly reads as a smooth, broad hill
-          ht.loops = rawHillLoops.filter((pts) => pts.length >= 12);
-          ht.cliffChains = this._extractCliffChains(ht.loops, key);
-          if (ht.loops.length > 0) {
-            const hp = new Path2D();
-            let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-            for (let i = 0; i < ht.loops.length; i++) {
-              const pts = ht.loops[i];
-              hp.moveTo(pts[0].x, pts[0].y);
-              if (pts[0].x < minX) minX = pts[0].x;
-              if (pts[0].x > maxX) maxX = pts[0].x;
-              if (pts[0].y < minY) minY = pts[0].y;
-              if (pts[0].y > maxY) maxY = pts[0].y;
-              for (let j = 1; j < pts.length; j++) {
-                const px = pts[j].x, py = pts[j].y;
-                hp.lineTo(px, py);
-                if (px < minX) minX = px;
-                if (px > maxX) maxX = px;
-                if (py < minY) minY = py;
-                if (py > maxY) maxY = py;
-              }
-              hp.closePath();
-            }
-            ht.topPath = hp;
-            ht.bbox = { minX, minY, maxX, maxY };
-          } else {
-            ht.topPath = null;
-            ht.bbox = null;
-          }
         }
         layer.contoursDirty = false;
       }
@@ -2219,6 +2225,24 @@
           ctx.fillStyle = pattern || style.baseColor;
           ctx.fill(currLayer.topPath, 'evenodd');
 
+          // Silky-smooth 3D rolling hill shading clipped cleanly inside the top face
+          if (currLayer.hillShadingChunks && currLayer.hillShadingChunks.size > 0) {
+            ctx.save();
+            ctx.clip(currLayer.topPath, 'evenodd');
+            ctx.imageSmoothingEnabled = true;
+            if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
+            for (const [hck, hCanvas] of currLayer.hillShadingChunks.entries()) {
+              const [hcx, hcy] = parseChunkKey(hck);
+              const bx = hcx * CHUNK_WORLD;
+              const by = hcy * CHUNK_WORLD;
+              if (bx + CHUNK_WORLD < visBox.minX || bx > visBox.maxX || by + CHUNK_WORLD < visBox.minY || by > visBox.maxY) {
+                continue;
+              }
+              ctx.drawImage(hCanvas, bx, by, CHUNK_WORLD, CHUNK_WORLD);
+            }
+            ctx.restore();
+          }
+
           if (style.highlightColor) {
             ctx.clip(currLayer.topPath, 'evenodd');
             ctx.translate(0, 1.3);
@@ -2237,120 +2261,6 @@
             ctx.stroke(currLayer.topPath);
           }
           ctx.restore();
-
-          // 3d. Draw Stepped Hill Anomalies rising up out of this layer's top plateau
-          if (currKey !== 'ice' && (this.params.hillAnomalies || 0) > 0.02) {
-            let baseH = currHeight;
-            let parentPath = currLayer.topPath;
-            for (let t = 0; t < currLayer.hillTiers.length; t++) {
-              const ht = currLayer.hillTiers[t];
-              const stepDz = this.getHillTierStep(currKey, t);
-              if (!ht.topPath || stepDz <= 0.3 || !boxesOverlap(ht.bbox, visBox, 50)) continue;
-
-              const topH = baseH + stepDz;
-
-              // Subtle contact shadow onto the plateau below
-              if (shadowAlpha > 0.005) {
-                this._renderShadowPass(
-                  ctx,
-                  viewW,
-                  viewH,
-                  camera,
-                  [{ path: ht.topPath, yShift: -baseH }],
-                  3.2,
-                  4.2,
-                  3.6,
-                  Math.min(0.36, shadowAlpha * 1.15),
-                  parentPath,
-                  -baseH
-                );
-              }
-
-              // Stepped hill cliff walls [y - topH .. y - baseH]
-              ctx.save();
-              ctx.translate(camera.x, camera.y);
-              ctx.scale(camera.zoom, camera.zoom);
-              ctx.lineJoin = 'round';
-              ctx.lineCap = 'round';
-
-              const topYShift = -topH;
-              const botYShift = -baseH + 0.5;
-              const chains = ht.cliffChains;
-              for (let c = 0; c < chains.length; c++) {
-                const ch = chains[c];
-                if (ch.maxX < visBox.minX || ch.minX > visBox.maxX || ch.maxY < visBox.minY || ch.minY > visBox.maxY) {
-                  continue;
-                }
-                const pts = ch.pts;
-                const len = pts.length;
-                ctx.beginPath();
-                ctx.moveTo(pts[0].x, pts[0].y + topYShift);
-                for (let j = 1; j < len; j++) ctx.lineTo(pts[j].x, pts[j].y + topYShift);
-                for (let j = len - 1; j >= 0; j--) ctx.lineTo(pts[j].x, pts[j].y + botYShift);
-                ctx.closePath();
-                ctx.fillStyle = t === 0 ? style.wallColor : style.wallBottomColor;
-                ctx.fill();
-
-                if (style.wallLipColor && stepDz >= 3) {
-                  const lipH = Math.min(3.2, stepDz * 0.55);
-                  ctx.beginPath();
-                  ctx.moveTo(pts[0].x, pts[0].y + topYShift);
-                  for (let j = 1; j < len; j++) ctx.lineTo(pts[j].x, pts[j].y + topYShift);
-                  for (let j = len - 1; j >= 0; j--) ctx.lineTo(pts[j].x, pts[j].y + topYShift + lipH);
-                  ctx.closePath();
-                  ctx.fillStyle = style.wallLipColor;
-                  ctx.fill();
-                }
-
-                if (outlineW > 0.05) {
-                  ctx.strokeStyle = style.outlineColor;
-                  ctx.lineWidth = outlineW * 0.88;
-                  if (ch.drawRightEdge || ch.drawLeftEdge) {
-                    ctx.beginPath();
-                    if (ch.drawRightEdge) {
-                      ctx.moveTo(pts[0].x, pts[0].y + topYShift);
-                      ctx.lineTo(pts[0].x, pts[0].y - baseH);
-                    }
-                    if (ch.drawLeftEdge) {
-                      ctx.moveTo(pts[len - 1].x, pts[len - 1].y + topYShift);
-                      ctx.lineTo(pts[len - 1].x, pts[len - 1].y - baseH);
-                    }
-                    ctx.stroke();
-                  }
-                  ctx.beginPath();
-                  ctx.moveTo(pts[0].x, pts[0].y - baseH);
-                  for (let j = 1; j < len; j++) ctx.lineTo(pts[j].x, pts[j].y - baseH);
-                  ctx.stroke();
-                }
-              }
-
-              // Raised hill top face (slightly sunlit so stepped heights pop in 3D!)
-              ctx.translate(0, -topH);
-              ctx.save();
-              ctx.fillStyle = pattern || style.baseColor;
-              ctx.fill(ht.topPath, 'evenodd');
-              ctx.fillStyle = t === 0 ? 'rgba(255, 250, 238, 0.07)' : 'rgba(255, 250, 238, 0.14)';
-              ctx.fill(ht.topPath, 'evenodd');
-              if (style.highlightColor) {
-                ctx.clip(ht.topPath, 'evenodd');
-                ctx.translate(0, 1.2);
-                ctx.strokeStyle = style.highlightColor;
-                ctx.lineWidth = 1.8;
-                ctx.stroke(ht.topPath);
-              }
-              ctx.restore();
-
-              if (outlineW > 0.05) {
-                ctx.strokeStyle = style.outlineColor;
-                ctx.lineWidth = outlineW * 0.9;
-                ctx.stroke(ht.topPath);
-              }
-              ctx.restore();
-
-              baseH = topH;
-              parentPath = ht.topPath;
-            }
-          }
         }
 
         prevHeight = currHeight;

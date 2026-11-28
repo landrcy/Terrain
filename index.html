@@ -71,17 +71,6 @@
             </svg>
             <span>Smooth</span>
           </button>
-          <button class="tool-btn" data-tool="gladiator" title="Spawn Gladiator Boids (G · Right-click to remove)">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 3c2 0 4 1.2 4.5 3.2"/>
-              <path d="M6 12a6 6 0 0 1 12 0v2H6v-2Z"/>
-              <path d="M5 14h14"/>
-              <path d="M8 14v3a4 4 0 0 0 8 0v-3"/>
-              <line x1="20" y1="4" x2="20" y2="20"/>
-              <polygon points="20,2 18.4,5.4 21.6,5.4" fill="currentColor" stroke="none"/>
-            </svg>
-            <span>Gladiators</span>
-          </button>
           <div class="toolbar-divider"></div>
           <button class="tool-btn icon-only" data-tool="pan" title="Pan Canvas (H or Space+Drag)">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -222,18 +211,6 @@
         </div>
       </div>
 
-      <div class="panel-section">
-        <div class="section-header">
-          <span>Gladiator Band</span>
-          <span class="val" id="val-gladiator-count">0</span>
-        </div>
-        <div class="scene-btns">
-          <button class="scene-btn" id="btn-spawn-band">Spawn +8</button>
-          <button class="scene-btn" id="btn-clear-band">Clear Band</button>
-          <a class="scene-btn" href="gladiator.html" style="text-decoration:none;text-align:center;">3D View</a>
-        </div>
-      </div>
-
       <div class="panel-section compact-presets">
         <div class="section-header">
           <span>Scenes &amp; Export</span>
@@ -298,8 +275,6 @@
   <script src="js/noise.js"></script>
   <script src="js/voronoi.js"></script>
   <script src="js/terrain-engine.js"></script>
-  <script src="js/gladiator.js"></script>
-  <script src="js/gladiator-flock.js"></script>
   <script src="js/sound.js"></script>
   <script src="js/app.js"></script>
 </body>

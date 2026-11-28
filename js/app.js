@@ -15,7 +15,6 @@
 
   const engine = new global.TerrainEngine();
   const sfx = new global.SoundFX();
-  const flock = new global.GladiatorFlock(new global.GladiatorModel());
 
   // Keys 1-7 ordered from flat ground Ice up to tallest Basalt
   const STYLE_KEYS_SHORTCUT = ['ice', 'mesa', 'moss', 'matte', 'stone', 'glacier', 'basalt'];
@@ -85,25 +84,19 @@
   }
 
   let rafScheduled = false;
-  let lastFrameTime = performance.now();
 
   function requestRender() {
     state.needsRender = true;
     if (!rafScheduled) {
       rafScheduled = true;
-      lastFrameTime = performance.now();
       requestAnimationFrame(renderFrame);
     }
   }
 
-  function renderFrame(now) {
+  function renderFrame() {
     rafScheduled = false;
-    const hasFlock = flock.count() > 0;
-    if (!state.needsRender && !hasFlock) return;
+    if (!state.needsRender) return;
     state.needsRender = false;
-
-    const dt = Math.min(0.05, Math.max(0.001, ((now || performance.now()) - lastFrameTime) / 1000));
-    lastFrameTime = now || performance.now();
 
     ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
 
@@ -131,13 +124,6 @@
       wallDraft: state.wallDraft,
       showHoverPreview,
     });
-
-    if (hasFlock) {
-      flock.update(dt, engine, state.camera, state.viewW, state.viewH);
-      flock.render(ctx, state.viewW, state.viewH, state.camera);
-      rafScheduled = true;
-      requestAnimationFrame(renderFrame);
-    }
 
     updateHistoryButtons();
   }
@@ -277,23 +263,8 @@
       return;
     }
 
-    const effectiveTool = e.button === 2 && state.tool !== 'gladiator' ? 'eraser' : state.tool;
+    const effectiveTool = e.button === 2 ? 'eraser' : state.tool;
     engine.updateHoverPreview(null, null, 0);
-
-    if (effectiveTool === 'gladiator') {
-      if (e.button === 2) {
-        if (flock.removeNear(world.x, world.y, Math.max(32, state.brushSize * 1.4)) > 0) {
-          sfx.carve(true);
-          updateGladiatorUI();
-        }
-      } else {
-        flock.spawn(world.x, world.y, engine);
-        sfx.spawn();
-        updateGladiatorUI();
-      }
-      requestRender();
-      return;
-    }
 
     if (effectiveTool === 'move') {
       const hit = engine.hitTestObject(world.x, world.y, 12 / state.camera.zoom);
@@ -460,24 +431,7 @@
       return;
     }
 
-    const effectiveTool = state.activeButton === 2 && state.tool !== 'gladiator' ? 'eraser' : state.tool;
-
-    if (effectiveTool === 'gladiator') {
-      if (state.activeButton === 2) {
-        if (flock.removeNear(world.x, world.y, Math.max(32, state.brushSize * 1.4)) > 0) {
-          sfx.carve(false);
-          updateGladiatorUI();
-          requestRender();
-        }
-      } else if (!state.lastWorld || Math.hypot(world.x - state.lastWorld.x, world.y - state.lastWorld.y) >= 36) {
-        flock.spawn(world.x, world.y, engine);
-        sfx.spawn();
-        updateGladiatorUI();
-        state.lastWorld = world;
-        requestRender();
-      }
-      return;
-    }
+    const effectiveTool = state.activeButton === 2 ? 'eraser' : state.tool;
 
     if (effectiveTool === 'brush' || effectiveTool === 'eraser') {
       if (state.lastWorld) {
@@ -637,7 +591,6 @@
       case 'p': setTool('pillar'); break;
       case 'e': setTool('eraser'); break;
       case 's': setTool('smooth'); break;
-      case 'g': setTool('gladiator'); break;
       case 'h': setTool('pan'); break;
       case '[': setBrushSize(state.brushSize - 4); break;
       case ']': setBrushSize(state.brushSize + 4); break;
@@ -695,8 +648,6 @@
     sfx.whoosh();
     state.selectedObjId = null;
     state.hoveredObjId = null;
-    flock.clear();
-    updateGladiatorUI();
     engine.clearAll(true);
     engine.params.mesaGround = false;
     resetCamera();
@@ -712,8 +663,6 @@
     sfx.whoosh();
     state.selectedObjId = null;
     state.hoveredObjId = null;
-    flock.clear();
-    updateGladiatorUI();
     engine.clearAll(true);
     requestRender();
   });
@@ -871,34 +820,6 @@
   });
   sliderVolume.addEventListener('change', () => sfx.place(engine.params.activeStyle, 0.8));
   updateSoundUI();
-
-  // Gladiator Band drawer controls
-  const valGladiatorCount = document.getElementById('val-gladiator-count');
-  function updateGladiatorUI() {
-    if (valGladiatorCount) valGladiatorCount.textContent = String(flock.count());
-  }
-  const btnSpawnBand = document.getElementById('btn-spawn-band');
-  if (btnSpawnBand) {
-    btnSpawnBand.addEventListener('click', () => {
-      sfx.unlock();
-      const center = screenToWorld(state.viewW * 0.5, state.viewH * 0.5);
-      flock.spawnCluster(center.x, center.y, 8, engine);
-      sfx.spawn();
-      updateGladiatorUI();
-      requestRender();
-    });
-  }
-  const btnClearBand = document.getElementById('btn-clear-band');
-  if (btnClearBand) {
-    btnClearBand.addEventListener('click', () => {
-      sfx.unlock();
-      flock.clear();
-      sfx.whoosh();
-      updateGladiatorUI();
-      requestRender();
-    });
-  }
-  updateGladiatorUI();
 
   window.addEventListener('resize', resizeCanvas);
 
