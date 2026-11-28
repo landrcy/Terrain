@@ -197,7 +197,7 @@
 
   <div class="banner" id="banner">BLUE WINS!</div>
   <canvas id="stage"></canvas>
-  <div class="hint" id="hint">Left side = Blue • Right side = Red • Right-click: Delete • Space+drag: Pan • Enter: Fight!</div>
+  <div class="hint" id="hint">Left side = Blue • Right side = Red • Right-click: Delete • Space: Fight / Reset • Middle-drag: Pan</div>
 
   <script src="js/noise.js"></script>
   <script src="js/voronoi.js"></script>
@@ -262,10 +262,10 @@
         activeTool = tool;
         toolBtns.forEach((b) => b.classList.toggle('active', b.dataset.tool === tool));
         if (tool === 'spawn') {
-          hint.textContent = 'Left side = Blue • Right side = Red • Right-click: Delete • Space+drag: Pan • Enter: Fight!';
+          hint.textContent = 'Left side = Blue • Right side = Red • Right-click: Delete • Space: Fight / Reset • Middle-drag: Pan';
           canvas.style.cursor = 'crosshair';
         } else {
-          hint.textContent = 'Left-drag: Paint Basalt • Right-drag: Erase Basalt • [ / ]: Size • Space+drag: Pan • Enter: Fight!';
+          hint.textContent = 'Left-drag: Paint Basalt • Right-drag: Erase Basalt • [ / ]: Size • Space: Fight / Reset';
           canvas.style.cursor = 'none';
         }
       }
@@ -273,9 +273,28 @@
       toolBtns.forEach((b) => b.addEventListener('click', () => setTool(b.dataset.tool)));
 
       const TEAM_COLORS = {
-        blue: { fill: '#2563eb', dark: '#1d4ed8', puff: 'rgba(37, 99, 235, ' },
-        red:  { fill: '#dc2626', dark: '#b91c1c', puff: 'rgba(220, 38, 38, ' },
+        blue: {
+          hi: [59, 130, 246],   // Full HP bright blue (#3b82f6)
+          lo: [23, 37, 84],     // Low HP deep dark navy (#172554)
+          outHi: [29, 78, 216], // Darker blue outline (#1d4ed8)
+          outLo: [12, 20, 48],  // Very dark outline when low HP
+          puff: 'rgba(59, 130, 246, ',
+        },
+        red: {
+          hi: [239, 68, 68],    // Full HP bright red (#ef4444)
+          lo: [69, 10, 10],     // Low HP deep dark crimson (#450a0a)
+          outHi: [153, 27, 27], // Darker red outline (#991b1b)
+          outLo: [38, 6, 6],    // Very dark outline when low HP
+          puff: 'rgba(239, 68, 68, ',
+        },
       };
+
+      function lerpRgb(a, b, t) {
+        const r = Math.round(a[0] + (b[0] - a[0]) * t);
+        const g = Math.round(a[1] + (b[1] - a[1]) * t);
+        const bl = Math.round(a[2] + (b[2] - a[2]) * t);
+        return `rgb(${r}, ${g}, ${bl})`;
+      }
 
       const guys = [];
       let nextId = 1;
@@ -793,8 +812,12 @@
 
       window.addEventListener('keydown', (e) => {
         if (e.code === 'Space') {
-          spaceHeld = true;
-          canvas.style.cursor = 'grab';
+          e.preventDefault();
+          if (battleActive || savedFormation) {
+            btnReset.click();
+          } else {
+            setBattleActive(true);
+          }
         } else if (e.key === '1') {
           setTool('spawn');
         } else if (e.key === '2') {
@@ -807,13 +830,6 @@
           basaltBrushSize = Math.max(14, basaltBrushSize - 8);
         } else if (e.key === ']') {
           basaltBrushSize = Math.min(160, basaltBrushSize + 8);
-        }
-      });
-
-      window.addEventListener('keyup', (e) => {
-        if (e.code === 'Space') {
-          spaceHeld = false;
-          if (!pointer.panning) setTool(activeTool);
         }
       });
 
@@ -1027,7 +1043,12 @@
         const drawY = guy.y - airY + lungeY;
         const flipX = guy.facingBlend;
 
-        const bodyColor = guy.hitFlash > 0 ? '#ffffff' : TEAM_COLORS[guy.team].fill;
+        // Darken smoothly as HP drops (no floating HP bar!)
+        const hpFrac = Math.max(0, Math.min(1, guy.hp / guy.maxHp));
+        const dmgT = 1 - hpFrac;
+        const tc = TEAM_COLORS[guy.team];
+        const bodyColor = guy.hitFlash > 0 ? '#ffffff' : lerpRgb(tc.hi, tc.lo, dmgT);
+        const outlineColor = guy.hitFlash > 0 ? '#ffffff' : lerpRgb(tc.outHi, tc.outLo, dmgT);
 
         ctx.save();
         ctx.translate(drawX, drawY);
@@ -1035,73 +1056,82 @@
         ctx.scale(scaleX * sc, scaleY * sc);
         ctx.scale(flipX, 1);
 
-        ctx.strokeStyle = bodyColor;
-        ctx.fillStyle = bodyColor;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
 
-        // Static noodle legs + feet
-        ctx.lineWidth = 7.6;
-        ctx.beginPath();
-        ctx.moveTo(-12, -36);
-        ctx.bezierCurveTo(-10, -18, -14, -8, -16, -3);
-        ctx.stroke();
-        ctx.lineWidth = 8.0;
-        ctx.beginPath();
-        ctx.moveTo(-17, -2);
-        ctx.lineTo(-4, -2);
-        ctx.stroke();
-
-        ctx.lineWidth = 7.6;
-        ctx.beginPath();
-        ctx.moveTo(12, -36);
-        ctx.bezierCurveTo(14, -18, 12, -8, 8, -3);
-        ctx.stroke();
-        ctx.lineWidth = 8.0;
-        ctx.beginPath();
-        ctx.moveTo(7, -2);
-        ctx.lineTo(20, -2);
-        ctx.stroke();
-
-        // Static noodle arms + round hands
-        ctx.lineWidth = 7.6;
-        ctx.beginPath();
-        ctx.moveTo(-13, -100);
-        ctx.bezierCurveTo(-36, -94, -46, -80, -45, -62);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(-45, -60, 7.2, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.beginPath();
-        ctx.moveTo(13, -100);
-        ctx.bezierCurveTo(36, -94, 46, -80, 45, -62);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(45, -60, 7.2, 0, Math.PI * 2);
-        ctx.fill();
-
-        // 3 smooth stacked balls
-        ctx.beginPath();
-        ctx.ellipse(-1, -58, 31, 29, 0, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.beginPath();
-        ctx.ellipse(0, -98, 19, 17, 0, 0, Math.PI * 2);
-        ctx.fill();
-
         const headX = 1;
         const headY = -136;
-        ctx.beginPath();
-        ctx.ellipse(headX, headY, 28, 26.5, 0, 0, Math.PI * 2);
-        ctx.fill();
 
-        // Smooth nose nub
-        ctx.lineWidth = 12.5;
-        ctx.beginPath();
-        ctx.moveTo(headX + 21, headY + 3);
-        ctx.lineTo(headX + 37, headY + 3.5);
-        ctx.stroke();
+        // Clean 2-pass unified silhouette: Pass 0 = darker team outline, Pass 1 = main body fill!
+        const OUTLINE_PAD = 5.4;
+        for (let pass = 0; pass < 2; pass++) {
+          const isOutline = pass === 0;
+          const col = isOutline ? outlineColor : bodyColor;
+          const pad = isOutline ? OUTLINE_PAD : 0;
+          ctx.strokeStyle = col;
+          ctx.fillStyle = col;
+
+          // Static noodle legs + feet
+          ctx.lineWidth = 7.6 + pad * 1.5;
+          ctx.beginPath();
+          ctx.moveTo(-12, -36);
+          ctx.bezierCurveTo(-10, -18, -14, -8, -16, -3);
+          ctx.stroke();
+          ctx.lineWidth = 8.0 + pad * 1.5;
+          ctx.beginPath();
+          ctx.moveTo(-17, -2);
+          ctx.lineTo(-4, -2);
+          ctx.stroke();
+
+          ctx.lineWidth = 7.6 + pad * 1.5;
+          ctx.beginPath();
+          ctx.moveTo(12, -36);
+          ctx.bezierCurveTo(14, -18, 12, -8, 8, -3);
+          ctx.stroke();
+          ctx.lineWidth = 8.0 + pad * 1.5;
+          ctx.beginPath();
+          ctx.moveTo(7, -2);
+          ctx.lineTo(20, -2);
+          ctx.stroke();
+
+          // Static noodle arms + round hands
+          ctx.lineWidth = 7.6 + pad * 1.5;
+          ctx.beginPath();
+          ctx.moveTo(-13, -100);
+          ctx.bezierCurveTo(-36, -94, -46, -80, -45, -62);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(-45, -60, 7.2 + pad * 0.75, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.moveTo(13, -100);
+          ctx.bezierCurveTo(36, -94, 46, -80, 45, -62);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(45, -60, 7.2 + pad * 0.75, 0, Math.PI * 2);
+          ctx.fill();
+
+          // 3 smooth stacked balls
+          ctx.beginPath();
+          ctx.ellipse(-1, -58, 31 + pad, 29 + pad, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.ellipse(0, -98, 19 + pad, 17 + pad, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.ellipse(headX, headY, 28 + pad, 26.5 + pad, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Smooth nose nub
+          ctx.lineWidth = 12.5 + pad * 1.8;
+          ctx.beginPath();
+          ctx.moveTo(headX + 21, headY + 3);
+          ctx.lineTo(headX + 37, headY + 3.5);
+          ctx.stroke();
+        }
 
         // ONE BIG SIMPLE EYE (looks at enemy during battle, or cursor during setup!)
         const eyeLocalX = headX + 2.5;
@@ -1131,9 +1161,12 @@
         ctx.scale(1, blinkOpen);
 
         ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = outlineColor;
+        ctx.lineWidth = 3.0;
         ctx.beginPath();
         ctx.ellipse(0, 0, eyeRx, eyeRy, 0, 0, Math.PI * 2);
         ctx.fill();
+        ctx.stroke();
 
         ctx.fillStyle = '#111114';
         ctx.beginPath();
@@ -1142,18 +1175,6 @@
 
         ctx.restore();
         ctx.restore();
-
-        // Tiny clean HP bar (only shown once damaged!)
-        if (guy.hp < guy.maxHp && guy.hp > 0) {
-          const bw = 22;
-          const bh = 3.2;
-          const bx = drawX - bw * 0.5;
-          const by = drawY - 58;
-          ctx.fillStyle = 'rgba(15, 23, 42, 0.25)';
-          ctx.fillRect(bx, by, bw, bh);
-          ctx.fillStyle = TEAM_COLORS[guy.team].fill;
-          ctx.fillRect(bx, by, bw * Math.max(0, guy.hp / guy.maxHp), bh);
-        }
       }
 
       // -----------------------------------------------------------------------
