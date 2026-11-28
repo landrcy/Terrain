@@ -158,6 +158,7 @@
         shadowOpacity: 0.24,
         useTextures: true,
         mesaGround: false,
+        waterGround: false,
         showGrid: false,
         showHandles: true,
         livePreview: true,
@@ -583,11 +584,86 @@
     toggleGroundMesa(recordHistory = true) {
       if (recordHistory) this.pushHistory();
       this.params.mesaGround = !this.params.mesaGround;
+      if (this.params.mesaGround) this.params.waterGround = false;
       return this.params.mesaGround;
     }
 
     isGroundMesa() {
       return this.params.mesaGround;
+    }
+
+    toggleGroundWater(recordHistory = true) {
+      if (recordHistory) this.pushHistory();
+      this.params.waterGround = !this.params.waterGround;
+      if (this.params.waterGround) this.params.mesaGround = false;
+      return this.params.waterGround;
+    }
+
+    isGroundWater() {
+      return !!this.params.waterGround;
+    }
+
+    /** World-locked seamless drifting water-blob tile (ported from Infinite Dirt World!) */
+    _updateWaterBlobTile(tSec) {
+      const S = 256;
+      if (!this._waterCanvas) {
+        this._waterCanvas = document.createElement('canvas');
+        this._waterCanvas.width = S;
+        this._waterCanvas.height = S;
+        this._waterCtx = this._waterCanvas.getContext('2d');
+        this._waterBlobs = Array.from({ length: 18 }, (_, i) => {
+          const a = (i * 2.39996) % (Math.PI * 2);
+          const spd = 8 + (i % 5) * 4.5;
+          return {
+            x0: (i * 73.1) % S,
+            y0: (i * 131.7) % S,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd,
+            r: 36 + (i % 4) * 18,
+            pulsePhase: i * 1.13,
+            pulseSpd: 0.7 + (i % 3) * 0.35,
+            color: i % 3 === 0
+              ? ['rgba(82, 218, 242, 0.44)', 'rgba(34, 152, 192, 0.0)']
+              : i % 3 === 1
+                ? ['rgba(44, 174, 212, 0.40)', 'rgba(20, 108, 152, 0.0)']
+                : ['rgba(12, 62, 102, 0.44)', 'rgba(12, 62, 102, 0.0)'],
+          };
+        });
+      }
+      const g = this._waterCtx;
+      g.fillStyle = '#186896';
+      g.fillRect(0, 0, S, S);
+      for (let i = 0; i < this._waterBlobs.length; i++) {
+        const b = this._waterBlobs[i];
+        const bx = ((b.x0 + b.vx * tSec) % S + S) % S;
+        const by = ((b.y0 + b.vy * tSec) % S + S) % S;
+        const r = b.r * (0.86 + 0.16 * Math.sin(tSec * b.pulseSpd + b.pulsePhase));
+        for (let ox = -S; ox <= S; ox += S) {
+          const px = bx + ox;
+          if (px + r < 0 || px - r > S) continue;
+          for (let oy = -S; oy <= S; oy += S) {
+            const py = by + oy;
+            if (py + r < 0 || py - r > S) continue;
+            const grad = g.createRadialGradient(px, py, r * 0.08, px, py, r);
+            grad.addColorStop(0, b.color[0]);
+            grad.addColorStop(1, b.color[1]);
+            g.fillStyle = grad;
+            g.beginPath();
+            g.arc(px, py, r, 0, Math.PI * 2);
+            g.fill();
+          }
+        }
+      }
+      return this._waterCanvas;
+    }
+
+    _shadeHexColor(hex, mult) {
+      if (!hex || hex[0] !== '#' || hex.length !== 7) return hex;
+      const n = parseInt(hex.slice(1), 16);
+      const r = Math.max(0, Math.min(255, (((n >> 16) & 255) * mult) | 0));
+      const g = Math.max(0, Math.min(255, (((n >> 8) & 255) * mult) | 0));
+      const b = Math.max(0, Math.min(255, ((n & 255) * mult) | 0));
+      return `rgb(${r},${g},${b})`;
     }
 
     isInfiniteDirtMode() {
@@ -2228,7 +2304,40 @@
 
       // 1. Background
       ctx.save();
-      if (this.params.mesaGround) {
+      if (this.params.waterGround) {
+        // World-locked animated drifting water-blob ocean (ported from Infinite Dirt World!)
+        const wCanvas = this._updateWaterBlobTile(performance.now() * 0.001);
+        const wPat = ctx.createPattern(wCanvas, 'repeat');
+        ctx.fillStyle = '#186896';
+        ctx.fillRect(0, 0, viewW, viewH);
+        if (wPat) {
+          ctx.save();
+          ctx.translate(camera.x, camera.y);
+          ctx.scale(camera.zoom * 2.0, zy * 2.0);
+          ctx.fillStyle = wPat;
+          const vx = -camera.x / (camera.zoom * 2.0);
+          const vy = -camera.y / (zy * 2.0);
+          ctx.fillRect(vx - 10, vy - 10, viewW / (camera.zoom * 2.0) + 20, viewH / (zy * 2.0) + 20);
+          ctx.restore();
+        }
+        // Soft turquoise shoreline foam halo hugging all sculpted islands!
+        ctx.save();
+        ctx.translate(camera.x, camera.y);
+        ctx.scale(camera.zoom, zy);
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        for (let i = 0; i < order.length; i++) {
+          const lay = this.layers[order[i]];
+          if (!lay.topPath || !boxesOverlap(lay.bbox, visBox, 40)) continue;
+          ctx.strokeStyle = 'rgba(130, 232, 248, 0.34)';
+          ctx.lineWidth = 14;
+          ctx.stroke(lay.topPath);
+          ctx.strokeStyle = 'rgba(225, 248, 255, 0.62)';
+          ctx.lineWidth = 5;
+          ctx.stroke(lay.topPath);
+        }
+        ctx.restore();
+      } else if (this.params.mesaGround) {
         const mesaPat = this._getPattern(ctx, 'mesa', this.params.useTextures);
         ctx.fillStyle = '#cda97e';
         ctx.fillRect(0, 0, viewW, viewH);
@@ -2359,6 +2468,15 @@
               ctx.closePath();
 
               const midZ = (prevHeight + currHeight) * 0.5;
+              // Directional top-left sunlight shading per cliff chain (ported from Infinite Dirt World!)
+              const cdx = pts[len - 1].x - pts[0].x;
+              const cdy = pts[len - 1].y - pts[0].y;
+              const clen = Math.hypot(cdx, cdy) || 1;
+              const cnx = -cdy / clen;
+              const cny = cdx / clen;
+              const sunDot = cnx * -0.72 + cny * -0.69;
+              const sunMult = 0.84 + 0.28 * ((sunDot + 1) * 0.5);
+
               if (sc.styleKey === 'cookie' && this.params.useTextures) {
                 let edgePat = this.patternCache.get('cookie_edge');
                 if (!edgePat && global.TerrainVoronoi.getCookieEdgeTile) {
@@ -2371,8 +2489,71 @@
                 ctx.fillStyle = midZ < sc.fullH * 0.48 ? 'rgba(92, 46, 12, 0.34)' : 'rgba(116, 60, 18, 0.22)';
                 ctx.fill();
               } else {
-                ctx.fillStyle = midZ < sc.fullH * 0.48 ? style.wallBottomColor : style.wallColor;
+                const rawWall = midZ < sc.fullH * 0.48 ? style.wallBottomColor : style.wallColor;
+                ctx.fillStyle = this._shadeHexColor(rawWall, sunMult);
                 ctx.fill();
+
+                // Biome-specific cliff wall details (ported from Infinite Dirt World!)
+                if (dz >= 5 && sc.styleKey === currKey) {
+                  if (sc.styleKey === 'basalt') {
+                    // Hexagonal volcanic basalt vertical column fractures
+                    ctx.save();
+                    ctx.clip();
+                    const stepX = 11;
+                    const xMin = Math.min(pts[0].x, pts[len - 1].x);
+                    const xMax = Math.max(pts[0].x, pts[len - 1].x);
+                    ctx.beginPath();
+                    for (let cxw = Math.ceil(xMin / stepX) * stepX; cxw < xMax; cxw += stepX) {
+                      ctx.moveTo(cxw, sc.ch.minY + topYShift);
+                      ctx.lineTo(cxw, sc.ch.maxY + botYShift);
+                    }
+                    ctx.strokeStyle = 'rgba(4, 6, 12, 0.36)';
+                    ctx.lineWidth = 1.0;
+                    ctx.stroke();
+                    ctx.restore();
+                  } else if (sc.styleKey === 'stone') {
+                    // Mid-cliff rock ledge shadow
+                    const midS = topYShift + dz * 0.50;
+                    ctx.beginPath();
+                    ctx.moveTo(pts[0].x, pts[0].y + midS);
+                    for (let j = 1; j < len; j++) ctx.lineTo(pts[j].x, pts[j].y + midS);
+                    for (let j = len - 1; j >= 0; j--) ctx.lineTo(pts[j].x, pts[j].y + midS + 2.0);
+                    ctx.closePath();
+                    ctx.fillStyle = 'rgba(14, 16, 22, 0.16)';
+                    ctx.fill();
+                  } else if (sc.styleKey === 'mesa') {
+                    // Second terracotta sandstone strata band
+                    const ms0 = topYShift + dz * 0.66;
+                    const ms1 = topYShift + dz * 0.82;
+                    ctx.beginPath();
+                    ctx.moveTo(pts[0].x, pts[0].y + ms0);
+                    for (let j = 1; j < len; j++) ctx.lineTo(pts[j].x, pts[j].y + ms0);
+                    for (let j = len - 1; j >= 0; j--) ctx.lineTo(pts[j].x, pts[j].y + ms1);
+                    ctx.closePath();
+                    ctx.fillStyle = 'rgba(74, 26, 14, 0.24)';
+                    ctx.fill();
+                  } else if (sc.styleKey === 'moss') {
+                    // Rich earthy topsoil bank right below the green grassy lip
+                    const lipEnd = topYShift + Math.min(3.8, dz * 0.65);
+                    ctx.beginPath();
+                    ctx.moveTo(pts[0].x, pts[0].y + lipEnd);
+                    for (let j = 1; j < len; j++) ctx.lineTo(pts[j].x, pts[j].y + lipEnd);
+                    for (let j = len - 1; j >= 0; j--) ctx.lineTo(pts[j].x, pts[j].y + botYShift);
+                    ctx.closePath();
+                    ctx.fillStyle = 'rgba(72, 46, 26, 0.34)';
+                    ctx.fill();
+                  } else if (sc.styleKey === 'glacier') {
+                    // Soft glacial-blue shadow band along base of ice cliff
+                    const gs0 = topYShift + dz * 0.64;
+                    ctx.beginPath();
+                    ctx.moveTo(pts[0].x, pts[0].y + gs0);
+                    for (let j = 1; j < len; j++) ctx.lineTo(pts[j].x, pts[j].y + gs0);
+                    for (let j = len - 1; j >= 0; j--) ctx.lineTo(pts[j].x, pts[j].y + botYShift);
+                    ctx.closePath();
+                    ctx.fillStyle = 'rgba(62, 118, 168, 0.22)';
+                    ctx.fill();
+                  }
+                }
               }
 
               if (style.wallLipColor && sc.styleKey === currKey && dz >= 3) {

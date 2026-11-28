@@ -82,7 +82,7 @@
 
   function zoomAt(factor, cx, cy) {
     const prevZoom = state.camera.zoom;
-    const nextZoom = Math.max(0.08, Math.min(4.0, prevZoom * factor));
+    const nextZoom = Math.max(0.04, Math.min(12.0, prevZoom * factor));
     const ratio = nextZoom / prevZoom;
     state.camera.x = cx - (cx - state.camera.x) * ratio;
     state.camera.y = cy - (cy - state.camera.y) * ratio;
@@ -146,6 +146,10 @@
     });
 
     updateHistoryButtons();
+    // Keep animating smoothly at 60-165fps while animated Water ground is active!
+    if (engine.isGroundWater() && !freecam.active) {
+      requestRender();
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -679,10 +683,22 @@
   document.getElementById('btn-exit-freecam').addEventListener('click', () => {
     if (freecam.active) toggleFreecam();
   });
-  document.getElementById('btn-ground-mesa').addEventListener('click', () => {
-    engine.toggleGroundMesa(true);
+  const btnGroundMesa = document.getElementById('btn-ground-mesa');
+  const btnGroundWater = document.getElementById('btn-ground-water');
+  btnGroundMesa.addEventListener('click', () => {
+    const on = engine.toggleGroundMesa(true);
+    btnGroundMesa.classList.toggle('active', on);
+    if (btnGroundWater) btnGroundWater.classList.remove('active');
     requestRender();
   });
+  if (btnGroundWater) {
+    btnGroundWater.addEventListener('click', () => {
+      const on = engine.toggleGroundWater(true);
+      btnGroundWater.classList.toggle('active', on);
+      btnGroundMesa.classList.remove('active');
+      requestRender();
+    });
+  }
   document.getElementById('btn-reset').addEventListener('click', () => {
     sfx.unlock();
     sfx.whoosh();
