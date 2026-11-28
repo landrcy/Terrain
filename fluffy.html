@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Little Guys</title>
+  <title>Little Guys Battle Simulator</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
@@ -24,7 +24,7 @@
     }
     canvas.panning { cursor: grabbing; }
 
-    /* Floating Top Toolbar Pill (matches Smooth Terrain Studio) */
+    /* Floating Top Toolbar Pill */
     .toolbar {
       position: fixed;
       top: 14px;
@@ -35,11 +35,11 @@
       gap: 4px;
       padding: 5px;
       border-radius: 999px;
-      background: rgba(255, 255, 255, 0.92);
+      background: rgba(255, 255, 255, 0.94);
       backdrop-filter: blur(14px);
       -webkit-backdrop-filter: blur(14px);
       border: 1px solid rgba(15, 23, 42, 0.09);
-      box-shadow: 0 6px 22px rgba(15, 23, 42, 0.08);
+      box-shadow: 0 6px 22px rgba(15, 23, 42, 0.09);
       z-index: 10;
     }
     .tool-btn {
@@ -53,19 +53,36 @@
       background: transparent;
       color: #475569;
       font-size: 12.5px;
-      font-weight: 600;
+      font-weight: 650;
       cursor: pointer;
-      transition: background 0.14s ease, color 0.14s ease;
+      transition: background 0.14s ease, color 0.14s ease, transform 0.08s ease;
       white-space: nowrap;
     }
     .tool-btn:hover {
-      background: rgba(15, 23, 42, 0.055);
+      background: rgba(15, 23, 42, 0.06);
       color: #0f172a;
     }
     .tool-btn.active {
       background: #14161a;
       color: #ffffff;
       box-shadow: 0 2px 6px rgba(15, 23, 42, 0.22);
+    }
+    .tool-btn.fight-btn {
+      background: #16a34a;
+      color: #ffffff;
+      padding: 0 16px;
+      box-shadow: 0 2px 8px rgba(22, 163, 74, 0.3);
+    }
+    .tool-btn.fight-btn:hover {
+      background: #15803d;
+      color: #ffffff;
+    }
+    .tool-btn.fight-btn.running {
+      background: #ea580c;
+      box-shadow: 0 2px 8px rgba(234, 88, 12, 0.3);
+    }
+    .tool-btn.fight-btn.running:hover {
+      background: #c2410c;
     }
     .tool-btn svg {
       width: 15px;
@@ -92,14 +109,43 @@
       background: rgba(15, 23, 42, 0.12);
       margin: 0 3px;
     }
-    .count-badge {
-      font-size: 12px;
-      font-weight: 600;
-      color: #475569;
+    .score-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
       padding: 0 10px;
+      font-size: 12.5px;
+      font-weight: 700;
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
     }
+    .score-blue { color: #2563eb; }
+    .score-red  { color: #dc2626; }
+    .score-vs   { color: #94a3b8; font-size: 11px; font-weight: 600; }
+
+    .banner {
+      position: fixed;
+      top: 72px;
+      left: 50%;
+      transform: translateX(-50%) scale(0.92);
+      padding: 10px 24px;
+      border-radius: 999px;
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      color: #ffffff;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.22s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+      z-index: 12;
+    }
+    .banner.show {
+      opacity: 1;
+      transform: translateX(-50%) scale(1);
+    }
+    .banner.blue { background: #2563eb; }
+    .banner.red  { background: #dc2626; }
 
     .hint {
       position: fixed;
@@ -121,31 +167,37 @@
 </head>
 <body>
   <div class="toolbar" id="toolbar">
-    <button class="tool-btn active" data-tool="spawn" title="Left-click/drag: Spawn • Right-click: Delete (1)">
+    <button class="tool-btn active" data-tool="spawn" title="Left-click/drag: Spawn Blue (left) or Red (right) • Right-click: Delete (1)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
         <circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/><path d="M19 6v6M16 9h6"/>
       </svg>
       <span>Spawn</span>
     </button>
-    <button class="tool-btn" data-tool="move" title="Click anywhere to command the group (2)">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M4 21V4l14 4-14 4"/><circle cx="18" cy="19" r="2.2"/>
-      </svg>
-      <span>Move Group</span>
-    </button>
-    <button class="tool-btn" data-tool="basalt" title="Left-drag: Paint Basalt • Right-drag: Erase Basalt • [ / ] Size (3)">
+    <button class="tool-btn" data-tool="basalt" title="Left-drag: Paint Basalt • Right-drag: Erase Basalt • [ / ] Size (2)">
       <span class="basalt-chip"></span>
       <span>Basalt</span>
     </button>
     <div class="divider"></div>
-    <span class="count-badge" id="count-badge">1 guy</span>
-    <button class="tool-btn" id="btn-clear" title="Clear all little guys and Basalt terrain">
+    <button class="tool-btn fight-btn" id="btn-fight" title="Start / Pause Battle (Enter)">
+      <span id="fight-label">▶ Fight</span>
+    </button>
+    <button class="tool-btn" id="btn-reset" title="Reset armies back to starting positions (R)">
+      <span>↺ Reset</span>
+    </button>
+    <button class="tool-btn" id="btn-clear" title="Clear all guys and Basalt">
       <span>Clear</span>
     </button>
+    <div class="divider"></div>
+    <div class="score-pill">
+      <span class="score-blue" id="score-blue">0</span>
+      <span class="score-vs">VS</span>
+      <span class="score-red" id="score-red">0</span>
+    </div>
   </div>
 
+  <div class="banner" id="banner">BLUE WINS!</div>
   <canvas id="stage"></canvas>
-  <div class="hint" id="hint">Left-click/drag: Spawn guys • Right-click: Delete guy • Scroll: Zoom • Space+drag: Pan</div>
+  <div class="hint" id="hint">Left side = Blue • Right side = Red • Right-click: Delete • Space+drag: Pan • Enter: Fight!</div>
 
   <script src="js/noise.js"></script>
   <script src="js/voronoi.js"></script>
@@ -155,11 +207,16 @@
       const canvas = document.getElementById('stage');
       const ctx = canvas.getContext('2d');
       const hint = document.getElementById('hint');
-      const countBadge = document.getElementById('count-badge');
-      const toolBtns = Array.from(document.querySelectorAll('[data-tool]'));
+      const scoreBlueEl = document.getElementById('score-blue');
+      const scoreRedEl = document.getElementById('score-red');
+      const btnFight = document.getElementById('btn-fight');
+      const fightLabel = document.getElementById('fight-label');
+      const btnReset = document.getElementById('btn-reset');
       const btnClear = document.getElementById('btn-clear');
+      const bannerEl = document.getElementById('banner');
+      const toolBtns = Array.from(document.querySelectorAll('[data-tool]'));
 
-      // Real Smooth Terrain Studio engine — locked to Basalt only!
+      // Smooth Terrain Studio engine — Basalt only
       const engine = new window.TerrainEngine();
       engine.setActiveStyle('basalt');
       engine.params.showGrid = true;
@@ -195,50 +252,43 @@
         };
       }
 
-      let activeTool = 'spawn'; // 'spawn' | 'move' | 'basalt'
+      let activeTool = 'spawn'; // 'spawn' | 'basalt'
       let basaltBrushSize = 46;
       let spaceHeld = false;
+      let battleActive = false;
+      let savedFormation = null; // Snapshot of armies when Fight is pressed so Reset replays cleanly!
 
       function setTool(tool) {
         activeTool = tool;
         toolBtns.forEach((b) => b.classList.toggle('active', b.dataset.tool === tool));
         if (tool === 'spawn') {
-          hint.textContent = 'Left-click/drag: Spawn guys • Right-click: Delete guy • Scroll: Zoom • Space+drag: Pan';
+          hint.textContent = 'Left side = Blue • Right side = Red • Right-click: Delete • Space+drag: Pan • Enter: Fight!';
           canvas.style.cursor = 'crosshair';
-        } else if (tool === 'move') {
-          hint.textContent = 'Click anywhere to send the group • Right-click: Delete guy • Scroll: Zoom • Space+drag: Pan';
-          canvas.style.cursor = 'pointer';
         } else {
-          hint.textContent = 'Left-drag: Paint Basalt • Right-drag: Erase Basalt • [ / ]: Brush Size • Space+drag: Pan';
+          hint.textContent = 'Left-drag: Paint Basalt • Right-drag: Erase Basalt • [ / ]: Size • Space+drag: Pan • Enter: Fight!';
           canvas.style.cursor = 'none';
         }
       }
 
       toolBtns.forEach((b) => b.addEventListener('click', () => setTool(b.dataset.tool)));
 
-      // Little guys array & group command state
-      const guys = [];
-      let nextId = 1;
-
-      const groupGoal = {
-        active: false,
-        x: 0,
-        y: 0,
-        placedAt: 0,
-        arrivedFade: 1,
-        path: [], // Smoothed A* waypoints for the animated dotted path!
+      const TEAM_COLORS = {
+        blue: { fill: '#2563eb', dark: '#1d4ed8', puff: 'rgba(37, 99, 235, ' },
+        red:  { fill: '#dc2626', dark: '#b91c1c', puff: 'rgba(220, 38, 38, ' },
       };
 
-      const ripples = [];
+      const guys = [];
+      let nextId = 1;
       const puffs = [];
+      const sparks = [];
 
       // -----------------------------------------------------------------------
-      // Basalt Wall SDF Sampling, Collision Push-Out, & A* Pathfinding!
+      // Basalt Wall Visual SDF Sampling & Collision Push-Out
       // -----------------------------------------------------------------------
       const SDF_CELL = 5;
       const SDF_CHUNK = 64;
-      const GUY_WALL_RADIUS = 10;   // Solid collision clearance from visual Basalt cliff
-      const PATH_CLEARANCE = 22;    // Extra breathing room for A* so guys never snag on corners!
+      const GUY_WALL_RADIUS = 10;
+      const PATH_CLEARANCE = 20;
 
       function sampleBasaltCell(gx, gy) {
         const chunks = engine.layers.basalt.effChunks;
@@ -252,7 +302,6 @@
         return arr[ly * SDF_CHUNK + lx];
       }
 
-      // Smooth bilinear SDF query of raw basalt effChunks
       function sampleBasaltRaw(wx, wy) {
         if (engine.layers.basalt.effChunks.size === 0) return 112;
         const fx = wx / SDF_CELL;
@@ -270,21 +319,20 @@
         return a + (b - a) * ty;
       }
 
-      // Full visual Basalt cliff SDF (covers base, cliff wall, AND raised top face shifted up by H!)
       function sampleBasaltSDF(wx, wy) {
         if (engine.layers.basalt.effChunks.size === 0) return 112;
         const h = engine.getLayerHeight('basalt');
-        const dBase = sampleBasaltRaw(wx, wy);
-        const dMid  = sampleBasaltRaw(wx, wy + h * 0.5);
-        const dTop  = sampleBasaltRaw(wx, wy + h);
-        return Math.min(dBase, dMid, dTop);
+        return Math.min(
+          sampleBasaltRaw(wx, wy),
+          sampleBasaltRaw(wx, wy + h * 0.5),
+          sampleBasaltRaw(wx, wy + h)
+        );
       }
 
       function isBlocked(wx, wy, pad = GUY_WALL_RADIUS) {
         return sampleBasaltSDF(wx, wy) < pad;
       }
 
-      // Smoothly push a point outside Basalt walls along the SDF gradient
       function pushOutOfBasalt(pt, radius = GUY_WALL_RADIUS) {
         if (engine.layers.basalt.effChunks.size === 0) return false;
         let moved = false;
@@ -301,7 +349,6 @@
             pt.y += (gy / len) * push;
             moved = true;
           } else {
-            // Deep inside a solid block: spiral search for nearest open floor
             let found = false;
             for (let r = 20; r <= 360 && !found; r += 20) {
               for (let a = 0; a < 16; a++) {
@@ -327,8 +374,7 @@
         if (engine.layers.basalt.effChunks.size === 0) return true;
         const dist = Math.hypot(bx - ax, by - ay);
         if (dist < 1) return true;
-        // Adaptive ray step: fine 6px near walls, capped at 90 samples for huge distances!
-        const steps = Math.min(90, Math.max(2, Math.ceil(dist / 6)));
+        const steps = Math.min(80, Math.max(2, Math.ceil(dist / 7)));
         for (let i = 1; i < steps; i++) {
           const t = i / steps;
           if (sampleBasaltSDF(ax + (bx - ax) * t, ay + (by - ay) * t) < pad) return false;
@@ -337,17 +383,21 @@
       }
 
       // -----------------------------------------------------------------------
-      // Single-Pass Goal Dijkstra Field (RTS/Pikmin Crowd Pathfinding!)
-      // Computes exact shortest paths for ALL guys around ANY C-wall or maze in ONE fast pass (<2ms)!
+      // Multi-Source Team Flow Field (ONE Dijkstra pass per team -> instant battle pathfinding!)
       // -----------------------------------------------------------------------
-      function buildGoalField(gx, gy) {
-        const endPt = { x: gx, y: gy };
-        pushOutOfBasalt(endPt, PATH_CLEARANCE + 2);
-        gx = endPt.x;
-        gy = endPt.y;
+      const flowFields = { blue: null, red: null }; // flowFields.blue guides Blue -> nearest Red!
+      let flowTimer = 0;
 
-        // Bound the grid to include the goal, ALL guys, AND all Basalt walls (+margin around wall tips!)
-        let minX = gx, maxX = gx, minY = gy, maxY = gy;
+      function buildTeamFlowField(targetTeam) {
+        const targets = [];
+        for (let i = 0; i < guys.length; i++) {
+          if (guys[i].team === targetTeam) targets.push(guys[i]);
+        }
+        if (targets.length === 0) return null;
+        // Fast path: if no Basalt walls exist at all, no grid needed!
+        if (engine.layers.basalt.effChunks.size === 0) return null;
+
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
         for (let i = 0; i < guys.length; i++) {
           const g = guys[i];
           if (g.x < minX) minX = g.x;
@@ -364,17 +414,17 @@
           if (bBox.maxY > maxY) maxY = bBox.maxY;
         }
 
-        const margin = 160;
+        const margin = 150;
         minX -= margin; maxX += margin;
         minY -= margin; maxY += margin;
 
         const span = Math.max(maxX - minX, maxY - minY, 200);
-        const STEP = Math.max(18, Math.ceil(span / 88));
+        const STEP = Math.max(20, Math.ceil(span / 80));
 
         minX = Math.floor(minX / STEP) * STEP;
         minY = Math.floor(minY / STEP) * STEP;
-        const cols = Math.min(96, Math.max(8, Math.ceil((maxX - minX) / STEP) + 2));
-        const rows = Math.min(96, Math.max(8, Math.ceil((maxY - minY) / STEP) + 2));
+        const cols = Math.min(88, Math.max(8, Math.ceil((maxX - minX) / STEP) + 2));
+        const rows = Math.min(88, Math.max(8, Math.ceil((maxY - minY) / STEP) + 2));
         const total = cols * rows;
 
         const toCol = (x) => Math.max(0, Math.min(cols - 1, Math.round((x - minX) / STEP)));
@@ -382,24 +432,15 @@
         const toWx = (c) => minX + c * STEP;
         const toWy = (r) => minY + r * STEP;
 
-        const gCol = toCol(gx), gRow = toRow(gy);
-        const goalIdx = gRow * cols + gCol;
-
-        // Precompute blocked cells once for the whole crowd
         const blocked = new Uint8Array(total);
-        if (engine.layers.basalt.effChunks.size > 0) {
-          for (let r = 0; r < rows; r++) {
-            const wy = toWy(r);
-            const rowOff = r * cols;
-            for (let c = 0; c < cols; c++) {
-              const idx = rowOff + c;
-              if (idx === goalIdx) continue;
-              if (sampleBasaltSDF(toWx(c), wy) < PATH_CLEARANCE) blocked[idx] = 1;
-            }
+        for (let r = 0; r < rows; r++) {
+          const wy = toWy(r);
+          const off = r * cols;
+          for (let c = 0; c < cols; c++) {
+            if (sampleBasaltSDF(toWx(c), wy) < PATH_CLEARANCE) blocked[off + c] = 1;
           }
         }
 
-        // Dijkstra flood-fill outward from goalIdx -> every reachable cell knows the exact shortest path!
         const distArr = new Float32Array(total);
         distArr.fill(Infinity);
         const nextCell = new Int32Array(total);
@@ -446,8 +487,17 @@
           return top;
         };
 
-        distArr[goalIdx] = 0;
-        heapPush(goalIdx, 0);
+        // Seed ALL living enemies simultaneously!
+        for (let i = 0; i < targets.length; i++) {
+          const tc = toCol(targets[i].x);
+          const tr = toRow(targets[i].y);
+          const idx = tr * cols + tc;
+          blocked[idx] = 0;
+          if (distArr[idx] > 0) {
+            distArr[idx] = 0;
+            heapPush(idx, 0);
+          }
+        }
 
         const dirs = [
           [1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1],
@@ -478,109 +528,164 @@
           }
         }
 
-        // Extract a smoothed shortest path from any starting point (sx, sy) to (tx, ty) in O(pathLength)!
-        function extractPath(sx, sy, tx, ty) {
-          if (hasLineOfSight(sx, sy, tx, ty, PATH_CLEARANCE)) {
-            return [{ x: tx, y: ty }];
-          }
-          let sc = toCol(sx), sr = toRow(sy);
-          let startIdx = sr * cols + sc;
-
-          // If guy's cell is right on a blocked border, pick the nearest reachable neighbor cell
-          if (nextCell[startIdx] === -1 && startIdx !== goalIdx) {
+        function getSteerDir(wx, wy) {
+          let c = toCol(wx), r = toRow(wy);
+          let idx = r * cols + c;
+          if (nextCell[idx] === -1 && distArr[idx] !== 0) {
+            // Pick nearest reachable neighbor cell
             let bestN = -1, bestD = Infinity;
-            for (let rad = 1; rad <= 4 && bestN === -1; rad++) {
+            for (let rad = 1; rad <= 3 && bestN === -1; rad++) {
               for (let dr = -rad; dr <= rad; dr++) {
                 for (let dc = -rad; dc <= rad; dc++) {
-                  const nc = sc + dc, nr = sr + dr;
+                  const nc = c + dc, nr = r + dr;
                   if (nc < 0 || nc >= cols || nr < 0 || nr >= rows) continue;
-                  const idx = nr * cols + nc;
-                  if (distArr[idx] < bestD) { bestD = distArr[idx]; bestN = idx; }
+                  const ni = nr * cols + nc;
+                  if (distArr[ni] < bestD) { bestD = distArr[ni]; bestN = ni; }
                 }
               }
             }
-            if (bestN !== -1) startIdx = bestN;
-            else return [];
+            if (bestN === -1) return null;
+            idx = bestN;
           }
-
-          const raw = [];
-          let cur = startIdx;
-          let guard = 0;
-          while (cur !== -1 && cur !== goalIdx && guard++ < total) {
-            cur = nextCell[cur];
-            if (cur === -1) break;
-            const cc = cur % cols;
-            const cr = (cur - cc) / cols;
-            raw.push({ x: toWx(cc), y: toWy(cr) });
-          }
-          if (raw.length > 0) raw[raw.length - 1] = { x: tx, y: ty };
-          else raw.push({ x: tx, y: ty });
-
-          // Smooth with bounded line-of-sight string-pulling
-          const smooth = [];
-          let ax = sx, ay = sy;
-          let i = 0;
-          while (i < raw.length) {
-            let farthest = i;
-            const maxJ = Math.min(raw.length - 1, i + 26);
-            for (let j = maxJ; j > i; j--) {
-              if (hasLineOfSight(ax, ay, raw[j].x, raw[j].y, PATH_CLEARANCE)) {
-                farthest = j;
-                break;
-              }
-            }
-            smooth.push(raw[farthest]);
-            ax = raw[farthest].x;
-            ay = raw[farthest].y;
-            i = farthest + 1;
-          }
-          return smooth;
+          // Look 2 steps ahead along nextCell for silky smooth steering around corners
+          let targetIdx = nextCell[idx];
+          if (targetIdx === -1) return null;
+          if (nextCell[targetIdx] !== -1) targetIdx = nextCell[targetIdx];
+          const tc = targetIdx % cols;
+          const tr = (targetIdx - tc) / cols;
+          const tx = toWx(tc), ty = toWy(tr);
+          const dx = tx - wx, dy = ty - wy;
+          const len = Math.hypot(dx, dy);
+          return len > 0.001 ? { x: dx / len, y: dy / len } : null;
         }
 
-        return { gx, gy, extractPath };
+        return { getSteerDir };
       }
 
-      let currentGoalField = null;
+      function rebuildFlowFields() {
+        flowFields.blue = buildTeamFlowField('red');
+        flowFields.red  = buildTeamFlowField('blue');
+      }
 
-      function findPath(sx, sy, gx, gy) {
-        if (currentGoalField && Math.hypot(currentGoalField.gx - gx, currentGoalField.gy - gy) < 40) {
-          return currentGoalField.extractPath(sx, sy, gx, gy);
+      // -----------------------------------------------------------------------
+      // Guy Spawning, Deletion, & Battle Controls
+      // -----------------------------------------------------------------------
+      function updateScores() {
+        let b = 0, r = 0;
+        for (let i = 0; i < guys.length; i++) {
+          if (guys[i].team === 'blue') b++;
+          else r++;
         }
-        const f = buildGoalField(gx, gy);
-        return f.extractPath(sx, sy, f.gx, f.gy);
+        scoreBlueEl.textContent = b;
+        scoreRedEl.textContent = r;
+
+        if (battleActive) {
+          if (b > 0 && r === 0) {
+            showBanner('BLUE WINS!', 'blue');
+            setBattleActive(false);
+          } else if (r > 0 && b === 0) {
+            showBanner('RED WINS!', 'red');
+            setBattleActive(false);
+          } else if (b === 0 && r === 0) {
+            setBattleActive(false);
+          }
+        }
       }
 
-      function updateCount() {
-        countBadge.textContent = guys.length === 1 ? '1 guy' : `${guys.length} guys`;
+      let bannerTimer = null;
+      function showBanner(text, cls) {
+        bannerEl.textContent = text;
+        bannerEl.className = `banner ${cls} show`;
+        if (bannerTimer) clearTimeout(bannerTimer);
+        bannerTimer = setTimeout(() => bannerEl.classList.remove('show'), 2600);
       }
+
+      function setBattleActive(active) {
+        battleActive = active;
+        btnFight.classList.toggle('running', active);
+        fightLabel.textContent = active ? '⏸ Pause' : '▶ Fight';
+        if (active) {
+          bannerEl.classList.remove('show');
+          if (!savedFormation) {
+            savedFormation = guys.map((g) => ({ x: g.x, y: g.y, team: g.team }));
+          }
+          rebuildFlowFields();
+          flowTimer = 0;
+        } else {
+          for (let i = 0; i < guys.length; i++) {
+            guys[i].moving = false;
+            guys[i].hopPhase = 0;
+          }
+        }
+      }
+
+      btnFight.addEventListener('click', () => {
+        if (!battleActive) {
+          // Only start if both teams have guys (or just toggle)
+          setBattleActive(true);
+        } else {
+          setBattleActive(false);
+        }
+      });
+
+      btnReset.addEventListener('click', () => {
+        setBattleActive(false);
+        bannerEl.classList.remove('show');
+        if (savedFormation && savedFormation.length > 0) {
+          guys.length = 0;
+          for (let i = 0; i < savedFormation.length; i++) {
+            const s = savedFormation[i];
+            createGuy(s.x, s.y, s.team);
+          }
+          savedFormation = null;
+          updateScores();
+        }
+      });
+
+      btnClear.addEventListener('click', () => {
+        setBattleActive(false);
+        bannerEl.classList.remove('show');
+        for (let i = 0; i < guys.length; i++) {
+          spawnPuffs(guys[i].x, guys[i].y - 12, 3, guys[i].team);
+        }
+        guys.length = 0;
+        savedFormation = null;
+        engine.clearAll(false);
+        updateScores();
+      });
 
       function hasGuyNear(wx, wy, minDist = 24) {
         for (let i = 0; i < guys.length; i++) {
-          const g = guys[i];
-          if (Math.hypot(g.x - wx, g.y - wy) < minDist) return true;
+          if (Math.hypot(guys[i].x - wx, guys[i].y - wy) < minDist) return true;
         }
         return false;
       }
 
-      function createGuy(wx, wy) {
+      function createGuy(wx, wy, forceTeam = null) {
+        const team = forceTeam || (wx < 0 ? 'blue' : 'red');
         const g = {
           id: nextId++,
+          team,
           x: wx,
           y: wy,
+          vx: 0,
+          vy: 0,
           scale: 0.308,
-          speed: 220,
-          facing: 1,
-          facingBlend: 1,
+          speed: 195 + Math.random() * 22,
+          facing: team === 'blue' ? 1 : -1,
+          facingBlend: team === 'blue' ? 1 : -1,
 
-          targetX: null,
-          targetY: null,
-          path: [],
-          stuckTimer: 0,
-          lastProgX: wx,
-          lastProgY: wy,
-          slotOffsetX: 0,
-          slotOffsetY: 0,
+          // Combat stats
+          hp: 100,
+          maxHp: 100,
+          attackCooldown: Math.random() * 0.2,
+          lungeT: 0,       // 0..1 forward melee bump animation
+          lungeDx: 0,
+          lungeDy: 0,
+          hitFlash: 0,
+          targetEnemy: null,
 
+          // Rapid 6/s single-direction hops, no walk limb animation
           moving: false,
           hopPhase: Math.random(),
           hopFreq: 6.0,
@@ -593,118 +698,85 @@
           blinkPhase: 0,
         };
         guys.push(g);
-        spawnPuffs(wx, wy, 4);
-        updateCount();
+        spawnPuffs(wx, wy, 4, team);
+        updateScores();
         return g;
       }
 
       function trySpawnAt(wx, wy) {
         if (isBlocked(wx, wy, GUY_WALL_RADIUS)) return false;
         if (hasGuyNear(wx, wy, 24)) return false;
+        if (!battleActive) savedFormation = null;
         createGuy(wx, wy);
         return true;
-      }
-
-      function assignGroupFormation(destX, destY) {
-        const n = guys.length;
-        if (n === 0) return;
-
-        // ONE single Dijkstra flood-fill gives EVERY guy (even 200+ behind a huge C-wall!) an exact path in <2ms!
-        const field = buildGoalField(destX, destY);
-        currentGoalField = field;
-        destX = field.gx;
-        destY = field.gy;
-
-        groupGoal.active = true;
-        groupGoal.x = destX;
-        groupGoal.y = destY;
-        groupGoal.placedAt = performance.now() / 1000;
-        groupGoal.arrivedFade = 1;
-
-        const goldenAngle = 2.39996323;
-        const spacing = 24;
-        for (let i = 0; i < n; i++) {
-          const g = guys[i];
-          if (i === 0) {
-            g.slotOffsetX = 0;
-            g.slotOffsetY = 0;
-          } else {
-            const r = spacing * Math.sqrt(i);
-            const ang = i * goldenAngle;
-            g.slotOffsetX = Math.cos(ang) * r;
-            g.slotOffsetY = Math.sin(ang) * r * 0.68;
-          }
-          const slotPt = { x: destX + g.slotOffsetX, y: destY + g.slotOffsetY };
-          pushOutOfBasalt(slotPt, PATH_CLEARANCE);
-          g.targetX = slotPt.x;
-          g.targetY = slotPt.y;
-          g.stuckTimer = 0;
-          g.lastProgX = g.x;
-          g.lastProgY = g.y;
-          g.path = field.extractPath(g.x, g.y, slotPt.x, slotPt.y);
-        }
       }
 
       function deleteGuyAt(wx, wy) {
         if (guys.length === 0) return false;
         let bestIdx = -1;
-        let bestDist = 42 / Math.max(0.5, camera.zoom);
+        let bestDist = 40 / Math.max(0.5, camera.zoom);
         for (let i = 0; i < guys.length; i++) {
           const g = guys[i];
-          const d = Math.hypot(g.x - wx, (g.y - 24) - wy);
-          if (d < bestDist) {
-            bestDist = d;
-            bestIdx = i;
-          }
+          const d = Math.hypot(g.x - wx, (g.y - 22) - wy);
+          if (d < bestDist) { bestDist = d; bestIdx = i; }
         }
         if (bestIdx !== -1) {
           const removed = guys.splice(bestIdx, 1)[0];
-          spawnPuffs(removed.x, removed.y - 16, 6);
-          updateCount();
-          if (guys.length === 0) groupGoal.active = false;
+          spawnPuffs(removed.x, removed.y - 14, 6, removed.team);
+          if (!battleActive) savedFormation = null;
+          updateScores();
           return true;
         }
         return false;
       }
 
-      btnClear.addEventListener('click', () => {
-        for (let i = 0; i < guys.length; i++) {
-          spawnPuffs(guys[i].x, guys[i].y - 14, 3);
-        }
-        guys.length = 0;
-        groupGoal.active = false;
-        engine.clearAll(false);
-        updateCount();
-      });
-
-      function spawnRipple(wx, wy) {
-        ripples.push({ x: wx, y: wy, t: 0, dur: 0.42 });
-      }
-
-      function spawnPuffs(wx, wy, count = 3) {
+      function spawnPuffs(wx, wy, count = 4, team = null) {
+        const col = team ? TEAM_COLORS[team].puff : 'rgba(25, 25, 32, ';
         for (let i = 0; i < count; i++) {
           const ang = Math.random() * Math.PI * 2;
-          const spd = 14 + Math.random() * 26;
+          const spd = 18 + Math.random() * 44;
           puffs.push({
             x: wx + (Math.random() - 0.5) * 10,
-            y: wy + (Math.random() - 0.5) * 5,
+            y: wy + (Math.random() - 0.5) * 6,
             vx: Math.cos(ang) * spd,
-            vy: Math.sin(ang) * spd * 0.45 - 5,
-            r: 2.4 + Math.random() * 2.8,
+            vy: Math.sin(ang) * spd * 0.55 - 8,
+            r: 2.6 + Math.random() * 3.2,
+            col,
             t: 0,
-            dur: 0.24 + Math.random() * 0.14,
+            dur: 0.25 + Math.random() * 0.18,
           });
         }
       }
 
-      // Start with 1 little guy in the center
-      createGuy(0, 0);
+      function spawnHitSparks(wx, wy) {
+        for (let i = 0; i < 5; i++) {
+          const ang = Math.random() * Math.PI * 2;
+          const spd = 55 + Math.random() * 75;
+          sparks.push({
+            x: wx,
+            y: wy,
+            vx: Math.cos(ang) * spd,
+            vy: Math.sin(ang) * spd,
+            t: 0,
+            dur: 0.18 + Math.random() * 0.08,
+          });
+        }
+      }
 
+      // Seed a quick starter 5v5 standoff so it's immediately ready to Fight!
+      for (let i = 0; i < 5; i++) {
+        createGuy(-190 - (i % 2) * 34, (i - 2) * 36, 'blue');
+        createGuy( 190 + (i % 2) * 34, (i - 2) * 36, 'red');
+      }
+
+      // -----------------------------------------------------------------------
+      // Input Handling
+      // -----------------------------------------------------------------------
       const pointer = {
-        sx: W * 0.62,
-        sy: H * 0.48,
-        wx: 120,
-        wy: -10,
+        sx: W * 0.5,
+        sy: H * 0.5,
+        wx: 0,
+        wy: 0,
         inside: false,
         leftDown: false,
         rightDown: false,
@@ -726,9 +798,11 @@
         } else if (e.key === '1') {
           setTool('spawn');
         } else if (e.key === '2') {
-          setTool('move');
-        } else if (e.key === '3') {
           setTool('basalt');
+        } else if (e.key === 'Enter') {
+          setBattleActive(!battleActive);
+        } else if (e.key === 'r' || e.key === 'R') {
+          btnReset.click();
         } else if (e.key === '[') {
           basaltBrushSize = Math.max(14, basaltBrushSize - 8);
         } else if (e.key === ']') {
@@ -743,9 +817,7 @@
         }
       });
 
-      canvas.addEventListener('pointerleave', () => {
-        pointer.inside = false;
-      });
+      canvas.addEventListener('pointerleave', () => { pointer.inside = false; });
 
       canvas.addEventListener('pointermove', (e) => {
         pointer.inside = true;
@@ -776,16 +848,8 @@
 
         if (pointer.rightDown) {
           deleteGuyAt(w.x, w.y);
-        } else if (pointer.leftDown) {
-          if (activeTool === 'spawn') {
-            trySpawnAt(w.x, w.y);
-          } else if (activeTool === 'move') {
-            const nowMs = performance.now();
-            if (nowMs - (pointer.lastMoveCmd || 0) > 95) {
-              pointer.lastMoveCmd = nowMs;
-              assignGroupFormation(w.x, w.y);
-            }
-          }
+        } else if (pointer.leftDown && activeTool === 'spawn') {
+          trySpawnAt(w.x, w.y);
         }
       });
 
@@ -802,7 +866,6 @@
           pointer.panStartX = e.clientX;
           pointer.panStartY = e.clientY;
           pointer.camStartX = camera.x;
-          camera.y = camera.y;
           pointer.camStartY = camera.y;
           canvas.classList.add('panning');
           return;
@@ -833,14 +896,7 @@
 
         if (e.button === 0) {
           pointer.leftDown = true;
-          if (activeTool === 'spawn') {
-            if (trySpawnAt(w.x, w.y)) {
-              spawnRipple(w.x, w.y);
-            }
-          } else if (activeTool === 'move') {
-            assignGroupFormation(w.x, w.y);
-            spawnRipple(w.x, w.y);
-          }
+          trySpawnAt(w.x, w.y);
         }
       });
 
@@ -853,13 +909,10 @@
         if (engine.strokeActive) {
           engine.endStroke();
           engine.ensureGeometry();
-          // Push any guys caught under newly painted Basalt out cleanly & re-path if moving!
           for (let i = 0; i < guys.length; i++) {
             pushOutOfBasalt(guys[i], GUY_WALL_RADIUS);
           }
-          if (groupGoal.active) {
-            assignGroupFormation(groupGoal.x, groupGoal.y);
-          }
+          if (battleActive) rebuildFlowFields();
         }
         if (e.button === 2) pointer.rightDown = false;
         if (e.button === 0) pointer.leftDown = false;
@@ -878,87 +931,47 @@
         pointer.wy = w.y;
       }, { passive: false });
 
-      function drawDottedPathAndIcon(nowSec) {
-        if (!groupGoal.active || groupGoal.arrivedFade <= 0.01) return;
-
-        // Pick the moving guy closest to the group's remaining path so the dotted line is always crisp and forward-looking
-        let leadGuy = null;
-        let bestLen = Infinity;
-        for (let i = 0; i < guys.length; i++) {
-          const g = guys[i];
-          if (g.path && g.path.length > 0) {
-            const d = Math.hypot(groupGoal.x - g.x, groupGoal.y - g.y);
-            if (d < bestLen) { bestLen = d; leadGuy = g; }
-          }
-        }
-
-        const gx = groupGoal.x;
-        const gy = groupGoal.y;
-        const alpha = groupGoal.arrivedFade;
-
-        // Draw animated dotted path following the real A* waypoints around Basalt walls!
-        if (leadGuy && bestLen > 14) {
-          ctx.save();
-          ctx.strokeStyle = `rgba(20, 24, 34, ${(0.38 * alpha).toFixed(3)})`;
-          ctx.lineWidth = 2.6;
-          ctx.lineCap = 'round';
-          ctx.lineJoin = 'round';
-          ctx.setLineDash([2, 10]);
-          ctx.lineDashOffset = -(nowSec * 42);
-          ctx.beginPath();
-          ctx.moveTo(leadGuy.x, leadGuy.y);
-          for (let i = 0; i < leadGuy.path.length - 1; i++) {
-            ctx.lineTo(leadGuy.path[i].x, leadGuy.path[i].y);
-          }
-          ctx.lineTo(gx, gy);
-          ctx.stroke();
-          ctx.setLineDash([]);
-          ctx.restore();
-        }
-
-        const bob = Math.sin(nowSec * 5.2) * 2.5;
-        const popAge = Math.min(1, (nowSec - groupGoal.placedAt) / 0.18);
-        const popScale = popAge < 1 ? 0.5 + 0.5 * (1 - Math.pow(1 - popAge, 3)) : 1;
+      // -----------------------------------------------------------------------
+      // Rendering: Center Battle Divider + Red/Blue Little Guys
+      // -----------------------------------------------------------------------
+      function drawCenterDivider() {
+        const { ySquash } = engine.getViewMetrics();
+        const topY = (-camera.y) / (camera.zoom * ySquash) - 80;
+        const botY = (H - camera.y) / (camera.zoom * ySquash) + 80;
 
         ctx.save();
-        ctx.globalAlpha = alpha;
-        ctx.translate(gx, gy);
+        // Subtle tinted territory glow on each side of the dividing line
+        const gradL = ctx.createLinearGradient(-46, 0, 0, 0);
+        gradL.addColorStop(0, 'rgba(37, 99, 235, 0)');
+        gradL.addColorStop(1, 'rgba(37, 99, 235, 0.065)');
+        ctx.fillStyle = gradL;
+        ctx.fillRect(-46, topY, 46, botY - topY);
 
-        ctx.strokeStyle = 'rgba(20, 24, 34, 0.32)';
-        ctx.lineWidth = 1.8;
+        const gradR = ctx.createLinearGradient(0, 0, 46, 0);
+        gradR.addColorStop(0, 'rgba(220, 38, 38, 0.065)');
+        gradR.addColorStop(1, 'rgba(220, 38, 38, 0)');
+        ctx.fillStyle = gradR;
+        ctx.fillRect(0, topY, 46, botY - topY);
+
+        // Crisp center dashed line
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.24)';
+        ctx.lineWidth = 2.4 / camera.zoom;
+        ctx.setLineDash([12 / camera.zoom, 10 / camera.zoom]);
         ctx.beginPath();
-        ctx.ellipse(0, 0, 12 * popScale, 5.2 * popScale, 0, 0, Math.PI * 2);
+        ctx.moveTo(0, topY);
+        ctx.lineTo(0, botY);
         ctx.stroke();
+        ctx.setLineDash([]);
 
-        ctx.fillStyle = 'rgba(20, 24, 34, 0.14)';
-        ctx.beginPath();
-        ctx.ellipse(0, 0, 5.5 * popScale, 2.4 * popScale, 0, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.translate(0, -4 + bob);
-        ctx.scale(popScale, popScale);
-
-        ctx.strokeStyle = '#14161a';
-        ctx.lineWidth = 2.4;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.lineTo(0, -22);
-        ctx.stroke();
-
-        ctx.fillStyle = '#14161a';
-        ctx.beginPath();
-        ctx.moveTo(0, -22);
-        ctx.lineTo(14, -17.5);
-        ctx.lineTo(0, -12.5);
-        ctx.closePath();
-        ctx.fill();
-
-        ctx.fillStyle = '#ffffff';
-        ctx.beginPath();
-        ctx.arc(4.5, -17.3, 1.7, 0, Math.PI * 2);
-        ctx.fill();
-
+        // Clean BLUE / RED territory tags near top of viewport
+        const labelY = (-camera.y + 82) / (camera.zoom * ySquash);
+        ctx.font = `800 ${13 / camera.zoom}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+        ctx.textAlign = 'right';
+        ctx.fillStyle = 'rgba(37, 99, 235, 0.55)';
+        ctx.fillText('BLUE', -16 / camera.zoom, labelY);
+        ctx.textAlign = 'left';
+        ctx.fillStyle = 'rgba(220, 38, 38, 0.55)';
+        ctx.fillText('RED', 16 / camera.zoom, labelY);
         ctx.restore();
       }
 
@@ -968,6 +981,11 @@
 
         const singleArcSway = arc * 6.5 * guy.hopSide;
         const singleArcTilt = arc * 0.22 * guy.hopSide;
+
+        // Snappy melee lunge offset
+        const lungeArc = guy.lungeT > 0 ? Math.sin(guy.lungeT * Math.PI) : 0;
+        const lungeX = guy.lungeDx * lungeArc * 11;
+        const lungeY = guy.lungeDy * lungeArc * 8;
 
         let scaleX = 1;
         let scaleY = 1;
@@ -994,64 +1012,65 @@
 
         const sc = guy.scale;
 
-        // Soft ground shadow
+        // 1. Soft ground shadow
         const shadowScale = Math.max(0.55, 1 - airY / 65);
         ctx.save();
-        ctx.translate(guy.x + singleArcSway * 0.25, guy.y + 2 * sc);
-        ctx.fillStyle = `rgba(15, 15, 22, ${(0.15 * shadowScale).toFixed(3)})`;
+        ctx.translate(guy.x + singleArcSway * 0.25 + lungeX * 0.5, guy.y + 2 * sc + lungeY * 0.5);
+        ctx.fillStyle = `rgba(15, 15, 22, ${(0.16 * shadowScale).toFixed(3)})`;
         ctx.beginPath();
         ctx.ellipse(0, 0, 32 * sc * shadowScale, 10 * sc * shadowScale, 0, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
 
-        // Smooth all-black character (zero fuzz, zero walk limb animation)
-        const drawX = guy.x + singleArcSway;
-        const drawY = guy.y - airY;
+        // 2. Red or Blue smooth character body
+        const drawX = guy.x + singleArcSway + lungeX;
+        const drawY = guy.y - airY + lungeY;
         const flipX = guy.facingBlend;
+
+        const bodyColor = guy.hitFlash > 0 ? '#ffffff' : TEAM_COLORS[guy.team].fill;
 
         ctx.save();
         ctx.translate(drawX, drawY);
-        ctx.rotate(singleArcTilt);
+        ctx.rotate(singleArcTilt + lungeArc * 0.25 * (guy.lungeDx >= 0 ? 1 : -1));
         ctx.scale(scaleX * sc, scaleY * sc);
         ctx.scale(flipX, 1);
 
-        const INK = '#111114';
-        ctx.strokeStyle = INK;
-        ctx.fillStyle = INK;
+        ctx.strokeStyle = bodyColor;
+        ctx.fillStyle = bodyColor;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
 
         // Static noodle legs + feet
-        ctx.lineWidth = 7.2;
+        ctx.lineWidth = 7.6;
         ctx.beginPath();
         ctx.moveTo(-12, -36);
         ctx.bezierCurveTo(-10, -18, -14, -8, -16, -3);
         ctx.stroke();
-        ctx.lineWidth = 7.6;
+        ctx.lineWidth = 8.0;
         ctx.beginPath();
         ctx.moveTo(-17, -2);
         ctx.lineTo(-4, -2);
         ctx.stroke();
 
-        ctx.lineWidth = 7.2;
+        ctx.lineWidth = 7.6;
         ctx.beginPath();
         ctx.moveTo(12, -36);
         ctx.bezierCurveTo(14, -18, 12, -8, 8, -3);
         ctx.stroke();
-        ctx.lineWidth = 7.6;
+        ctx.lineWidth = 8.0;
         ctx.beginPath();
         ctx.moveTo(7, -2);
         ctx.lineTo(20, -2);
         ctx.stroke();
 
         // Static noodle arms + round hands
-        ctx.lineWidth = 7.2;
+        ctx.lineWidth = 7.6;
         ctx.beginPath();
         ctx.moveTo(-13, -100);
         ctx.bezierCurveTo(-36, -94, -46, -80, -45, -62);
         ctx.stroke();
         ctx.beginPath();
-        ctx.arc(-45, -60, 7.0, 0, Math.PI * 2);
+        ctx.arc(-45, -60, 7.2, 0, Math.PI * 2);
         ctx.fill();
 
         ctx.beginPath();
@@ -1059,10 +1078,10 @@
         ctx.bezierCurveTo(36, -94, 46, -80, 45, -62);
         ctx.stroke();
         ctx.beginPath();
-        ctx.arc(45, -60, 7.0, 0, Math.PI * 2);
+        ctx.arc(45, -60, 7.2, 0, Math.PI * 2);
         ctx.fill();
 
-        // 3 smooth stacked black balls
+        // 3 smooth stacked balls
         ctx.beginPath();
         ctx.ellipse(-1, -58, 31, 29, 0, 0, Math.PI * 2);
         ctx.fill();
@@ -1084,16 +1103,19 @@
         ctx.lineTo(headX + 37, headY + 3.5);
         ctx.stroke();
 
-        // ONE BIG SIMPLE EYE always looking at the cursor
+        // ONE BIG SIMPLE EYE (looks at enemy during battle, or cursor during setup!)
         const eyeLocalX = headX + 2.5;
         const eyeLocalY = headY - 2;
         const eyeRx = 14.8;
         const eyeRy = 15.6;
 
+        const lookTargetX = (battleActive && guy.targetEnemy) ? guy.targetEnemy.x : pointer.wx;
+        const lookTargetY = (battleActive && guy.targetEnemy) ? guy.targetEnemy.y - 24 : pointer.wy;
+
         const eyeWorldX = drawX + eyeLocalX * flipX * scaleX * sc;
         const eyeWorldY = drawY + eyeLocalY * scaleY * sc;
-        const lookDx = (pointer.wx - eyeWorldX) * (flipX >= 0 ? 1 : -1);
-        const lookDy = pointer.wy - eyeWorldY;
+        const lookDx = (lookTargetX - eyeWorldX) * (flipX >= 0 ? 1 : -1);
+        const lookDy = lookTargetY - eyeWorldY;
         const lookDist = Math.hypot(lookDx, lookDy);
         const maxPupil = 6.6;
         const clamped = lookDist > 0.001 ? Math.min(maxPupil, lookDist * 0.16) : 0;
@@ -1113,123 +1135,142 @@
         ctx.ellipse(0, 0, eyeRx, eyeRy, 0, 0, Math.PI * 2);
         ctx.fill();
 
-        ctx.fillStyle = INK;
+        ctx.fillStyle = '#111114';
         ctx.beginPath();
         ctx.ellipse(px, py, 7.2, 7.6, 0, 0, Math.PI * 2);
         ctx.fill();
 
         ctx.restore();
         ctx.restore();
+
+        // Tiny clean HP bar (only shown once damaged!)
+        if (guy.hp < guy.maxHp && guy.hp > 0) {
+          const bw = 22;
+          const bh = 3.2;
+          const bx = drawX - bw * 0.5;
+          const by = drawY - 58;
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.25)';
+          ctx.fillRect(bx, by, bw, bh);
+          ctx.fillStyle = TEAM_COLORS[guy.team].fill;
+          ctx.fillRect(bx, by, bw * Math.max(0, guy.hp / guy.maxHp), bh);
+        }
       }
 
+      // -----------------------------------------------------------------------
+      // Main Battle Simulation Loop
+      // -----------------------------------------------------------------------
       let lastTime = performance.now();
       function tick(now) {
         const dt = Math.min(0.05, (now - lastTime) / 1000);
         lastTime = now;
-        const nowSec = now / 1000;
 
-        // Zero-cooldown hold-spawn: as soon as cursor isn't on top of an existing guy, spawn one immediately!
+        // Zero-cooldown non-overlapping hold-spawn!
         if (pointer.leftDown && activeTool === 'spawn' && !pointer.panning) {
           trySpawnAt(pointer.wx, pointer.wy);
         }
 
-        let anyMoving = false;
-        let repathBudget = 2; // Cap anti-stuck repaths per frame so huge crowds stay locked at 60fps!
+        if (battleActive) {
+          flowTimer -= dt;
+          if (flowTimer <= 0) {
+            rebuildFlowFields();
+            flowTimer = 0.24;
+          }
+        }
+
+        const deadSet = new Set();
 
         for (let i = 0; i < guys.length; i++) {
           const g = guys[i];
           g.time += dt;
+          if (g.hitFlash > 0) g.hitFlash = Math.max(0, g.hitFlash - dt * 7);
+          if (g.lungeT > 0) g.lungeT = Math.max(0, g.lungeT - dt * 5.5);
+          if (g.attackCooldown > 0) g.attackCooldown -= dt;
 
-          if (g.path && g.path.length > 0) {
-            let remaining = g.speed * dt;
-            let movedThisFrame = false;
+          // Apply knockback velocity decay
+          if (Math.abs(g.vx) > 0.5 || Math.abs(g.vy) > 0.5) {
+            g.x += g.vx * dt;
+            g.y += g.vy * dt;
+            g.vx *= Math.pow(0.04, dt);
+            g.vy *= Math.pow(0.04, dt);
+          }
 
-            while (g.path.length > 0 && remaining > 0.001) {
-              const wp = g.path[0];
-              const dx = wp.x - g.x;
-              const dy = wp.y - g.y;
-              const dist = Math.hypot(dx, dy);
-              const isFinal = g.path.length === 1;
-              const reachDist = isFinal ? remaining : Math.max(remaining, 14);
-              if (dist <= reachDist) {
-                if (isFinal) {
-                  g.x = wp.x;
-                  g.y = wp.y;
-                  remaining = 0;
-                } else {
-                  const adv = Math.min(dist, remaining);
-                  if (dist > 0.001) {
-                    g.x += (dx / dist) * adv;
-                    g.y += (dy / dist) * adv;
-                  }
-                  remaining -= adv;
-                }
-                g.path.shift();
-                movedThisFrame = true;
-              } else {
-                g.x += (dx / dist) * remaining;
-                g.y += (dy / dist) * remaining;
-                if (Math.abs(dx) > 1.5) g.facing = dx >= 0 ? 1 : -1;
-                remaining = 0;
-                movedThisFrame = true;
-              }
+          if (battleActive) {
+            // Find nearest living enemy
+            let nearest = null;
+            let bestDist = Infinity;
+            for (let j = 0; j < guys.length; j++) {
+              const o = guys[j];
+              if (o.team === g.team || deadSet.has(o)) continue;
+              const d = Math.hypot(o.x - g.x, o.y - g.y);
+              if (d < bestDist) { bestDist = d; nearest = o; }
             }
+            g.targetEnemy = nearest;
 
-            // Solid collision with Basalt walls!
-            pushOutOfBasalt(g, GUY_WALL_RADIUS);
+            if (nearest) {
+              const dx = nearest.x - g.x;
+              const dy = nearest.y - g.y;
+              if (Math.abs(dx) > 2) g.facing = dx >= 0 ? 1 : -1;
 
-            // Anti-stuck watchdog: if a guy gets snagged for 0.22s, immediately re-path around!
-            if (g.path.length > 0) {
-              const prog = Math.hypot(g.x - g.lastProgX, g.y - g.lastProgY);
-              if (prog > 6) {
-                g.lastProgX = g.x;
-                g.lastProgY = g.y;
-                g.stuckTimer = 0;
-              } else {
-                g.stuckTimer += dt;
-                if (g.stuckTimer > 0.35 && repathBudget > 0) {
-                  g.stuckTimer = 0;
-                  g.lastProgX = g.x;
-                  g.lastProgY = g.y;
-                  if (g.targetX !== null && Math.hypot(g.targetX - g.x, g.targetY - g.y) < 30) {
-                    g.path = [];
-                  } else if (g.targetX !== null) {
-                    repathBudget--;
-                    g.path = findPath(g.x, g.y, g.targetX, g.targetY);
-                  }
-                }
-              }
-            }
-
-            if (g.path.length === 0) {
-              g.targetX = null;
-              g.targetY = null;
-              if (g.moving) {
+              const ATTACK_RANGE = 27;
+              if (bestDist <= ATTACK_RANGE) {
+                // Close enough -> ATTACK!
                 g.moving = false;
                 g.hopPhase = 0;
-                g.landSquash = 1.0;
-                spawnPuffs(g.x, g.y, 2);
-              }
-            } else if (movedThisFrame) {
-              anyMoving = true;
-              if (!g.moving) {
+                if (g.attackCooldown <= 0) {
+                  const inv = bestDist > 0.001 ? 1 / bestDist : 1;
+                  const ux = dx * inv, uy = dy * inv;
+                  g.lungeT = 1.0;
+                  g.lungeDx = ux;
+                  g.lungeDy = uy;
+                  g.attackCooldown = 0.36 + Math.random() * 0.14;
+
+                  const dmg = 20 + Math.random() * 10;
+                  nearest.hp -= dmg;
+                  nearest.hitFlash = 1.0;
+                  nearest.vx += ux * 155;
+                  nearest.vy += uy * 120;
+                  spawnHitSparks((g.x + nearest.x) * 0.5, (g.y + nearest.y) * 0.5 - 18);
+
+                  if (nearest.hp <= 0) {
+                    deadSet.add(nearest);
+                    spawnPuffs(nearest.x, nearest.y - 14, 9, nearest.team);
+                  }
+                }
+              } else {
+                // Chase enemy: direct line-of-sight if clear, otherwise follow team Dijkstra flow field around Basalt!
+                let dirX = dx / bestDist;
+                let dirY = dy / bestDist;
+                const ff = flowFields[g.team];
+                if (ff && !hasLineOfSight(g.x, g.y, nearest.x, nearest.y, GUY_WALL_RADIUS + 4)) {
+                  const steer = ff.getSteerDir(g.x, g.y);
+                  if (steer) {
+                    dirX = steer.x;
+                    dirY = steer.y;
+                  }
+                }
+
+                g.x += dirX * g.speed * dt;
+                g.y += dirY * g.speed * dt;
+                if (Math.abs(dirX) > 0.08) g.facing = dirX >= 0 ? 1 : -1;
+
                 g.moving = true;
-                g.hopPhase = Math.random() * 0.25;
+                g.hopPhase += dt * g.hopFreq;
+                if (g.hopPhase >= 1) {
+                  g.hopPhase -= Math.floor(g.hopPhase);
+                  g.hopSide *= -1;
+                }
               }
-              g.hopPhase += dt * g.hopFreq;
-              if (g.hopPhase >= 1) {
-                g.hopPhase -= Math.floor(g.hopPhase);
-                g.hopSide *= -1;
-                if (guys.length <= 24 || Math.random() < 0.35) spawnPuffs(g.x, g.y, 1);
-              }
+            } else {
+              g.moving = false;
             }
           } else {
-            // Even when idle, stay cleanly outside Basalt walls if painted over
-            pushOutOfBasalt(g, GUY_WALL_RADIUS);
+            g.targetEnemy = null;
             const dx = pointer.wx - g.x;
             if (Math.abs(dx) > 8) g.facing = dx >= 0 ? 1 : -1;
             if (g.landSquash > 0) g.landSquash = Math.max(0, g.landSquash - dt * 7.5);
           }
+
+          pushOutOfBasalt(g, GUY_WALL_RADIUS);
 
           g.facingBlend += (g.facing - g.facingBlend) * Math.min(1, dt * 18);
           if (Math.abs(g.facingBlend) < 0.08) g.facingBlend = g.facing * 0.08;
@@ -1246,22 +1287,16 @@
           }
         }
 
-        // Trim leading groupGoal.path waypoints once the moving group centroid passes them
-        if (groupGoal.active && groupGoal.path.length > 1 && anyMoving) {
-          let cx = 0, cy = 0, cnt = 0;
-          for (let i = 0; i < guys.length; i++) {
-            if (guys[i].path && guys[i].path.length > 0) { cx += guys[i].x; cy += guys[i].y; cnt++; }
+        // Remove defeated guys
+        if (deadSet.size > 0) {
+          for (let i = guys.length - 1; i >= 0; i--) {
+            if (deadSet.has(guys[i])) guys.splice(i, 1);
           }
-          if (cnt > 0) {
-            cx /= cnt; cy /= cnt;
-            while (groupGoal.path.length > 1 && Math.hypot(groupGoal.path[0].x - cx, groupGoal.path[0].y - cy) < 28) {
-              groupGoal.path.shift();
-            }
-          }
+          updateScores();
         }
 
-        // Gentle crowd separation + Basalt wall collision clamp
-        const minSep = 22;
+        // Crowd separation + Basalt wall collision
+        const minSep = 20;
         for (let i = 0; i < guys.length; i++) {
           for (let j = i + 1; j < guys.length; j++) {
             const a = guys[i];
@@ -1270,7 +1305,7 @@
             const dy = (b.y - a.y) * 1.35;
             const d = Math.hypot(dx, dy);
             if (d > 0.001 && d < minSep) {
-              const push = (minSep - d) * 0.14;
+              const push = (minSep - d) * 0.16;
               const ux = dx / d;
               const uy = dy / d;
               a.x -= ux * push;
@@ -1282,40 +1317,18 @@
           pushOutOfBasalt(guys[i], GUY_WALL_RADIUS);
         }
 
-        if (groupGoal.active) {
-          if (anyMoving) {
-            groupGoal.arrivedFade = Math.min(1, groupGoal.arrivedFade + dt * 6);
-          } else {
-            groupGoal.arrivedFade = Math.max(0, groupGoal.arrivedFade - dt * 2.2);
-            if (groupGoal.arrivedFade <= 0.01) groupGoal.active = false;
-          }
-        }
-
-        // 1. Render Smooth Terrain Studio white baseplate + Basalt cliffs!
+        // 1. Render white baseplate + Basalt cliffs
         engine.render(ctx, W, H, camera, {});
 
-        // 2. Render world-space overlays & little guys in the exact same 2.5D camera transform
+        // 2. Render center battle line, guys, puffs, sparks, & cursor preview
         const { ySquash } = engine.getViewMetrics();
         ctx.save();
         ctx.translate(camera.x, camera.y);
         ctx.scale(camera.zoom, camera.zoom * ySquash);
 
-        drawDottedPathAndIcon(nowSec);
+        drawCenterDivider();
 
-        // Click ripples
-        for (let i = ripples.length - 1; i >= 0; i--) {
-          const r = ripples[i];
-          r.t += dt / r.dur;
-          if (r.t >= 1) { ripples.splice(i, 1); continue; }
-          const ease = 1 - Math.pow(1 - r.t, 3);
-          ctx.strokeStyle = `rgba(20, 24, 34, ${(0.28 * (1 - r.t)).toFixed(3)})`;
-          ctx.lineWidth = 1.6 / camera.zoom;
-          ctx.beginPath();
-          ctx.ellipse(r.x, r.y, 4 + ease * 18, (4 + ease * 18) * 0.45, 0, 0, Math.PI * 2);
-          ctx.stroke();
-        }
-
-        // Dust puffs
+        // Puffs
         for (let i = puffs.length - 1; i >= 0; i--) {
           const p = puffs[i];
           p.t += dt / p.dur;
@@ -1323,9 +1336,10 @@
           p.x += p.vx * dt;
           p.y += p.vy * dt;
           p.vx *= 0.9;
-          ctx.fillStyle = `rgba(25, 25, 32, ${(0.14 * (1 - p.t)).toFixed(3)})`;
+          p.vy *= 0.9;
+          ctx.fillStyle = `${p.col}${(0.45 * (1 - p.t)).toFixed(3)})`;
           ctx.beginPath();
-          ctx.arc(p.x, p.y, p.r * (0.6 + p.t * 0.6), 0, Math.PI * 2);
+          ctx.arc(p.x, p.y, p.r * (0.7 + p.t * 0.8), 0, Math.PI * 2);
           ctx.fill();
         }
 
@@ -1333,6 +1347,19 @@
         const sorted = guys.slice().sort((a, b) => a.y - b.y);
         for (let i = 0; i < sorted.length; i++) {
           drawGuy(sorted[i]);
+        }
+
+        // Comic melee hit sparks
+        for (let i = sparks.length - 1; i >= 0; i--) {
+          const s = sparks[i];
+          s.t += dt / s.dur;
+          if (s.t >= 1) { sparks.splice(i, 1); continue; }
+          s.x += s.vx * dt;
+          s.y += s.vy * dt;
+          ctx.fillStyle = `rgba(250, 204, 21, ${(1 - s.t).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, 2.8 * (1 - s.t * 0.5), 0, Math.PI * 2);
+          ctx.fill();
         }
 
         // Basalt brush cursor circle
