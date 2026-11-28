@@ -226,10 +226,285 @@
         y: 0,
         placedAt: 0,
         arrivedFade: 1,
+        path: [], // Smoothed A* waypoints for the animated dotted path!
       };
 
       const ripples = [];
       const puffs = [];
+
+      // -----------------------------------------------------------------------
+      // Basalt Wall SDF Sampling, Collision Push-Out, & A* Pathfinding!
+      // -----------------------------------------------------------------------
+      const SDF_CELL = 5;
+      const SDF_CHUNK = 64;
+      const GUY_WALL_RADIUS = 12;
+
+      function sampleBasaltCell(gx, gy) {
+        const chunks = engine.layers.basalt.effChunks;
+        if (chunks.size === 0) return 112;
+        const cx = Math.floor(gx / SDF_CHUNK);
+        const cy = Math.floor(gy / SDF_CHUNK);
+        const arr = chunks.get(`${cx},${cy}`);
+        if (!arr) return 112;
+        const lx = gx - cx * SDF_CHUNK;
+        const ly = gy - cy * SDF_CHUNK;
+        return arr[ly * SDF_CHUNK + lx];
+      }
+
+      // Smooth bilinear SDF query at world (wx, wy) on the ground plane
+      function sampleBasaltSDF(wx, wy) {
+        if (engine.layers.basalt.effChunks.size === 0) return 112;
+        const fx = wx / SDF_CELL;
+        const fy = wy / SDF_CELL;
+        const gx = Math.floor(fx);
+        const gy = Math.floor(fy);
+        const tx = fx - gx;
+        const ty = fy - gy;
+        const v00 = sampleBasaltCell(gx, gy);
+        const v10 = sampleBasaltCell(gx + 1, gy);
+        const v01 = sampleBasaltCell(gx, gy + 1);
+        const v11 = sampleBasaltCell(gx + 1, gy + 1);
+        const a = v00 + (v10 - v00) * tx;
+        const b = v01 + (v11 - v01) * tx;
+        return a + (b - a) * ty;
+      }
+
+      function isBlocked(wx, wy, pad = GUY_WALL_RADIUS) {
+        return sampleBasaltSDF(wx, wy) < pad;
+      }
+
+      // Smoothly push a point outside Basalt walls along the SDF gradient
+      function pushOutOfBasalt(pt, radius = GUY_WALL_RADIUS) {
+        if (engine.layers.basalt.effChunks.size === 0) return false;
+        let moved = false;
+        for (let iter = 0; iter < 5; iter++) {
+          const d = sampleBasaltSDF(pt.x, pt.y);
+          if (d >= radius) break;
+          const eps = 4;
+          const gx = sampleBasaltSDF(pt.x + eps, pt.y) - sampleBasaltSDF(pt.x - eps, pt.y);
+          const gy = sampleBasaltSDF(pt.x, pt.y + eps) - sampleBasaltSDF(pt.x, pt.y - eps);
+          const len = Math.hypot(gx, gy);
+          if (len > 1e-4) {
+            const push = (radius - d) + 0.6;
+            pt.x += (gx / len) * push;
+            pt.y += (gy / len) * push;
+            moved = true;
+          } else {
+            // Deep inside a massive solid block: spiral search for nearest open floor
+            let found = false;
+            for (let r = 20; r <= 320 && !found; r += 20) {
+              for (let a = 0; a < 16; a++) {
+                const ang = (a / 16) * Math.PI * 2;
+                const tx = pt.x + Math.cos(ang) * r;
+                const ty = pt.y + Math.sin(ang) * r;
+                if (sampleBasaltSDF(tx, ty) >= radius) {
+                  pt.x = tx;
+                  pt.y = ty;
+                  found = true;
+                  moved = true;
+                  break;
+                }
+              }
+            }
+            break;
+          }
+        }
+        return moved;
+      }
+
+      function hasLineOfSight(ax, ay, bx, by, pad = GUY_WALL_RADIUS) {
+        if (engine.layers.basalt.effChunks.size === 0) return true;
+        const dist = Math.hypot(bx - ax, by - ay);
+        const steps = Math.max(1, Math.ceil(dist / 9));
+        for (let i = 1; i < steps; i++) {
+          const t = i / steps;
+          if (sampleBasaltSDF(ax + (bx - ax) * t, ay + (by - ay) * t) < pad) return false;
+        }
+        return true;
+      }
+
+      // Fast 8-directional A* pathfinder with string-pulling smoothing!
+      function findPath(sx, sy, gx, gy) {
+        const endPt = { x: gx, y: gy };
+        pushOutOfBasalt(endPt, GUY_WALL_RADIUS + 2);
+        gx = endPt.x;
+        gy = endPt.y;
+
+        if (hasLineOfSight(sx, sy, gx, gy, GUY_WALL_RADIUS)) {
+          return [{ x: gx, y: gy }];
+        }
+
+        const STEP = 20;
+        const padWorld = 420;
+        const minX = Math.floor((Math.min(sx, gx) - padWorld) / STEP) * STEP;
+        const maxX = Math.ceil((Math.max(sx, gx) + padWorld) / STEP) * STEP;
+        const minY = Math.floor((Math.min(sy, gy) - padWorld) / STEP) * STEP;
+        const maxY = Math.ceil((Math.max(sy, gy) + padWorld) / STEP) * STEP;
+
+        const cols = Math.min(110, Math.max(8, Math.round((maxX - minX) / STEP) + 1));
+        const rows = Math.min(110, Math.max(8, Math.round((maxY - minY) / STEP) + 1));
+        const total = cols * rows;
+
+        const toCol = (x) => Math.max(0, Math.min(cols - 1, Math.round((x - minX) / STEP)));
+        const toRow = (y) => Math.max(0, Math.min(rows - 1, Math.round((y - minY) / STEP)));
+        const toWx = (c) => minX + c * STEP;
+        const toWy = (r) => minY + r * STEP;
+
+        const sCol = toCol(sx), sRow = toRow(sy);
+        const gCol = toCol(gx), gRow = toRow(gy);
+        const startIdx = sRow * cols + sCol;
+        const goalIdx = gRow * cols + gCol;
+        if (startIdx === goalIdx) return [{ x: gx, y: gy }];
+
+        // Lazy blocked cache: 0 = unknown, 1 = open, 2 = blocked
+        const gridState = new Uint8Array(total);
+        const cellBlocked = (c, r) => {
+          const idx = r * cols + c;
+          const st = gridState[idx];
+          if (st !== 0) return st === 2;
+          if (idx === startIdx || idx === goalIdx) {
+            gridState[idx] = 1;
+            return false;
+          }
+          const blk = sampleBasaltSDF(toWx(c), toWy(r)) < GUY_WALL_RADIUS;
+          gridState[idx] = blk ? 2 : 1;
+          return blk;
+        };
+
+        const gScore = new Float32Array(total);
+        gScore.fill(Infinity);
+        const parent = new Int32Array(total);
+        parent.fill(-1);
+        const closed = new Uint8Array(total);
+
+        // Compact binary min-heap
+        const heapIdx = [];
+        const heapF = [];
+        const heapPush = (idx, f) => {
+          let i = heapIdx.length;
+          heapIdx.push(idx);
+          heapF.push(f);
+          while (i > 0) {
+            const p = (i - 1) >> 1;
+            if (heapF[p] <= f) break;
+            heapIdx[i] = heapIdx[p];
+            heapF[i] = heapF[p];
+            i = p;
+          }
+          heapIdx[i] = idx;
+          heapF[i] = f;
+        };
+        const heapPop = () => {
+          const top = heapIdx[0];
+          const lastIdx = heapIdx.pop();
+          const lastF = heapF.pop();
+          const n = heapIdx.length;
+          if (n > 0) {
+            let i = 0;
+            while (true) {
+              let l = (i << 1) + 1;
+              let r = l + 1;
+              let sm = i;
+              if (l < n && heapF[l] < lastF) sm = l;
+              if (r < n && heapF[r] < (sm === i ? lastF : heapF[l])) sm = r;
+              if (sm === i) break;
+              heapIdx[i] = heapIdx[sm];
+              heapF[i] = heapF[sm];
+              i = sm;
+            }
+            heapIdx[i] = lastIdx;
+            heapF[i] = lastF;
+          }
+          return top;
+        };
+
+        const heuristic = (c, r) => {
+          const dx = Math.abs(c - gCol);
+          const dy = Math.abs(r - gRow);
+          return (dx + dy) + (1.41421356 - 2) * Math.min(dx, dy);
+        };
+
+        gScore[startIdx] = 0;
+        heapPush(startIdx, heuristic(sCol, sRow));
+
+        const dirs = [
+          [1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1],
+          [1, 1, 1.41421356], [-1, 1, 1.41421356], [1, -1, 1.41421356], [-1, -1, 1.41421356],
+        ];
+
+        let bestIdx = startIdx;
+        let bestH = heuristic(sCol, sRow);
+        let found = false;
+        let expansions = 0;
+
+        while (heapIdx.length > 0 && expansions < 5500) {
+          const cur = heapPop();
+          if (closed[cur]) continue;
+          closed[cur] = 1;
+          expansions++;
+
+          if (cur === goalIdx) { found = true; bestIdx = cur; break; }
+
+          const cc = cur % cols;
+          const cr = (cur - cc) / cols;
+          const h = heuristic(cc, cr);
+          if (h < bestH) { bestH = h; bestIdx = cur; }
+
+          const curG = gScore[cur];
+          for (let d = 0; d < 8; d++) {
+            const nc = cc + dirs[d][0];
+            const nr = cr + dirs[d][1];
+            if (nc < 0 || nc >= cols || nr < 0 || nr >= rows) continue;
+            const nIdx = nr * cols + nc;
+            if (closed[nIdx]) continue;
+            if (cellBlocked(nc, nr)) continue;
+            // Prevent cutting through diagonal wall corners
+            if (d >= 4 && (cellBlocked(cc + dirs[d][0], cr) || cellBlocked(cc, cr + dirs[d][1]))) continue;
+
+            const ng = curG + dirs[d][2];
+            if (ng < gScore[nIdx]) {
+              gScore[nIdx] = ng;
+              parent[nIdx] = cur;
+              heapPush(nIdx, ng + heuristic(nc, nr));
+            }
+          }
+        }
+
+        // Reconstruct raw grid waypoints
+        const raw = [];
+        let cur = found ? goalIdx : bestIdx;
+        while (cur !== -1 && cur !== startIdx) {
+          const cc = cur % cols;
+          const cr = (cur - cc) / cols;
+          raw.push({ x: toWx(cc), y: toWy(cr) });
+          cur = parent[cur];
+        }
+        raw.reverse();
+        if (found) {
+          if (raw.length > 0) raw[raw.length - 1] = { x: gx, y: gy };
+          else raw.push({ x: gx, y: gy });
+        }
+        if (raw.length === 0) return [];
+
+        // Greedy line-of-sight string-pulling so the path is crisp and natural!
+        const smooth = [];
+        let anchorX = sx, anchorY = sy;
+        let i = 0;
+        while (i < raw.length) {
+          let farthest = i;
+          for (let j = raw.length - 1; j > i; j--) {
+            if (hasLineOfSight(anchorX, anchorY, raw[j].x, raw[j].y, GUY_WALL_RADIUS)) {
+              farthest = j;
+              break;
+            }
+          }
+          smooth.push(raw[farthest]);
+          anchorX = raw[farthest].x;
+          anchorY = raw[farthest].y;
+          i = farthest + 1;
+        }
+        return smooth;
+      }
 
       function updateCount() {
         countBadge.textContent = guys.length === 1 ? '1 guy' : `${guys.length} guys`;
@@ -255,6 +530,7 @@
 
           targetX: null,
           targetY: null,
+          path: [],
           slotOffsetX: 0,
           slotOffsetY: 0,
 
@@ -276,6 +552,7 @@
       }
 
       function trySpawnAt(wx, wy) {
+        if (isBlocked(wx, wy, GUY_WALL_RADIUS)) return false;
         if (hasGuyNear(wx, wy, 24)) return false;
         createGuy(wx, wy);
         return true;
@@ -285,11 +562,25 @@
         const n = guys.length;
         if (n === 0) return;
 
+        // Snap destination out of Basalt walls if clicked inside one
+        const goalPt = { x: destX, y: destY };
+        pushOutOfBasalt(goalPt, GUY_WALL_RADIUS + 2);
+        destX = goalPt.x;
+        destY = goalPt.y;
+
+        // Group centroid for the shared dotted path preview
+        let cx = 0, cy = 0;
+        for (let i = 0; i < n; i++) { cx += guys[i].x; cy += guys[i].y; }
+        cx /= n; cy /= n;
+
+        const groupPath = findPath(cx, cy, destX, destY);
+
         groupGoal.active = true;
         groupGoal.x = destX;
         groupGoal.y = destY;
         groupGoal.placedAt = performance.now() / 1000;
         groupGoal.arrivedFade = 1;
+        groupGoal.path = groupPath;
 
         const goldenAngle = 2.39996323;
         const spacing = 24;
@@ -304,8 +595,20 @@
             g.slotOffsetX = Math.cos(ang) * r;
             g.slotOffsetY = Math.sin(ang) * r * 0.68;
           }
-          g.targetX = destX + g.slotOffsetX;
-          g.targetY = destY + g.slotOffsetY;
+          const slotPt = { x: destX + g.slotOffsetX, y: destY + g.slotOffsetY };
+          pushOutOfBasalt(slotPt, GUY_WALL_RADIUS + 1);
+          g.targetX = slotPt.x;
+          g.targetY = slotPt.y;
+
+          // Compute individual A* path if guy is separated from the centroid or blocked;
+          // otherwise share the fast group path with their personal final formation slot!
+          if (groupPath.length > 0 && hasLineOfSight(g.x, g.y, groupPath[0].x, groupPath[0].y, GUY_WALL_RADIUS)) {
+            const p = groupPath.slice();
+            p[p.length - 1] = { x: slotPt.x, y: slotPt.y };
+            g.path = p;
+          } else {
+            g.path = findPath(g.x, g.y, slotPt.x, slotPt.y);
+          }
         }
       }
 
@@ -512,6 +815,14 @@
         }
         if (engine.strokeActive) {
           engine.endStroke();
+          engine.ensureGeometry();
+          // Push any guys caught under newly painted Basalt out cleanly & re-path if moving!
+          for (let i = 0; i < guys.length; i++) {
+            pushOutOfBasalt(guys[i], GUY_WALL_RADIUS);
+          }
+          if (groupGoal.active) {
+            assignGroupFormation(groupGoal.x, groupGoal.y);
+          }
         }
         if (e.button === 2) pointer.rightDown = false;
         if (e.button === 0) pointer.leftDown = false;
@@ -553,17 +864,22 @@
         const gy = groupGoal.y;
         const alpha = groupGoal.arrivedFade;
 
+        // Draw animated dotted path following the real A* pathfinding waypoints around Basalt walls!
+        const pts = groupGoal.path && groupGoal.path.length > 0 ? groupGoal.path : [{ x: gx, y: gy }];
         const dist = Math.hypot(gx - cx, gy - cy);
         if (dist > 10) {
           ctx.save();
-          ctx.strokeStyle = `rgba(20, 24, 34, ${(0.36 * alpha).toFixed(3)})`;
+          ctx.strokeStyle = `rgba(20, 24, 34, ${(0.38 * alpha).toFixed(3)})`;
           ctx.lineWidth = 2.6;
           ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
           ctx.setLineDash([2, 10]);
           ctx.lineDashOffset = -(nowSec * 42);
           ctx.beginPath();
           ctx.moveTo(cx, cy);
-          ctx.lineTo(gx, gy);
+          for (let i = 0; i < pts.length; i++) {
+            ctx.lineTo(pts[i].x, pts[i].y);
+          }
           ctx.stroke();
           ctx.setLineDash([]);
           ctx.restore();
@@ -792,15 +1108,34 @@
           const g = guys[i];
           g.time += dt;
 
-          if (g.targetX !== null) {
-            const dx = g.targetX - g.x;
-            const dy = g.targetY - g.y;
-            const dist = Math.hypot(dx, dy);
-            const step = g.speed * dt;
+          if (g.path && g.path.length > 0) {
+            let remaining = g.speed * dt;
+            let movedThisFrame = false;
 
-            if (dist <= step) {
-              g.x = g.targetX;
-              g.y = g.targetY;
+            while (g.path.length > 0 && remaining > 0.001) {
+              const wp = g.path[0];
+              const dx = wp.x - g.x;
+              const dy = wp.y - g.y;
+              const dist = Math.hypot(dx, dy);
+              if (dist <= remaining) {
+                g.x = wp.x;
+                g.y = wp.y;
+                remaining -= dist;
+                g.path.shift();
+                movedThisFrame = true;
+              } else {
+                g.x += (dx / dist) * remaining;
+                g.y += (dy / dist) * remaining;
+                if (Math.abs(dx) > 1.5) g.facing = dx >= 0 ? 1 : -1;
+                remaining = 0;
+                movedThisFrame = true;
+              }
+            }
+
+            // Solid collision with Basalt walls!
+            pushOutOfBasalt(g, GUY_WALL_RADIUS);
+
+            if (g.path.length === 0) {
               g.targetX = null;
               g.targetY = null;
               if (g.moving) {
@@ -809,17 +1144,12 @@
                 g.landSquash = 1.0;
                 spawnPuffs(g.x, g.y, 2);
               }
-            } else {
+            } else if (movedThisFrame) {
               anyMoving = true;
-              g.x += (dx / dist) * step;
-              g.y += (dy / dist) * step;
-              if (Math.abs(dx) > 2) g.facing = dx >= 0 ? 1 : -1;
-
               if (!g.moving) {
                 g.moving = true;
                 g.hopPhase = Math.random() * 0.25;
               }
-
               g.hopPhase += dt * g.hopFreq;
               if (g.hopPhase >= 1) {
                 g.hopPhase -= Math.floor(g.hopPhase);
@@ -828,6 +1158,8 @@
               }
             }
           } else {
+            // Even when idle, stay cleanly outside Basalt walls if painted over
+            pushOutOfBasalt(g, GUY_WALL_RADIUS);
             const dx = pointer.wx - g.x;
             if (Math.abs(dx) > 8) g.facing = dx >= 0 ? 1 : -1;
             if (g.landSquash > 0) g.landSquash = Math.max(0, g.landSquash - dt * 7.5);
@@ -848,7 +1180,21 @@
           }
         }
 
-        // Gentle crowd separation
+        // Trim leading groupGoal.path waypoints once the moving group centroid passes them
+        if (groupGoal.active && groupGoal.path.length > 1 && anyMoving) {
+          let cx = 0, cy = 0, cnt = 0;
+          for (let i = 0; i < guys.length; i++) {
+            if (guys[i].path && guys[i].path.length > 0) { cx += guys[i].x; cy += guys[i].y; cnt++; }
+          }
+          if (cnt > 0) {
+            cx /= cnt; cy /= cnt;
+            while (groupGoal.path.length > 1 && Math.hypot(groupGoal.path[0].x - cx, groupGoal.path[0].y - cy) < 28) {
+              groupGoal.path.shift();
+            }
+          }
+        }
+
+        // Gentle crowd separation + Basalt wall collision clamp
         const minSep = 22;
         for (let i = 0; i < guys.length; i++) {
           for (let j = i + 1; j < guys.length; j++) {
@@ -867,6 +1213,7 @@
               b.y += (uy * push) / 1.35;
             }
           }
+          pushOutOfBasalt(guys[i], GUY_WALL_RADIUS);
         }
 
         if (groupGoal.active) {
