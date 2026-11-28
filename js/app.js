@@ -168,9 +168,11 @@
     document.getElementById('slider-rockiness').value = rockPct;
     document.getElementById('val-rockiness').textContent = `${rockPct}%`;
 
+    if (debugInputs.has('slider-rockiness')) debugInputs.get('slider-rockiness').value = rockPct;
     document.getElementById('lbl-smooth').textContent = `${style.name} Smooth`;
     document.getElementById('slider-smooth').value = layer.smoothIterations;
     document.getElementById('val-smooth').textContent = String(layer.smoothIterations);
+    if (debugInputs.has('slider-smooth')) debugInputs.get('slider-smooth').value = layer.smoothIterations;
   }
 
   function setActiveElement(styleKey, convertSelected = true) {
@@ -236,13 +238,16 @@
     brushCursor.classList.toggle('smooth', state.tool === 'smooth');
   }
 
-  function setBrushSize(val) {
-    const clamped = Math.max(8, Math.min(180, Math.round(val)));
+  function setBrushSize(val, uncapped = false) {
+    const num = Number(val);
+    if (!Number.isFinite(num)) return;
+    const clamped = uncapped ? Math.max(1, num) : Math.max(8, Math.min(180, Math.round(num)));
     state.brushSize = clamped;
     const slider = document.getElementById('slider-size');
     if (clamped > Number(slider.max)) slider.max = String(clamped);
     slider.value = clamped;
     document.getElementById('val-size').textContent = `${clamped}px`;
+    if (debugInputs.has('slider-size')) debugInputs.get('slider-size').value = clamped;
 
     if (state.tool === 'move' && state.selectedObjId) {
       const obj = engine.objects.find((o) => o.id === state.selectedObjId);
@@ -726,73 +731,136 @@
     btnTogglePanel.classList.toggle('active', !collapsed);
   });
 
-  // Hidden Settings Drawer Sliders
-  document.getElementById('slider-pull').addEventListener('input', (e) => {
-    const v = Number(e.target.value);
-    engine.params.pullRadius = v;
-    document.getElementById('val-pull').textContent = `${v}px`;
-    engine.markAllDirty(true);
-    requestRender();
+  // Hidden Settings Drawer Sliders & Uncapped Debug Mode Inputs
+  const debugInputs = new Map();
+
+  function applySliderValue(id, rawVal, fromDebug = false) {
+    const v = Number(rawVal);
+    if (!Number.isFinite(v)) return;
+    const slider = document.getElementById(id);
+    if (slider && !fromDebug && debugInputs.has(id)) {
+      debugInputs.get(id).value = v;
+    } else if (slider && fromDebug) {
+      if (v > Number(slider.max)) slider.max = String(v);
+      if (v < Number(slider.min)) slider.min = String(v);
+      slider.value = v;
+    }
+
+    switch (id) {
+      case 'slider-pull':
+        engine.params.pullRadius = v;
+        document.getElementById('val-pull').textContent = `${v}px`;
+        engine.markAllDirty(true);
+        requestRender();
+        break;
+      case 'slider-size':
+        setBrushSize(v, fromDebug);
+        break;
+      case 'slider-rockiness':
+        engine.setLayerRockiness(engine.params.activeStyle, v / 100);
+        document.getElementById('val-rockiness').textContent = `${v}%`;
+        requestRender();
+        break;
+      case 'slider-smooth': {
+        // Guard against >10 Chaikin passes which would exponentially explode vertex count
+        const safeSmooth = Math.max(0, Math.min(10, Math.round(v)));
+        engine.setLayerSmooth(engine.params.activeStyle, safeSmooth);
+        document.getElementById('val-smooth').textContent = String(safeSmooth);
+        requestRender();
+        break;
+      }
+      case 'slider-depth':
+        engine.params.depthScale = v / 100;
+        document.getElementById('val-depth').textContent = `${v}%`;
+        requestRender();
+        break;
+      case 'slider-angle':
+        engine.params.viewAngle = v;
+        document.getElementById('val-angle').textContent = `${v}°`;
+        updateBrushCursor();
+        requestRender();
+        break;
+      case 'slider-hills':
+        engine.params.hillAnomalies = v / 100;
+        document.getElementById('val-hills').textContent = `${v}%`;
+        engine.markAllDirty(false);
+        requestRender();
+        break;
+      case 'slider-outline':
+        engine.params.outlineWidth = Math.abs(v);
+        document.getElementById('val-outline').textContent = `${v.toFixed(1)}px`;
+        requestRender();
+        break;
+      case 'slider-shadow':
+        engine.params.shadowOpacity = Math.max(0, Math.min(1, v / 100));
+        document.getElementById('val-shadow').textContent = `${v}%`;
+        requestRender();
+        break;
+      case 'slider-volume':
+        sfx.unlock();
+        sfx.setVolume(Math.max(0, v / 100));
+        document.getElementById('val-volume').textContent = `${Math.round(v)}%`;
+        break;
+    }
+  }
+
+  // Inject an uncapped number input into every slider row for Debug Mode
+  const DEBUG_UNITS = {
+    'slider-pull': 'px',
+    'slider-size': 'px',
+    'slider-rockiness': '%',
+    'slider-smooth': 'x',
+    'slider-depth': '%',
+    'slider-angle': '°',
+    'slider-hills': '%',
+    'slider-outline': 'px',
+    'slider-shadow': '%',
+    'slider-volume': '%',
+  };
+
+  panel.querySelectorAll('.control-row input[type="range"]').forEach((slider) => {
+    const id = slider.id;
+    const wrap = document.createElement('div');
+    wrap.className = 'debug-input-wrap';
+    const num = document.createElement('input');
+    num.type = 'number';
+    num.step = 'any';
+    num.className = 'debug-num-input';
+    num.value = slider.value;
+    num.setAttribute('aria-label', `${id} value`);
+    const unit = document.createElement('span');
+    unit.className = 'debug-unit';
+    unit.textContent = DEBUG_UNITS[id] || '%';
+    wrap.appendChild(num);
+    wrap.appendChild(unit);
+    slider.insertAdjacentElement('afterend', wrap);
+    debugInputs.set(id, num);
+
+    slider.addEventListener('input', (e) => applySliderValue(id, e.target.value, false));
+    num.addEventListener('input', (e) => {
+      if (e.target.value === '' || e.target.value === '-') return;
+      applySliderValue(id, e.target.value, true);
+    });
   });
 
-  document.getElementById('slider-size').addEventListener('input', (e) => {
-    setBrushSize(Number(e.target.value));
-  });
-
-  document.getElementById('slider-rockiness').addEventListener('input', (e) => {
-    const v = Number(e.target.value);
-    engine.setLayerRockiness(engine.params.activeStyle, v / 100);
-    document.getElementById('val-rockiness').textContent = `${v}%`;
-    requestRender();
-  });
-
-  document.getElementById('slider-smooth').addEventListener('input', (e) => {
-    const v = Number(e.target.value);
-    engine.setLayerSmooth(engine.params.activeStyle, v);
-    document.getElementById('val-smooth').textContent = String(v);
-    requestRender();
-  });
-
-  document.getElementById('slider-depth').addEventListener('input', (e) => {
-    const v = Number(e.target.value);
-    engine.params.depthScale = v / 100;
-    document.getElementById('val-depth').textContent = `${v}%`;
-    requestRender();
-  });
-
-  document.getElementById('slider-angle').addEventListener('input', (e) => {
-    const v = Number(e.target.value);
-    engine.params.viewAngle = v;
-    document.getElementById('val-angle').textContent = `${v}°`;
-    updateBrushCursor();
-    requestRender();
-  });
-
-  document.getElementById('slider-hills').addEventListener('input', (e) => {
-    const v = Number(e.target.value);
-    engine.params.hillAnomalies = v / 100;
-    document.getElementById('val-hills').textContent = `${v}%`;
-    engine.markAllDirty(false);
-    requestRender();
-  });
+  const chkDebug = document.getElementById('chk-debug-mode');
+  if (chkDebug) {
+    chkDebug.addEventListener('change', (e) => {
+      const on = e.target.checked;
+      panel.classList.toggle('debug-mode', on);
+      if (on) {
+        // Sync all debug inputs to current slider values on open
+        debugInputs.forEach((num, id) => {
+          const sl = document.getElementById(id);
+          if (sl) num.value = sl.value;
+        });
+      }
+    });
+  }
 
   document.getElementById('chk-smooth-hills').addEventListener('change', (e) => {
     engine.params.smoothHills = e.target.checked;
     engine.markAllDirty(false);
-    requestRender();
-  });
-
-  document.getElementById('slider-outline').addEventListener('input', (e) => {
-    const v = Number(e.target.value);
-    engine.params.outlineWidth = v;
-    document.getElementById('val-outline').textContent = `${v.toFixed(1)}px`;
-    requestRender();
-  });
-
-  document.getElementById('slider-shadow').addEventListener('input', (e) => {
-    const v = Number(e.target.value);
-    engine.params.shadowOpacity = v / 100;
-    document.getElementById('val-shadow').textContent = `${v}%`;
     requestRender();
   });
 
@@ -859,11 +927,6 @@
     sfx.setEnabled(!sfx.enabled);
     updateSoundUI();
     if (sfx.enabled) sfx.place(engine.params.activeStyle, 0.8); // preview current material
-  });
-  sliderVolume.addEventListener('input', (e) => {
-    sfx.unlock();
-    sfx.setVolume(Number(e.target.value) / 100);
-    updateSoundUI();
   });
   sliderVolume.addEventListener('change', () => sfx.place(engine.params.activeStyle, 0.8));
   updateSoundUI();

@@ -322,9 +322,9 @@
     }
 
     getViewMetrics() {
-      const deg = Math.max(25, Math.min(90, this.params.viewAngle === undefined ? 60 : this.params.viewAngle));
+      const deg = Number.isFinite(this.params.viewAngle) ? this.params.viewAngle : 60;
       const rad = (deg * Math.PI) / 180;
-      const ySquash = Math.min(1.0, Math.sin(rad) / 0.8660254);
+      const ySquash = Math.max(0.08, Math.min(1.5, Math.abs(Math.sin(rad)) / 0.8660254));
       const wallFactor = Math.cos(rad) / 0.5;
       return { deg, ySquash, wallFactor };
     }
@@ -2206,7 +2206,7 @@
           }
 
           // 3b. Draw vertical cliff slices [y - currHeight .. y - prevHeight]
-          if (dz > 0.1) {
+          if (Math.abs(dz) > 0.1) {
             ctx.save();
             ctx.translate(camera.x, camera.y);
             ctx.scale(camera.zoom, zy);
@@ -2428,7 +2428,7 @@
             for (let t = 0; t < currLayer.hillTiers.length; t++) {
               const ht = currLayer.hillTiers[t];
               const stepDz = this.getHillTierStep(currKey, t);
-              if (!ht.topPath || stepDz <= 0.3 || !boxesOverlap(ht.bbox, visBox, 50)) continue;
+              if (!ht.topPath || Math.abs(stepDz) <= 0.3 || !boxesOverlap(ht.bbox, visBox, 50)) continue;
 
               const topH = baseH + stepDz;
 

@@ -712,6 +712,54 @@ input[type="range"]::-moz-range-thumb {
   border-radius: 99px;
 }
 
+/* Debug Mode: replace sliders with uncapped number inputs (even negative!) */
+.debug-input-wrap {
+  display: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.inspector-panel.debug-mode .control-row input[type="range"] {
+  display: none;
+}
+
+.inspector-panel.debug-mode .control-row .debug-input-wrap {
+  display: flex;
+}
+
+.debug-num-input {
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.debug-num-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.debug-unit {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  min-width: 18px;
+  text-align: right;
+}
+
+.debug-section {
+  border-top: 1px dashed var(--border-strong);
+  padding-top: 10px;
+}
+
 @media (max-width: 900px) {
   .brand-pill .brand-title,
   .stats-pill,
