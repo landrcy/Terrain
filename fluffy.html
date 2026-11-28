@@ -123,6 +123,22 @@
     .score-red  { color: #dc2626; }
     .score-vs   { color: #94a3b8; font-size: 11px; font-weight: 600; }
 
+    .brush-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 8px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #475569;
+      white-space: nowrap;
+    }
+    .brush-wrap input[type="range"] {
+      width: 68px;
+      accent-color: #14161a;
+      cursor: pointer;
+    }
+
     .banner {
       position: fixed;
       top: 72px;
@@ -214,6 +230,11 @@
       <span>Basalt</span>
     </button>
     <div class="divider"></div>
+    <label class="brush-wrap" title="Brush Size ([ / ])">
+      <span>Size</span>
+      <input type="range" id="brush-size" min="14" max="180" value="20" />
+    </label>
+    <div class="divider"></div>
     <button class="tool-btn fight-btn" id="btn-fight" title="Start / Pause Battle (Enter)">
       <span id="fight-label">▶ Fight</span>
     </button>
@@ -251,6 +272,7 @@
       const btnReset = document.getElementById('btn-reset');
       const btnClear = document.getElementById('btn-clear');
       const btnMute = document.getElementById('btn-mute');
+      const brushSizeInput = document.getElementById('brush-size');
       const bannerEl = document.getElementById('banner');
       const toolBtns = Array.from(document.querySelectorAll('[data-tool]'));
 
@@ -384,17 +406,28 @@
       }
 
       let activeTool = 'spawn'; // 'spawn' | 'archer' | 'shield' | 'gun' | 'giant' | 'rpg' | 'hobbit' | 'basalt'
+      let spawnBrushSize = 20;
       let basaltBrushSize = 46;
       let spaceHeld = false;
       let battleActive = false;
       let savedFormation = null; // Snapshot of armies when Fight is pressed so Reset replays cleanly!
       let screenShake = 0;
 
+      function syncBrushSlider() {
+        brushSizeInput.value = Math.round(activeTool === 'basalt' ? basaltBrushSize : spawnBrushSize);
+      }
+      brushSizeInput.addEventListener('input', () => {
+        const val = Number(brushSizeInput.value);
+        if (activeTool === 'basalt') basaltBrushSize = val;
+        else spawnBrushSize = val;
+      });
+
       function setTool(tool) {
         activeTool = tool;
         toolBtns.forEach((b) => b.classList.toggle('active', b.dataset.tool === tool));
+        syncBrushSlider();
         if (tool === 'spawn' || tool === 'archer' || tool === 'shield' || tool === 'gun' || tool === 'giant' || tool === 'rpg' || tool === 'hobbit') {
-          hint.textContent = 'Left side = Blue • Right side = Red • Right-click: Delete • Space: Fight / Reset • Middle-drag: Pan';
+          hint.textContent = 'Left side = Blue • Right side = Red • Right-click: Delete • [ / ]: Brush Size • Space: Fight / Reset';
           canvas.style.cursor = 'crosshair';
         } else {
           hint.textContent = 'Left-drag: Paint Basalt • Right-drag: Erase Basalt • [ / ]: Size • Space: Fight / Reset';
@@ -899,21 +932,73 @@
 
       function trySpawnAt(wx, wy) {
         const isGiant = activeTool === 'giant';
-        if (isBlocked(wx, wy, isGiant ? 32 : GUY_WALL_RADIUS)) return false;
-        if (hasGuyNear(wx, wy, isGiant ? 74 : activeTool === 'hobbit' ? 20 : 24)) return false;
-        if (!battleActive) savedFormation = null;
+        const isHobbit = activeTool === 'hobbit';
         const unitType = activeTool === 'archer' ? 'archer'
           : activeTool === 'shield' ? 'shield'
           : activeTool === 'gun' ? 'gun'
           : activeTool === 'giant' ? 'giant'
           : activeTool === 'rpg' ? 'rpg'
           : activeTool === 'hobbit' ? 'hobbit' : 'melee';
-        createGuy(wx, wy, null, unitType);
-        return true;
+        const spacing = isGiant ? 78 : isHobbit ? 21 : 25;
+        const wallPad = isGiant ? 32 : GUY_WALL_RADIUS;
+
+        // Small brush -> single precise spawn right at cursor
+        if (spawnBrushSize <= 24) {
+          if (isBlocked(wx, wy, wallPad)) return false;
+          if (hasGuyNear(wx, wy, spacing)) return false;
+          if (!battleActive) savedFormation = null;
+          createGuy(wx, wy, null, unitType);
+          return true;
+        }
+
+        // Larger brush -> pack non-overlapping guys cleanly across the whole brush circle!
+        let spawnedAny = false;
+        const r = spawnBrushSize;
+        const r2 = r * r;
+        const step = spacing;
+        const gx0 = Math.floor((wx - r) / step) * step;
+        const gx1 = Math.ceil((wx + r) / step) * step;
+        const gy0 = Math.floor((wy - r) / step) * step;
+        const gy1 = Math.ceil((wy + r) / step) * step;
+
+        for (let py = gy0; py <= gy1; py += step) {
+          for (let px = gx0; px <= gx1; px += step) {
+            const jx = px + (Math.random() - 0.5) * step * 0.45;
+            const jy = py + (Math.random() - 0.5) * step * 0.45;
+            const dx = jx - wx, dy = jy - wy;
+            if (dx * dx + dy * dy > r2) continue;
+            if (isBlocked(jx, jy, wallPad)) continue;
+            if (hasGuyNear(jx, jy, spacing * 0.92)) continue;
+            if (!battleActive) savedFormation = null;
+            createGuy(jx, jy, null, unitType);
+            spawnedAny = true;
+          }
+        }
+        return spawnedAny;
       }
 
       function deleteGuyAt(wx, wy) {
         if (guys.length === 0) return false;
+        // Large brush deletes everyone inside the brush circle at once!
+        if (spawnBrushSize > 24) {
+          let removedAny = false;
+          for (let i = guys.length - 1; i >= 0; i--) {
+            const g = guys[i];
+            const isG = g.unitType === 'giant';
+            const cy = g.y - (isG ? 85 : 20);
+            if (Math.hypot(g.x - wx, cy - wy) <= spawnBrushSize + (isG ? 40 : 12)) {
+              const removed = guys.splice(i, 1)[0];
+              spawnPuffs(removed.x, removed.y - 14, isG ? 10 : 4, removed.team);
+              removedAny = true;
+            }
+          }
+          if (removedAny) {
+            if (!battleActive) savedFormation = null;
+            updateScores();
+          }
+          return removedAny;
+        }
+
         let bestIdx = -1;
         let bestDist = Infinity;
         for (let i = 0; i < guys.length; i++) {
@@ -1319,9 +1404,13 @@
         } else if (e.key === 'r' || e.key === 'R') {
           btnReset.click();
         } else if (e.key === '[') {
-          basaltBrushSize = Math.max(14, basaltBrushSize - 8);
+          if (activeTool === 'basalt') basaltBrushSize = Math.max(14, basaltBrushSize - 10);
+          else spawnBrushSize = Math.max(14, spawnBrushSize - 12);
+          syncBrushSlider();
         } else if (e.key === ']') {
-          basaltBrushSize = Math.min(160, basaltBrushSize + 8);
+          if (activeTool === 'basalt') basaltBrushSize = Math.min(180, basaltBrushSize + 10);
+          else spawnBrushSize = Math.min(180, spawnBrushSize + 12);
+          syncBrushSlider();
         }
       });
 
@@ -2724,15 +2813,30 @@
           ctx.restore();
         }
 
-        // Basalt brush cursor circle
-        if (activeTool === 'basalt' && pointer.inside && !pointer.panning) {
-          ctx.strokeStyle = pointer.rightDown ? 'rgba(220, 38, 38, 0.72)' : 'rgba(38, 43, 52, 0.72)';
-          ctx.fillStyle = pointer.rightDown ? 'rgba(220, 38, 38, 0.10)' : 'rgba(72, 79, 92, 0.12)';
-          ctx.lineWidth = 1.6 / camera.zoom;
-          ctx.beginPath();
-          ctx.arc(pointer.wx, pointer.wy, basaltBrushSize, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
+        // Brush cursor circle (for Basalt tool OR when unit placement brush size is increased!)
+        if (pointer.inside && !pointer.panning) {
+          if (activeTool === 'basalt') {
+            ctx.strokeStyle = pointer.rightDown ? 'rgba(220, 38, 38, 0.72)' : 'rgba(38, 43, 52, 0.72)';
+            ctx.fillStyle = pointer.rightDown ? 'rgba(220, 38, 38, 0.10)' : 'rgba(72, 79, 92, 0.12)';
+            ctx.lineWidth = 1.6 / camera.zoom;
+            ctx.beginPath();
+            ctx.arc(pointer.wx, pointer.wy, basaltBrushSize, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          } else if (spawnBrushSize > 24) {
+            const isLeft = pointer.wx < 0;
+            ctx.strokeStyle = pointer.rightDown
+              ? 'rgba(220, 38, 38, 0.75)'
+              : isLeft ? 'rgba(37, 99, 235, 0.65)' : 'rgba(220, 38, 38, 0.65)';
+            ctx.fillStyle = pointer.rightDown
+              ? 'rgba(220, 38, 38, 0.08)'
+              : isLeft ? 'rgba(37, 99, 235, 0.08)' : 'rgba(220, 38, 38, 0.08)';
+            ctx.lineWidth = 1.6 / camera.zoom;
+            ctx.beginPath();
+            ctx.arc(pointer.wx, pointer.wy, spawnBrushSize, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
         }
 
         ctx.restore();
