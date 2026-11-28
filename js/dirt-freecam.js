@@ -1,17 +1,18 @@
 /**
- * Infinite Dirt World — WebGL 3D Freecam Mode (Press U)
+ * Infinite Dirt World — True Extruded 3D Polygon Terrace Freecam (Press U)
  *
- * Uses the EXACT rendered 2D world textures (Voronoi stone/basalt, Desert ripples,
- * Mesa strata, Grass/Dark Forest, Snow, & crisp cartoon outlines) projected onto
- * crisp stepped 3D terrain plateaus + cliff-wall shading + animated blob water!
+ * Uses the exact same crisp architectural style as Smooth Terrain Studio's 3D mode:
+ * - Ear-clipped flat 3D plateau polygons (zero staircase grid artifacts!)
+ * - Razor-sharp vertical extruded 3D cliff walls with directional sunlight + wall AO
+ * - Crisp 3D cartoon rim outline ribbons along every terrace edge
+ * - Exact Voronoi stone/basalt tiles + pure flat Desert/Mesa/Grass/Dark Forest textures + Snow
+ * - Animated drifting-blob 3D water plane + atmospheric sky horizon fog
  */
 (function (global) {
   'use strict';
 
-  const MESH_RES = 180;         // Crisp stepped plateaus & vertical cliffs
-  const MESH_SPAN = 2304;       // 6 x 6 chunks (2,304 world units across)
-  const TEX_SIZE = 1024;        // High-res 1:1 2D texture atlas projected onto 3D mesh!
-  const REBUILD_DIST = 480;
+  const MESH_SPAN = 1920;
+  const REBUILD_DIST = 460;
   const WATER_Y = 3.5;
 
   function mat4Perspective(fovRad, aspect, near, far) {
@@ -58,60 +59,211 @@
     return out;
   }
 
-  const TERRAIN_VS = `
+  // ---------------------------------------------------------------------------
+  // 2D Polygon Simplification & Ear-Clipping Triangulation (with Hole Bridging)
+  // ---------------------------------------------------------------------------
+  function simplifyLoop(pts, minDist = 6.0) {
+    const n = pts.length;
+    if (n <= 4) return pts.slice();
+    const out = [pts[0]];
+    const d2Min = minDist * minDist;
+    for (let i = 1; i < n; i++) {
+      const prev = out[out.length - 1];
+      const dx = pts[i].x - prev.x, dy = pts[i].y - prev.y;
+      if (dx * dx + dy * dy >= d2Min) out.push(pts[i]);
+    }
+    if (out.length > 2) {
+      const first = out[0], last = out[out.length - 1];
+      if ((first.x - last.x) ** 2 + (first.y - last.y) ** 2 < d2Min * 0.5) out.pop();
+    }
+    return out.length >= 3 ? out : pts.slice(0, 3);
+  }
+
+  function signedArea2D(pts) {
+    let a = 0;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      a += (pts[j].x - pts[i].x) * (pts[j].y + pts[i].y);
+    }
+    return a * 0.5;
+  }
+
+  function pointInPoly(px, py, pts) {
+    let inside = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const xi = pts[i].x, yi = pts[i].y;
+      const xj = pts[j].x, yj = pts[j].y;
+      if (((yi > py) !== (yj > py)) && px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-12) + xi) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  }
+
+  function pointInTri(px, py, ax, ay, bx, by, cx, cy) {
+    const v0x = cx - ax, v0y = cy - ay;
+    const v1x = bx - ax, v1y = by - ay;
+    const v2x = px - ax, v2y = py - ay;
+    const dot00 = v0x * v0x + v0y * v0y;
+    const dot01 = v0x * v1x + v0y * v1y;
+    const dot02 = v0x * v2x + v0y * v2y;
+    const dot11 = v1x * v1x + v1y * v1y;
+    const dot12 = v1x * v2x + v1y * v2y;
+    const inv = 1 / (dot00 * dot11 - dot01 * dot01 || 1e-12);
+    const u = (dot11 * dot02 - dot01 * dot12) * inv;
+    const v = (dot00 * dot12 - dot01 * dot02) * inv;
+    return u >= -1e-5 && v >= -1e-5 && u + v <= 1 + 1e-5;
+  }
+
+  function bridgeHole(outer, hole) {
+    let hIdx = 0;
+    for (let i = 1; i < hole.length; i++) if (hole[i].x > hole[hIdx].x) hIdx = i;
+    const hp = hole[hIdx];
+    let oIdx = -1, bestD2 = Infinity;
+    for (let i = 0; i < outer.length; i++) {
+      if (outer[i].x >= hp.x - 1e-3) {
+        const d2 = (outer[i].x - hp.x) ** 2 + (outer[i].y - hp.y) ** 2;
+        if (d2 < bestD2) { bestD2 = d2; oIdx = i; }
+      }
+    }
+    if (oIdx < 0) {
+      for (let i = 0; i < outer.length; i++) {
+        const d2 = (outer[i].x - hp.x) ** 2 + (outer[i].y - hp.y) ** 2;
+        if (d2 < bestD2) { bestD2 = d2; oIdx = i; }
+      }
+    }
+    const merged = [];
+    for (let i = 0; i <= oIdx; i++) merged.push(outer[i]);
+    for (let i = 0; i < hole.length; i++) merged.push(hole[(hIdx + i) % hole.length]);
+    merged.push(hole[hIdx]);
+    merged.push(outer[oIdx]);
+    for (let i = oIdx + 1; i < outer.length; i++) merged.push(outer[i]);
+    return merged;
+  }
+
+  function earClip(poly) {
+    const pts = signedArea2D(poly) < 0 ? poly.slice().reverse() : poly.slice();
+    const tris = [];
+    let guard = pts.length * 4;
+    while (pts.length > 3 && guard-- > 0) {
+      let clipped = false;
+      const n = pts.length;
+      for (let i = 0; i < n; i++) {
+        const a = pts[(i - 1 + n) % n], b = pts[i], c = pts[(i + 1) % n];
+        const cross = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        if (cross <= 1e-5) continue;
+        let hasInside = false;
+        for (let k = 0; k < n; k++) {
+          if (k === i || k === (i - 1 + n) % n || k === (i + 1) % n) continue;
+          if (pointInTri(pts[k].x, pts[k].y, a.x, a.y, b.x, b.y, c.x, c.y)) { hasInside = true; break; }
+        }
+        if (!hasInside) {
+          tris.push(a, b, c);
+          pts.splice(i, 1);
+          clipped = true;
+          break;
+        }
+      }
+      if (!clipped) { tris.push(pts[0], pts[1], pts[2]); pts.splice(1, 1); }
+    }
+    if (pts.length === 3) tris.push(pts[0], pts[1], pts[2]);
+    return tris;
+  }
+
+  function triangulatePolys(rawPolys) {
+    const loops = [];
+    for (let i = 0; i < rawPolys.length; i++) {
+      const s = simplifyLoop(rawPolys[i], 6.5);
+      if (s.length >= 3 && Math.abs(signedArea2D(s)) > 24) loops.push(s);
+    }
+    if (loops.length === 0) return [];
+
+    const depths = new Int32Array(loops.length);
+    const parent = new Int32Array(loops.length).fill(-1);
+    const areas = loops.map((l) => Math.abs(signedArea2D(l)));
+
+    for (let i = 0; i < loops.length; i++) {
+      const p = loops[i][0];
+      let bestParentArea = Infinity;
+      for (let j = 0; j < loops.length; j++) {
+        if (i === j || areas[j] <= areas[i]) continue;
+        if (pointInPoly(p.x, p.y, loops[j])) {
+          depths[i]++;
+          if (areas[j] < bestParentArea) { bestParentArea = areas[j]; parent[i] = j; }
+        }
+      }
+    }
+
+    const allTris = [];
+    for (let i = 0; i < loops.length; i++) {
+      if (depths[i] % 2 !== 0) continue;
+      let outer = signedArea2D(loops[i]) < 0 ? loops[i].slice().reverse() : loops[i].slice();
+      const holes = [];
+      for (let h = 0; h < loops.length; h++) {
+        if (depths[h] === depths[i] + 1 && parent[h] === i) {
+          const hl = signedArea2D(loops[h]) > 0 ? loops[h].slice().reverse() : loops[h].slice();
+          let maxX = -Infinity;
+          for (let k = 0; k < hl.length; k++) if (hl[k].x > maxX) maxX = hl[k].x;
+          holes.push({ pts: hl, maxX });
+        }
+      }
+      holes.sort((a, b) => b.maxX - a.maxX);
+      for (let h = 0; h < holes.length; h++) outer = bridgeHole(outer, holes[h].pts);
+      const tris = earClip(outer);
+      for (let k = 0; k < tris.length; k++) allTris.push(tris[k]);
+    }
+    return allTris;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Stylized Crisp Extruded Shaders (matches Smooth Terrain Studio's 3D look!)
+  // ---------------------------------------------------------------------------
+  const MAIN_VS = `
     attribute vec3 aPos;
     attribute vec3 aNorm;
-    attribute vec3 aWallCol;
     attribute vec2 aUV;
+    attribute vec3 aCol;
     uniform mat4 uVP;
     varying vec3 vNorm;
-    varying vec3 vWallCol;
     varying vec2 vUV;
+    varying vec3 vCol;
     varying vec3 vWorldPos;
     void main() {
       vNorm = aNorm;
-      vWallCol = aWallCol;
       vUV = aUV;
+      vCol = aCol;
       vWorldPos = aPos;
       gl_Position = uVP * vec4(aPos, 1.0);
     }
   `;
 
-  const TERRAIN_FS = `
+  const MAIN_FS = `
     precision mediump float;
     uniform sampler2D uTex;
+    uniform float uUseTex;
+    uniform float uUnlit;
     uniform vec3 uCamPos;
     uniform vec3 uFogCol;
     varying vec3 vNorm;
-    varying vec3 vWallCol;
     varying vec2 vUV;
+    varying vec3 vCol;
     varying vec3 vWorldPos;
     void main() {
-      vec3 N = normalize(vNorm);
-      vec3 sunDir = normalize(vec3(-0.58, 0.76, -0.44));
-      float ndl = max(dot(N, sunDir), 0.0);
-
-      // Exact 2D world texture projected on top plateaus; crisp shaded cliff walls on steep sides!
-      vec3 topCol = texture2D(uTex, vUV).rgb;
-      float slope = 1.0 - clamp(N.y, 0.0, 1.0);
-      float isWall = smoothstep(0.18, 0.44, slope);
-
-      // Subtle vertical strata/column detail on 3D cliff walls
-      float colCrack = smoothstep(0.75, 0.98, abs(sin(vWorldPos.x * 0.28 + vWorldPos.z * 0.28)));
-      float strata = sin(vWorldPos.y * 0.45) * 0.06;
-      vec3 wallCol = vWallCol * (0.86 + strata - colCrack * 0.14);
-
-      vec3 baseCol = mix(topCol, wallCol, isWall);
-      // Stylized sunlight (keep top plateaus crisp & faithful to 2D, stronger directional contrast on cliffs!)
-      float shade = mix(0.84 + 0.24 * ndl, 0.56 + 0.56 * ndl, isWall);
-      vec3 lit = baseCol * shade;
-
-      // Crisp dark cartoon rim line right at plateau cliff edges
-      float rim = smoothstep(0.14, 0.24, slope) * (1.0 - smoothstep(0.28, 0.40, slope));
-      lit = mix(lit, lit * 0.42, rim * 0.55);
-
+      vec3 base = vCol;
+      if (uUseTex > 0.5) {
+        base *= texture2D(uTex, vUV).rgb;
+      }
+      vec3 lit;
+      if (uUnlit > 0.5) {
+        lit = base;
+      } else {
+        vec3 N = normalize(vNorm);
+        vec3 sunDir = normalize(vec3(-0.56, 0.78, -0.44));
+        float ndl = max(dot(N, sunDir), 0.0);
+        float hemi = N.y * 0.5 + 0.5;
+        lit = base * (0.54 + 0.48 * ndl + 0.12 * hemi);
+      }
       float dist = length(vWorldPos - uCamPos);
-      float fog = clamp((dist - 700.0) / 980.0, 0.0, 1.0);
+      float fog = clamp((dist - 620.0) / 860.0, 0.0, 1.0);
       gl_FragColor = vec4(mix(lit, uFogCol, fog * fog), 1.0);
     }
   `;
@@ -133,17 +285,14 @@
     uniform vec3 uCamPos;
     uniform vec3 uFogCol;
     void main() {
-      // Drifting organic water blobs matching the 2D lake animation!
-      vec2 p = vWorldPos.xz * 0.014;
+      vec2 p = vWorldPos.xz * 0.015;
       float b1 = sin(p.x + uTime * 0.45) * cos(p.y - uTime * 0.32);
       float b2 = sin(p.x * 1.7 - uTime * 0.38 + p.y * 1.3) * cos(p.y * 1.5 + uTime * 0.41);
       float blob = smoothstep(-0.35, 0.65, b1 * 0.6 + b2 * 0.5);
-      vec3 deepCol = vec3(0.08, 0.38, 0.58);
-      vec3 blobCol = vec3(0.24, 0.74, 0.88);
-      vec3 col = mix(deepCol, blobCol, blob);
+      vec3 col = mix(vec3(0.08, 0.38, 0.58), vec3(0.24, 0.74, 0.88), blob);
       float dist = length(vWorldPos - uCamPos);
-      float fog = clamp((dist - 700.0) / 980.0, 0.0, 1.0);
-      gl_FragColor = vec4(mix(col, uFogCol, fog * fog), 0.76);
+      float fog = clamp((dist - 620.0) / 860.0, 0.0, 1.0);
+      gl_FragColor = vec4(mix(col, uFogCol, fog * fog), 0.82);
     }
   `;
 
@@ -180,12 +329,13 @@
       this.gl = null;
       this.canvas = null;
       this.overlay = null;
-      this.progTerrain = null;
+      this.progMain = null;
       this.progWater = null;
-      this.vboTerrain = null;
+      this.batches = [];      // [{ vbo, count, tex, useTex, unlit }]
       this.vboWater = null;
-      this.texTerrain = null;
-      this.triVertCount = 0;
+      this.texGround = null;
+      this.texStone = null;
+      this.texBasalt = null;
 
       this.pos = { x: 0, y: 240, z: 260 };
       this.yaw = 0;
@@ -228,12 +378,23 @@
       const gl = this.canvas.getContext('webgl', { antialias: true, alpha: false });
       if (!gl) return false;
       this.gl = gl;
-      this.progTerrain = createProgram(gl, TERRAIN_VS, TERRAIN_FS);
+      this.progMain = createProgram(gl, MAIN_VS, MAIN_FS);
       this.progWater = createProgram(gl, WATER_VS, WATER_FS);
-      this.vboTerrain = gl.createBuffer();
       this.vboWater = gl.createBuffer();
-      this.texTerrain = gl.createTexture();
-      return !!(this.progTerrain && this.progWater);
+      this.texGround = gl.createTexture();
+      this.texStone = gl.createTexture();
+      this.texBasalt = gl.createTexture();
+      return !!(this.progMain && this.progWater);
+    }
+
+    _uploadTex(tex, source, repeat) {
+      const gl = this.gl;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, repeat ? gl.REPEAT : gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, repeat ? gl.REPEAT : gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
     }
 
     _bindEvents() {
@@ -242,17 +403,14 @@
           this.canvas.requestPointerLock();
         }
       });
-
       document.addEventListener('pointerlockchange', () => {
         this.pointerLocked = (document.pointerLockElement === this.canvas);
       });
-
       window.addEventListener('mousemove', (e) => {
         if (!this.active || !this.pointerLocked) return;
         this.yaw -= e.movementX * 0.0024;
         this.pitch = Math.max(-1.45, Math.min(1.45, this.pitch - e.movementY * 0.0024));
       });
-
       window.addEventListener('keydown', (e) => {
         const k = e.key.toLowerCase();
         if (k === 'u' && !e.repeat && document.activeElement.tagName !== 'INPUT') {
@@ -264,14 +422,8 @@
           if (k === ' ') e.preventDefault();
         }
       });
-
-      window.addEventListener('keyup', (e) => {
-        this.keys.delete(e.key.toLowerCase());
-      });
-
-      window.addEventListener('resize', () => {
-        if (this.active) this._resize();
-      });
+      window.addEventListener('keyup', (e) => this.keys.delete(e.key.toLowerCase()));
+      window.addEventListener('resize', () => { if (this.active) this._resize(); });
     }
 
     _resize() {
@@ -283,96 +435,123 @@
 
     _buildMesh(centerX, centerZ) {
       const gl = this.gl;
-      if (!gl) return;
+      if (!gl || !this.api.buildScene) return;
       this.meshCenter.x = centerX;
       this.meshCenter.z = centerZ;
 
-      const N = MESH_RES;
-      const step = MESH_SPAN / (N - 1);
-      const startX = centerX - MESH_SPAN * 0.5;
-      const startZ = centerZ - MESH_SPAN * 0.5;
-      const hScale = this.api.getHeightScale();
+      // Clear old VBOs
+      for (let i = 0; i < this.batches.length; i++) gl.deleteBuffer(this.batches[i].vbo);
+      this.batches = [];
 
-      // 1. Upload the EXACT 2D world texture atlas so 3D looks identical to 2D!
-      if (this.api.renderTopTexture) {
-        const texCanvas = this.api.renderTopTexture(startX, startZ, MESH_SPAN, TEX_SIZE);
-        gl.bindTexture(gl.TEXTURE_2D, this.texTerrain);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, texCanvas);
-      }
+      const scene = this.api.buildScene(centerX, centerZ, MESH_SPAN, this.api.getHeightScale());
+      this._uploadTex(this.texGround, scene.groundCanvas, false);
+      this._uploadTex(this.texStone, scene.stoneCanvas, true);
+      this._uploadTex(this.texBasalt, scene.basaltCanvas, true);
 
-      const heights = new Float32Array(N * N);
-      const wallCols = new Float32Array(N * N * 3);
+      const startX = scene.startX, startZ = scene.startZ, span = scene.span;
+      const groundVerts = [];
+      const stoneVerts = [];
+      const basaltVerts = [];
+      const snowVerts = [];
+      const wallVerts = [];
+      const rimVerts = [];
 
-      for (let gz = 0; gz < N; gz++) {
-        const wz = startZ + gz * step;
-        for (let gx = 0; gx < N; gx++) {
-          const wx = startX + gx * step;
-          const s = this.api.sample3D(wx, wz, hScale);
-          const idx = gz * N + gx;
-          heights[idx] = s.y;
-          wallCols[idx * 3]     = s.wallR;
-          wallCols[idx * 3 + 1] = s.wallG;
-          wallCols[idx * 3 + 2] = s.wallB;
-        }
-      }
-
-      const norms = new Float32Array(N * N * 3);
-      for (let gz = 0; gz < N; gz++) {
-        const z0 = Math.max(0, gz - 1), z1 = Math.min(N - 1, gz + 1);
-        for (let gx = 0; gx < N; gx++) {
-          const x0 = Math.max(0, gx - 1), x1 = Math.min(N - 1, gx + 1);
-          const dhdx = (heights[gz * N + x1] - heights[gz * N + x0]) / ((x1 - x0) * step);
-          const dhdz = (heights[z1 * N + gx] - heights[z0 * N + gx]) / ((z1 - z0) * step);
-          let nx = -dhdx, ny = 1.0, nz = -dhdz;
-          const nl = Math.hypot(nx, ny, nz) || 1;
-          const o = (gz * N + gx) * 3;
-          norms[o] = nx / nl; norms[o + 1] = ny / nl; norms[o + 2] = nz / nl;
-        }
-      }
-
-      // Interleaved [x,y,z, nx,ny,nz, wr,wg,wb, u,v] (11 floats per vertex)
-      const quadCount = (N - 1) * (N - 1);
-      const verts = new Float32Array(quadCount * 6 * 11);
-      let ptr = 0;
-      const invNm1 = 1 / (N - 1);
-
-      const pushV = (gx, gz) => {
-        const idx = gz * N + gx;
-        const o3 = idx * 3;
-        verts[ptr++] = startX + gx * step;
-        verts[ptr++] = heights[idx];
-        verts[ptr++] = startZ + gz * step;
-        verts[ptr++] = norms[o3];
-        verts[ptr++] = norms[o3 + 1];
-        verts[ptr++] = norms[o3 + 2];
-        verts[ptr++] = wallCols[o3];
-        verts[ptr++] = wallCols[o3 + 1];
-        verts[ptr++] = wallCols[o3 + 2];
-        verts[ptr++] = gx * invNm1;
-        verts[ptr++] = gz * invNm1;
+      const pushV = (arr, x, y, z, nx, ny, nz, u, v, r, g, b) => {
+        arr.push(x, y, z, nx, ny, nz, u, v, r, g, b);
       };
 
-      for (let gz = 0; gz < N - 1; gz++) {
-        for (let gx = 0; gx < N - 1; gx++) {
-          pushV(gx, gz);
-          pushV(gx, gz + 1);
-          pushV(gx + 1, gz);
-          pushV(gx + 1, gz);
-          pushV(gx, gz + 1);
-          pushV(gx + 1, gz + 1);
+      // Base -4 ground slab under everything (sits below water so submerged basins show water!)
+      const x0 = startX, x1 = startX + span, z0 = startZ, z1 = startZ + span;
+      pushV(groundVerts, x0, 1.0, z0, 0, 1, 0, 0, 0, 0.9, 0.9, 0.9);
+      pushV(groundVerts, x0, 1.0, z1, 0, 1, 0, 0, 1, 0.9, 0.9, 0.9);
+      pushV(groundVerts, x1, 1.0, z0, 0, 1, 0, 1, 0, 0.9, 0.9, 0.9);
+      pushV(groundVerts, x1, 1.0, z0, 0, 1, 0, 1, 0, 0.9, 0.9, 0.9);
+      pushV(groundVerts, x0, 1.0, z1, 0, 1, 0, 0, 1, 0.9, 0.9, 0.9);
+      pushV(groundVerts, x1, 1.0, z1, 0, 1, 0, 1, 1, 0.9, 0.9, 0.9);
+
+      for (let t = 0; t < scene.tiers.length; t++) {
+        const tier = scene.tiers[t];
+        const topY = tier.topY;
+        const botY = tier.botY;
+        const target = tier.tex === 'ground' ? groundVerts
+          : tier.tex === 'stone' ? stoneVerts
+          : tier.tex === 'basalt' ? basaltVerts
+          : snowVerts;
+
+        // Tint matching 2D elevation brightness
+        let tr = 1, tg = 1, tb = 1;
+        if (tier.level === 3) { tr = 0.72; tg = 0.73; tb = 0.76; }
+        else if (tier.level === 5) { tr = 0.86; tg = 0.87; tb = 0.90; }
+        else if (tier.tex === 'snow') { tr = 0.95; tg = 0.98; tb = 1.0; }
+
+        // 1. Ear-clipped FLAT top plateau triangles!
+        const tris = triangulatePolys(tier.closedPolys);
+        const tileScale = tier.tex === 'stone' || tier.tex === 'basalt' ? (1 / 256) : 0;
+        for (let i = 0; i < tris.length; i += 3) {
+          const a = tris[i], b = tris[i + 1], c = tris[i + 2];
+          for (let k = 0; k < 3; k++) {
+            const p = k === 0 ? a : k === 1 ? b : c;
+            const u = tileScale > 0 ? (p.x - startX) * tileScale : (p.x - startX) / span;
+            const v = tileScale > 0 ? (p.y - startZ) * tileScale : (p.y - startZ) / span;
+            pushV(target, p.x, topY, p.y, 0, 1, 0, u, v, tr, tg, tb);
+          }
+        }
+
+        // 2. Razor-sharp vertical extruded 3D cliff walls + 3D cartoon rim outline ribbons!
+        const [wr, wg, wb] = tier.wallRgb;
+        const [or, og, ob] = tier.outRgb;
+        const rimW = 1.65;
+        for (let l = 0; l < tier.loops.length; l++) {
+          const pts = simplifyLoop(tier.loops[l].pts, 4.5);
+          const closed = tier.loops[l].closed;
+          const n = pts.length;
+          if (n < 2) continue;
+          const segCount = closed ? n : n - 1;
+          for (let k = 0; k < segCount; k++) {
+            const p0 = pts[k], p1 = pts[(k + 1) % n];
+            const dx = p1.x - p0.x, dz = p1.y - p0.y;
+            const len = Math.hypot(dx, dz) || 1;
+            const nx = -dz / len, nz = dx / len;
+
+            // Vertical cliff quad (with subtle base AO darkening at botY!)
+            const ao = 0.80;
+            pushV(wallVerts, p0.x, topY, p0.y, nx, 0, nz, 0, 0, wr, wg, wb);
+            pushV(wallVerts, p1.x, topY, p1.y, nx, 0, nz, 1, 0, wr, wg, wb);
+            pushV(wallVerts, p0.x, botY, p0.y, nx, 0, nz, 0, 1, wr * ao, wg * ao, wb * ao);
+
+            pushV(wallVerts, p1.x, topY, p1.y, nx, 0, nz, 1, 0, wr, wg, wb);
+            pushV(wallVerts, p1.x, botY, p1.y, nx, 0, nz, 1, 1, wr * ao, wg * ao, wb * ao);
+            pushV(wallVerts, p0.x, botY, p0.y, nx, 0, nz, 0, 1, wr * ao, wg * ao, wb * ao);
+
+            // Crisp 3D cartoon rim outline ribbon right along topY
+            const rx = nx * rimW, rz = nz * rimW;
+            const ry = topY + 0.35;
+            pushV(rimVerts, p0.x, ry, p0.y, 0, 1, 0, 0, 0, or, og, ob);
+            pushV(rimVerts, p1.x, ry, p1.y, 0, 1, 0, 0, 0, or, og, ob);
+            pushV(rimVerts, p0.x - rx, ry, p0.y - rz, 0, 1, 0, 0, 0, or, og, ob);
+
+            pushV(rimVerts, p1.x, ry, p1.y, 0, 1, 0, 0, 0, or, og, ob);
+            pushV(rimVerts, p1.x - rx, ry, p1.y - rz, 0, 1, 0, 0, 0, or, og, ob);
+            pushV(rimVerts, p0.x - rx, ry, p0.y - rz, 0, 1, 0, 0, 0, or, og, ob);
+          }
         }
       }
 
-      this.triVertCount = quadCount * 6;
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.vboTerrain);
-      gl.bufferData(gl.ARRAY_BUFFER, verts, gl.DYNAMIC_DRAW);
+      const addBatch = (arr, tex, useTex, unlit) => {
+        if (arr.length === 0) return;
+        const vbo = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(arr), gl.STATIC_DRAW);
+        this.batches.push({ vbo, count: arr.length / 11, tex, useTex, unlit });
+      };
 
-      const x0 = startX, x1 = startX + MESH_SPAN;
-      const z0 = startZ, z1 = startZ + MESH_SPAN;
+      addBatch(groundVerts, this.texGround, 1, 0);
+      addBatch(stoneVerts, this.texStone, 1, 0);
+      addBatch(basaltVerts, this.texBasalt, 1, 0);
+      addBatch(snowVerts, null, 0, 0);
+      addBatch(wallVerts, null, 0, 0);
+      addBatch(rimVerts, null, 0, 1);
+
       const wy = WATER_Y;
       const wVerts = new Float32Array([
         x0, wy, z0,  x0, wy, z1,  x1, wy, z0,
@@ -454,38 +633,48 @@
       gl.enable(gl.DEPTH_TEST);
 
       const aspect = this.canvas.width / Math.max(1, this.canvas.height);
-      const proj = mat4Perspective((56 * Math.PI) / 180, aspect, 4, 3200);
+      const proj = mat4Perspective((56 * Math.PI) / 180, aspect, 4, 3000);
       const view = mat4LookAt(
         this.pos.x, this.pos.y, this.pos.z,
         this.pos.x + fx, this.pos.y + fy, this.pos.z + fz
       );
       const vp = mat4Multiply(proj, view);
 
-      // 1. Draw Textured 3D Terrain Mesh
+      // 1. Draw all crisp extruded 3D terrace batches
       gl.disable(gl.BLEND);
-      gl.useProgram(this.progTerrain);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, this.texTerrain);
-      gl.uniform1i(gl.getUniformLocation(this.progTerrain, 'uTex'), 0);
-      gl.uniformMatrix4fv(gl.getUniformLocation(this.progTerrain, 'uVP'), false, vp);
-      gl.uniform3f(gl.getUniformLocation(this.progTerrain, 'uCamPos'), this.pos.x, this.pos.y, this.pos.z);
-      gl.uniform3f(gl.getUniformLocation(this.progTerrain, 'uFogCol'), fogCol[0], fogCol[1], fogCol[2]);
+      gl.useProgram(this.progMain);
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.progMain, 'uVP'), false, vp);
+      gl.uniform3f(gl.getUniformLocation(this.progMain, 'uCamPos'), this.pos.x, this.pos.y, this.pos.z);
+      gl.uniform3f(gl.getUniformLocation(this.progMain, 'uFogCol'), fogCol[0], fogCol[1], fogCol[2]);
+      gl.uniform1i(gl.getUniformLocation(this.progMain, 'uTex'), 0);
 
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.vboTerrain);
-      const stride = 11 * 4;
-      const aPos = gl.getAttribLocation(this.progTerrain, 'aPos');
-      const aNorm = gl.getAttribLocation(this.progTerrain, 'aNorm');
-      const aWallCol = gl.getAttribLocation(this.progTerrain, 'aWallCol');
-      const aUV = gl.getAttribLocation(this.progTerrain, 'aUV');
+      const uUseTex = gl.getUniformLocation(this.progMain, 'uUseTex');
+      const uUnlit = gl.getUniformLocation(this.progMain, 'uUnlit');
+      const aPos = gl.getAttribLocation(this.progMain, 'aPos');
+      const aNorm = gl.getAttribLocation(this.progMain, 'aNorm');
+      const aUV = gl.getAttribLocation(this.progMain, 'aUV');
+      const aCol = gl.getAttribLocation(this.progMain, 'aCol');
       gl.enableVertexAttribArray(aPos);
       gl.enableVertexAttribArray(aNorm);
-      gl.enableVertexAttribArray(aWallCol);
       gl.enableVertexAttribArray(aUV);
-      gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, stride, 0);
-      gl.vertexAttribPointer(aNorm, 3, gl.FLOAT, false, stride, 12);
-      gl.vertexAttribPointer(aWallCol, 3, gl.FLOAT, false, stride, 24);
-      gl.vertexAttribPointer(aUV, 2, gl.FLOAT, false, stride, 36);
-      gl.drawArrays(gl.TRIANGLES, 0, this.triVertCount);
+      gl.enableVertexAttribArray(aCol);
+      const stride = 11 * 4;
+
+      for (let i = 0; i < this.batches.length; i++) {
+        const b = this.batches[i];
+        gl.uniform1f(uUseTex, b.useTex);
+        gl.uniform1f(uUnlit, b.unlit);
+        if (b.tex) {
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, b.tex);
+        }
+        gl.bindBuffer(gl.ARRAY_BUFFER, b.vbo);
+        gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, stride, 0);
+        gl.vertexAttribPointer(aNorm, 3, gl.FLOAT, false, stride, 12);
+        gl.vertexAttribPointer(aUV, 2, gl.FLOAT, false, stride, 24);
+        gl.vertexAttribPointer(aCol, 3, gl.FLOAT, false, stride, 32);
+        gl.drawArrays(gl.TRIANGLES, 0, b.count);
+      }
 
       // 2. Draw Drifting Blob Water Plane
       gl.enable(gl.BLEND);

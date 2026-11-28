@@ -201,12 +201,14 @@
     }
 
     state.lastPaintWorld = { wx: worldX, wy: worldY };
-    // Mark touched chunks dirty IN-PLACE (tight footprint -> instant zero-delay re-bake!)
-    const pad = R + 36;
-    const cx0 = Math.floor((worldX - pad) / TILE_WORLD);
-    const cx1 = Math.floor((worldX + pad) / TILE_WORLD);
-    const cy0 = Math.floor((worldY - pad - 104) / TILE_WORLD);
-    const cy1 = Math.floor((worldY + pad) / TILE_WORLD);
+    // Mark ALL dependent chunks dirty (includes 64px PAD_SIDE + 280px stacked cliff overhang above!)
+    const padX = R + PAD_SIDE * CELL + 16;
+    const padTop = R + 280;
+    const padBot = R + PAD_SIDE * CELL + 16;
+    const cx0 = Math.floor((worldX - padX) / TILE_WORLD);
+    const cx1 = Math.floor((worldX + padX) / TILE_WORLD);
+    const cy0 = Math.floor((worldY - padTop) / TILE_WORLD);
+    const cy1 = Math.floor((worldY + padBot) / TILE_WORLD);
     for (let cy = cy0; cy <= cy1; cy++) {
       for (let cx = cx0; cx <= cx1; cx++) {
         const key = `${cx},${cy}`;
@@ -1747,31 +1749,56 @@
       }
     }
 
-    // Real-time sculpt budget (15ms when painting dirty chunks -> instant zero-delay response!)
+    // Atomic dirty batch: bake all dirty painted chunks together so neighbors NEVER mismatch!
     if (toBake.length > 0) {
-      toBake.sort((a, b) => (a.dirty !== b.dirty ? (a.dirty ? -1 : 1) : a.d2 - b.d2));
-      const budgetMs = state.frameCount <= 4 ? 32 : (hasDirty ? 15.0 : 6.8);
-      for (let i = 0; i < toBake.length; i++) {
-        const m = toBake[i];
-        const aKey = getArchiveKey(m.cx, m.cy);
-        if (!m.dirty && state.archivedChunks.has(aKey)) {
-          restoreArchivedChunk(m.cx, m.cy, m.key, aKey);
-          continue;
+      if (hasDirty) {
+        const dirtyList = toBake.filter((m) => m.dirty);
+        dirtyList.sort((a, b) => a.d2 - b.d2);
+        const ready = [];
+        for (let i = 0; i < dirtyList.length; i++) {
+          const m = dirtyList[i];
+          const baked = bakeChunk(m.cx, m.cy);
+          if (baked.hasWater) anyVisibleWater = true;
+          ready.push({ m, baked, aKey: getArchiveKey(m.cx, m.cy) });
         }
-        const baked = bakeChunk(m.cx, m.cy);
-        if (baked.hasWater) anyVisibleWater = true;
-        const prev = state.chunkCache.get(m.key);
-        if (prev && prev.bitmap && typeof prev.bitmap.close === 'function') prev.bitmap.close();
-        state.chunkCache.set(m.key, {
-          canvas: baked.canvas,
-          hasWater: baked.hasWater,
-          archiveKey: aKey,
-          dirty: false,
-          lastUsed: state.frameCount,
-        });
-        if (performance.now() - frameStart >= budgetMs) break;
+        // Swap all updated dirty chunks in at the exact same instant -> zero half-updated seams!
+        for (let i = 0; i < ready.length; i++) {
+          const { m, baked, aKey } = ready[i];
+          const prev = state.chunkCache.get(m.key);
+          if (prev && prev.bitmap && typeof prev.bitmap.close === 'function') prev.bitmap.close();
+          state.chunkCache.set(m.key, {
+            canvas: baked.canvas,
+            hasWater: baked.hasWater,
+            archiveKey: aKey,
+            dirty: false,
+            lastUsed: state.frameCount,
+          });
+        }
+      } else {
+        toBake.sort((a, b) => a.d2 - b.d2);
+        const budgetMs = state.frameCount <= 4 ? 32 : 6.8;
+        for (let i = 0; i < toBake.length; i++) {
+          const m = toBake[i];
+          const aKey = getArchiveKey(m.cx, m.cy);
+          if (state.archivedChunks.has(aKey)) {
+            restoreArchivedChunk(m.cx, m.cy, m.key, aKey);
+            continue;
+          }
+          const baked = bakeChunk(m.cx, m.cy);
+          if (baked.hasWater) anyVisibleWater = true;
+          const prev = state.chunkCache.get(m.key);
+          if (prev && prev.bitmap && typeof prev.bitmap.close === 'function') prev.bitmap.close();
+          state.chunkCache.set(m.key, {
+            canvas: baked.canvas,
+            hasWater: baked.hasWater,
+            archiveKey: aKey,
+            dirty: false,
+            lastUsed: state.frameCount,
+          });
+          if (performance.now() - frameStart >= budgetMs) break;
+        }
+        evictOldChunks();
       }
-      evictOldChunks();
     }
 
     // Soft neutral background (never shows blue squares for unloaded chunks!)
@@ -2015,93 +2042,294 @@
     stone: global.TerrainVoronoi.getCellCenterLookup('stone'),
     basalt: global.TerrainVoronoi.getCellCenterLookup('basalt'),
   };
-  // 3D Freecam sampler (crisp stepped terraces matching 2D tiers, heat, moisture, altitude cooling, & paint!)
-  function sample3DForFreecam(wx, wy, hScale) {
-    const baseHeat = sampleHeat(wx, wy);
-    const moist = sampleMoisture(wx, wy);
-    const v = sampleDirtHeight(wx, wy, baseHeat);
-    const effHeat = getEffectiveHeat(baseHeat, v);
-    const waterLvl = getWaterLevel(baseHeat, moist);
+  // ---------------------------------------------------------------------------
+  // True Extruded 3D Terrace Data Provider for WebGL Freecam (Press U)
+  // Generates crisp vector contour polygons + pure flat ground texture (zero 2D cliff smearing!)
+  // ---------------------------------------------------------------------------
+  function buildFreecamScene(centerX, centerZ, span, hScale) {
+    const N = 96; // 96x96 grid -> crisp vector marching-squares contours in ~18ms!
+    const step = span / (N - 1);
+    const startX = centerX - span * 0.5;
+    const startZ = centerZ - span * 0.5;
+    const len = N * N;
 
-    // Crisp stepped terraces so 3D plateaus & vertical cliffs match the 2D world!
-    let elevY = 0;
-    let topTier = null;
+    const fH = new Float32Array(len);
+    const fHeat = new Float32Array(len);
+    const fMoist = new Float32Array(len);
+    const fStone = new Float32Array(len);
+    const fBasalt = new Float32Array(len);
+    const fSpike = new Float32Array(len);
+    const fPrev = new Float32Array(len);
+    const fTier = new Float32Array(len);
+    fPrev.fill(99);
+
+    let maxVal = -9, minEffHeat = 9;
+    for (let gy = 0; gy < N; gy++) {
+      const wz = startZ + gy * step;
+      const row = gy * N;
+      for (let gx = 0; gx < N; gx++) {
+        const wx = startX + gx * step;
+        const hv = sampleHeat(wx, wz);
+        const mv = sampleMoisture(wx, wz);
+        const v = sampleDirtHeight(wx, wz, hv);
+        fH[row + gx] = v;
+        fHeat[row + gx] = hv;
+        fMoist[row + gx] = mv;
+        if (v > maxVal) maxVal = v;
+        const eh = getEffectiveHeat(hv, v);
+        if (eh < minEffHeat) minEffHeat = eh;
+      }
+    }
+
+    if (maxVal > 0.14) {
+      const sl = state.cellLookups.stone;
+      for (let gy = 0; gy < N; gy++) {
+        const wz = startZ + gy * step;
+        const row = gy * N;
+        for (let gx = 0; gx < N; gx++) {
+          const i = row + gx;
+          fStone[i] = fH[i] > 0.10 ? sampleVoronoiCellHeight(sl, startX + gx * step, wz).h : fH[i];
+        }
+      }
+    }
+    if (maxVal > 0.54) {
+      const bl = state.cellLookups.basalt;
+      for (let gy = 0; gy < N; gy++) {
+        const wz = startZ + gy * step;
+        const row = gy * N;
+        for (let gx = 0; gx < N; gx++) {
+          const i = row + gx;
+          if (fH[i] > 0.50) {
+            const res = sampleVoronoiCellHeight(bl, startX + gx * step, wz);
+            fBasalt[i] = res.h;
+            fSpike[i] = state.rockNoise.sample(res.cx * 0.04, res.cy * 0.04);
+          } else {
+            fBasalt[i] = fH[i];
+            fSpike[i] = 0;
+          }
+        }
+      }
+    }
+
+    // Custom grid-step marching squares for 3D freecam contours
+    const extractFreecamLoops = (field, smoothPasses) => {
+      const edgeMap = new Map();
+      const edgeId = (ex, ey, dir) => ((ey + 512) * 2048 + (ex + 512)) * 2 + dir;
+      const interp = (a, b) => {
+        const d = a - b;
+        return Math.abs(d) < 1e-6 ? 0.5 : Math.max(0.01, Math.min(0.99, a / d));
+      };
+      const addSeg = (idA, ax, ay, idB, bx, by) => edgeMap.set(idA, { to: idB, ax, ay, bx, by });
+      for (let gy = 0; gy < N - 1; gy++) {
+        const y0 = startZ + gy * step, y1 = y0 + step;
+        const r0 = gy * N, r1 = r0 + N;
+        for (let gx = 0; gx < N - 1; gx++) {
+          const v0 = -field[r0 + gx], v1 = -field[r0 + gx + 1], v2 = -field[r1 + gx + 1], v3 = -field[r1 + gx];
+          const mask = (v0 < 0 ? 8 : 0) | (v1 < 0 ? 4 : 0) | (v2 < 0 ? 2 : 0) | (v3 < 0 ? 1 : 0);
+          if (mask === 0 || mask === 15) continue;
+          const x0 = startX + gx * step, x1 = x0 + step;
+          const topId = edgeId(gx, gy, 0), tx = x0 + interp(v0, v1) * step, ty = y0;
+          const rightId = edgeId(gx + 1, gy, 1), rx = x1, ry = y0 + interp(v1, v2) * step;
+          const botId = edgeId(gx, gy + 1, 0), bx = x0 + interp(v3, v2) * step, by = y1;
+          const leftId = edgeId(gx, gy, 1), lx = x0, ly = y0 + interp(v0, v3) * step;
+          switch (mask) {
+            case 1: addSeg(botId, bx, by, leftId, lx, ly); break;
+            case 2: addSeg(rightId, rx, ry, botId, bx, by); break;
+            case 3: addSeg(rightId, rx, ry, leftId, lx, ly); break;
+            case 4: addSeg(topId, tx, ty, rightId, rx, ry); break;
+            case 5: addSeg(topId, tx, ty, leftId, lx, ly); addSeg(botId, bx, by, rightId, rx, ry); break;
+            case 6: addSeg(topId, tx, ty, botId, bx, by); break;
+            case 7: addSeg(topId, tx, ty, leftId, lx, ly); break;
+            case 8: addSeg(leftId, lx, ly, topId, tx, ty); break;
+            case 9: addSeg(botId, bx, by, topId, tx, ty); break;
+            case 10: addSeg(leftId, lx, ly, botId, bx, by); addSeg(rightId, rx, ry, topId, tx, ty); break;
+            case 11: addSeg(rightId, rx, ry, topId, tx, ty); break;
+            case 12: addSeg(leftId, lx, ly, rightId, rx, ry); break;
+            case 13: addSeg(botId, bx, by, rightId, rx, ry); break;
+            case 14: addSeg(leftId, lx, ly, botId, bx, by); break;
+          }
+        }
+      }
+      const visited = new Set(), targets = new Set(), loops = [];
+      for (const s of edgeMap.values()) targets.add(s.to);
+      const trace = (startId) => {
+        const pts = [];
+        let curr = startId, closed = false;
+        while (curr !== undefined && !visited.has(curr)) {
+          const seg = edgeMap.get(curr);
+          if (!seg) break;
+          visited.add(curr);
+          pts.push({ x: seg.ax, y: seg.ay });
+          curr = seg.to;
+          if (curr === startId) { closed = true; break; }
+        }
+        if (!closed && pts.length > 0) {
+          let tail = startId;
+          while (edgeMap.has(tail)) {
+            const s = edgeMap.get(tail);
+            if (!edgeMap.has(s.to) || s.to === startId) { pts.push({ x: s.bx, y: s.by }); break; }
+            tail = s.to;
+          }
+        }
+        if (closed && (pts.length < 5 || polygonAreaAbs(pts) < 2800)) return;
+        if (pts.length >= 2) loops.push({ pts, closed });
+      };
+      for (const id of edgeMap.keys()) if (!targets.has(id) && !visited.has(id)) trace(id);
+      for (const id of edgeMap.keys()) if (!visited.has(id)) trace(id);
+      for (let i = 0; i < loops.length; i++) {
+        let pts = loops[i].pts;
+        const closed = loops[i].closed;
+        for (let p = 0; p < smoothPasses; p++) {
+          const next = [], n = pts.length;
+          if (!closed) next.push(pts[0]);
+          const lim = closed ? n : n - 1;
+          for (let k = 0; k < lim; k++) {
+            const a = pts[k], b = pts[(k + 1) % n];
+            next.push({ x: a.x * 0.75 + b.x * 0.25, y: a.y * 0.75 + b.y * 0.25 });
+            next.push({ x: a.x * 0.25 + b.x * 0.75, y: a.y * 0.25 + b.y * 0.75 });
+          }
+          if (!closed) next.push(pts[n - 1]);
+          pts = next;
+        }
+        loops[i].pts = pts;
+      }
+      return loops;
+    };
+
+    const minB = startX, maxB = startX + span;
+    const minBy = startZ, maxBy = startZ + span;
+    const midIdx = (N >> 1) * N + (N >> 1);
+    const centerHeat = fHeat[midIdx];
+    const centerMoist = fMoist[midIdx];
+
+    const tiersOut = [];
+    let prevY = 6.0; // Base land sits cleanly above 3D water (y = 3.5)
     for (let t = 0; t < TIERS.length; t++) {
       const tier = TIERS[t];
-      if (tier.level === 6 && effHeat > -3.0) continue;
-      if (tier.level < 0 && v < waterLvl) continue;
-      const d = (v - tier.thresh) / 0.014;
-      if (d > 0) {
-        const blend = d >= 1 ? 1 : d * d * (3 - 2 * d);
-        elevY += tier.h * hScale * 1.25 * blend;
-        if (d > 0.35) topTier = tier;
-      }
-    }
+      if (maxVal + 0.12 < tier.thresh) break;
+      if (tier.level === 6 && minEffHeat > -2.9) break;
 
-    if (v < waterLvl) {
-      // Frozen lakes sit right above the water plane in 3D so the 2D hex ice texture shines crisply!
-      if (baseHeat <= -2.1) {
-        return { y: 4.3, level: -4, wallR: 0.42, wallG: 0.72, wallB: 0.86 };
-      }
-      const depth = Math.min(1, (waterLvl - v) / 0.25);
-      return { y: 3.0 - depth * 18, level: -4, wallR: 0.42, wallG: 0.46, wallB: 0.38 };
-    }
+      const stepY = tier.h * hScale * 1.15;
+      const topY = prevY + stepY;
+      const snap = tier.snap, invSnap = 1 - snap, spike = tier.spike;
+      const cellSrc = tier.tex === 'basalt' ? fBasalt : fStone;
+      const isSnow = tier.level === 6;
+      let anyInside = false;
 
-    // Wall color matching 2D cliffs
-    let wr, wg, wb;
-    if (!topTier || topTier.tex === 'ground') {
-      const hc = getHeatWallColors(baseHeat, moist, topTier ? topTier.level : -4, 1.0);
-      const m = hc.wall.match(/\d+/g);
-      wr = Number(m[0]) / 255; wg = Number(m[1]) / 255; wb = Number(m[2]) / 255;
-    } else {
-      const rgb = hexToRgb(topTier.wall);
-      wr = rgb[0] / 255; wg = rgb[1] / 255; wb = rgb[2] / 255;
-    }
-
-    return { y: elevY + 5.0, level: topTier ? topTier.level : -4, wallR: wr, wallG: wg, wallB: wb };
-  }
-
-  // Render an exact top-down 2D texture atlas of the 3D freecam region using the REAL 2D chunk textures!
-  function renderFreecamTexture(startX, startZ, span, texSize) {
-    const tc = document.createElement('canvas');
-    tc.width = texSize;
-    tc.height = texSize;
-    const tg = tc.getContext('2d');
-    const scale = texSize / span;
-
-    // Composite existing cached 2D chunks (or bake on-demand) for 1:1 visual match with 2D!
-    const cx0 = Math.floor(startX / TILE_WORLD);
-    const cx1 = Math.floor((startX + span) / TILE_WORLD);
-    const cy0 = Math.floor(startZ / TILE_WORLD);
-    const cy1 = Math.floor((startZ + span) / TILE_WORLD);
-
-    tg.fillStyle = '#5f7e42';
-    tg.fillRect(0, 0, texSize, texSize);
-    tg.imageSmoothingEnabled = true;
-
-    for (let cy = cy0; cy <= cy1; cy++) {
-      for (let cx = cx0; cx <= cx1; cx++) {
-        const key = `${cx},${cy}`;
-        let entry = state.chunkCache.get(key);
-        if (!entry || entry.dirty) {
-          const baked = bakeChunk(cx, cy);
-          entry = {
-            canvas: baked.canvas,
-            hasWater: baked.hasWater,
-            archiveKey: getArchiveKey(cx, cy),
-            dirty: false,
-            lastUsed: state.frameCount,
-          };
-          state.chunkCache.set(key, entry);
+      for (let i = 0; i < len; i++) {
+        const raw = snap > 0
+          ? fH[i] * invSnap + cellSrc[i] * snap + (spike > 0 ? fSpike[i] * spike : 0)
+          : fH[i];
+        const prevM = fPrev[i] - 0.004;
+        let m = raw - tier.thresh;
+        if (tier.level < 0) {
+          const wm = fH[i] - getWaterLevel(fHeat[i], fMoist[i]);
+          if (wm < m) m = wm;
         }
-        const dx = (cx * TILE_WORLD - startX) * scale;
-        const dy = (cy * TILE_WORLD - startZ) * scale;
-        const dw = TILE_WORLD * scale + 0.5;
-        const dh = TILE_WORLD * scale + 0.5;
-        tg.drawImage(entry.canvas, dx, dy, dw, dh);
+        if (isSnow) {
+          const hm = (-3.0 - getEffectiveHeat(fHeat[i], fH[i])) * 0.35;
+          if (hm < m) m = hm;
+        }
+        const cl = m < prevM ? m : prevM;
+        fTier[i] = cl;
+        fPrev[i] = cl;
+        if (cl > 0) anyInside = true;
+      }
+
+      if (!anyInside) { prevY = topY; continue; }
+      const loops = extractFreecamLoops(fTier, tier.smooth > 1 ? 1 : 0);
+      const closedPolys = buildClosedPolygons(loops, fTier[midIdx], centerX, centerZ, 0, minB, maxB, minBy, maxBy);
+      if (closedPolys.length === 0) { prevY = topY; continue; }
+
+      let wallRgb, outRgb;
+      if (tier.tex === 'ground') {
+        const hc = getHeatWallColors(centerHeat, centerMoist, tier.level, 1.0);
+        const wm = hc.wall.match(/\d+/g);
+        const om = hc.out.match(/\d+/g);
+        wallRgb = [Number(wm[0]) / 255, Number(wm[1]) / 255, Number(wm[2]) / 255];
+        outRgb = [Number(om[0]) / 255, Number(om[1]) / 255, Number(om[2]) / 255];
+      } else {
+        const wr = hexToRgb(tier.wall);
+        const or = hexToRgb(tier.out);
+        wallRgb = [wr[0] / 255, wr[1] / 255, wr[2] / 255];
+        outRgb = [or[0] / 255, or[1] / 255, or[2] / 255];
+      }
+
+      tiersOut.push({
+        level: tier.level,
+        tex: tier.tex,
+        botY: prevY,
+        topY,
+        wallRgb,
+        outRgb,
+        loops,
+        closedPolys,
+      });
+      prevY = topY;
+    }
+
+    // Pure flat top-down ground texture (NO 2D cliffs, NO double-vision!)
+    const texSize = 512;
+    const gc = document.createElement('canvas');
+    gc.width = texSize;
+    gc.height = texSize;
+    const gg = gc.getContext('2d');
+    const img = gg.createImageData(texSize, texSize);
+    const data = img.data;
+    const tn = state.texNoise;
+    const tStep = span / texSize;
+
+    for (let py = 0; py < texSize; py++) {
+      const wz = startZ + (py + 0.5) * tStep;
+      const row = py * texSize * 4;
+      for (let px = 0; px < texSize; px++) {
+        const wx = startX + (px + 0.5) * tStep;
+        const heat = sampleHeat(wx, wz);
+        const moist = sampleMoisture(wx, wz);
+        const n1 = tn.sample(wx * 0.0095, wz * 0.0095);
+        const n2 = tn.sample(wx * 0.028 + 19.3, wz * 0.028 - 31.7) * 0.45;
+        const ripple = Math.sin(wx * 0.055 + wz * 0.020 + n1 * 2.4) * 0.65;
+        const strata = Math.sin(wz * 0.052 + n1 * 3.1) * 0.7;
+
+        const tGrass = smoothstep(-1.75, -1.25, heat);
+        const tMesa = smoothstep(1.25, 1.75, heat);
+        const tDesert = smoothstep(2.25, 2.75, heat);
+        const tMesaOnly = tMesa * (1.0 - tDesert);
+        const tCold = smoothstep(-2.4, -3.6, heat);
+        const md = (moist - 0.5) * 2.0;
+
+        let r = 52 - tCold * 8 - md * 6;
+        let gv = 90 - tCold * 4 + md * 10;
+        let b = 46 + tCold * 12 + md * 4;
+        r += (112 - md * 26 - r) * tGrass;
+        gv += (166 + md * 14 - gv) * tGrass;
+        b += (68 - md * 8 - b) * tGrass;
+        r += (198 - r) * tMesa;
+        gv += (104 - gv) * tMesa;
+        b += (64 - b) * tMesa;
+        r += (234 - r) * tDesert;
+        gv += (174 - gv) * tDesert;
+        b += (118 - b) * tDesert;
+
+        const shade = n1 * 0.72 + n2;
+        const o = row + px * 4;
+        data[o]     = Math.max(0, Math.min(255, (r  + shade * 18 + ripple * 11 * tDesert + strata * 14 * tMesaOnly) | 0));
+        data[o + 1] = Math.max(0, Math.min(255, (gv + shade * 16 + ripple * 9 * tDesert + strata * 8 * tMesaOnly) | 0));
+        data[o + 2] = Math.max(0, Math.min(255, (b  + shade * 12 + ripple * 6 * tDesert + strata * 5 * tMesaOnly) | 0));
+        data[o + 3] = 255;
       }
     }
-    return tc;
+    gg.putImageData(img, 0, 0);
+
+    return {
+      startX,
+      startZ,
+      span,
+      tiers: tiersOut,
+      groundCanvas: gc,
+      stoneCanvas: state.tiles.stone,
+      basaltCanvas: state.tiles.basalt,
+    };
   }
 
   initNoise(state.seed);
@@ -2111,8 +2339,7 @@
 
   if (global.DirtFreecam) {
     state.freecam = new global.DirtFreecam({
-      sample3D: sample3DForFreecam,
-      renderTopTexture: renderFreecamTexture,
+      buildScene: buildFreecamScene,
       getHeightScale: () => state.heightScale,
       getCenterWorld: () => {
         const { ySquash } = getViewMetrics();
